@@ -18,3 +18,9 @@
 - Date 必须是 RFC 1123 英文（`Tue, 27 Dec 2011 03:37:58 GMT`），参与签名。
 - 对象操作 virtual-hosted；本地 mock 走 path-style。
 - `LastModified` 为 RFC 3339，Provider 换算为 Unix 毫秒。
+- `ListObjects` 带 `encoding-type=url`：响应里的 `Key` / `Prefix` / `NextMarker`
+  是 percent-encoded（XML 1.0 非法控制字符不会让整页失败），解析时先解 XML 实体
+  （含数字引用 `&#13;` / `&#x0A;`）再 percent-decode。
+- Bucket 名与 region 只允许 `[a-z0-9-]+`（会进入主机名，联网前校验）。
+- 下载客户端 `read_timeout=60s` 检测响应体读停滞；上传不设读总超时，用请求体
+  进展看门狗（`StallTracker` + `with_stall_timeout`）检测写停滞，避免长上传被误杀。

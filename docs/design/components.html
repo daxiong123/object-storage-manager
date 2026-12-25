@@ -1,0 +1,3652 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudStorage · 界面设计稿（Refined macOS）</title>
+<style>
+  /* ==========================================================================
+     CloudStorage Design Tokens · Refined macOS Native (2026-12 v2)
+     去 AI 味方向：
+     1. 浅色优先、中性石墨主导（Monochrome Ink Primary + 克制 macOS 蓝）
+     2. 贯通侧栏（Full-Height Sidebar），去除 92px 双层厚顶栏与电光蓝大药丸
+     3. 真实桌面触感（极细半透明发丝线 + 微弱顶边高光与轻阴影）
+     4. 静谧文件图标体系 + 无彩色方块的纯排版 ConfirmSheet + 原生滑块分段控件
+     ========================================================================== */
+  :root[data-theme="light"] {
+    --page: #f5f5f7;
+    --page-elevated: #ffffff;
+    --canvas-bg: #ebecef;
+
+    /* App surfaces */
+    --bg: #ffffff;
+    --sidebar: #f4f4f6;
+    --topbar: #ffffff;
+    --toolbar: #fbfbfc;
+    --popover: #ffffff;
+    --surface-subtle: #f5f5f7;
+    --surface-inset: #ececef;
+
+    /* Hairlines & borders */
+    --border: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.13);
+    --border-control: rgba(0, 0, 0, 0.14);
+
+    /* Text hierarchy */
+    --fg: #18181b;
+    --fg-2: #636369;
+    --fg-3: #96969e;
+
+    /* Interactive */
+    --hover: rgba(0, 0, 0, 0.045);
+    --active: rgba(0, 0, 0, 0.075);
+    --sidebar-sel: rgba(0, 0, 0, 0.068);
+    --row-sel: rgba(24, 111, 232, 0.09);
+    --row-sel-hover: rgba(24, 111, 232, 0.135);
+
+    /* Primary CTA: Graphite Ink (calm, authoritative, non-neon) */
+    --cta-bg: #1c1c1f;
+    --cta-hover: #2c2c30;
+    --cta-active: #101012;
+    --cta-fg: #ffffff;
+    --cta-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+    /* Secondary / Outline control tactile finish */
+    --ctrl-bg: #ffffff;
+    --ctrl-hover: #f7f7f9;
+    --ctrl-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    --thumb-bg: #ffffff;
+    --thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.09), 0 0 0 1px rgba(0, 0, 0, 0.05);
+
+    /* Restrained macOS Accent (only for focus, check, progress, links, folder) */
+    --accent: #186fe8;
+    --accent-soft: rgba(24, 111, 232, 0.11);
+    --focus-ring: rgba(24, 111, 232, 0.28);
+
+    /* Semantic status (muted, mature, never neon) */
+    --danger: #cf3438;
+    --danger-hover: #b8292d;
+    --danger-fg: #ffffff;
+    --danger-soft: rgba(207, 52, 56, 0.08);
+    --danger-border: rgba(207, 52, 56, 0.24);
+    --warning: #b06f05;
+    --warning-soft: rgba(176, 111, 5, 0.09);
+    --warning-border: rgba(176, 111, 5, 0.24);
+    --success: #1d8a4b;
+    --success-soft: rgba(29, 138, 75, 0.09);
+    --success-border: rgba(29, 138, 75, 0.22);
+
+    /* File icons: quiet macOS folder blue + unified slate files */
+    --folder: #3b82d6;
+    --file-muted: #76767e;
+    --file-media: #6c7280;
+    --file-code: #5c6678;
+
+    /* Shadows */
+    --shadow-win: 0 24px 64px -12px rgba(0, 0, 0, 0.14), 0 4px 16px -4px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.09);
+    --shadow-pop: 0 12px 32px -4px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.08);
+    --shadow-modal: 0 24px 60px -8px rgba(0, 0, 0, 0.20), 0 4px 14px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.09);
+    --overlay: rgba(0, 0, 0, 0.26);
+
+    /* Code preview */
+    --code-bg: #f8f8fa;
+    --syn-key: #274f9e;
+    --syn-str: #236e3b;
+    --syn-num: #a15206;
+    --syn-com: #8e8e96;
+  }
+
+  :root[data-theme="dark"] {
+    --page: #111113;
+    --page-elevated: #18181b;
+    --canvas-bg: #0c0c0e;
+
+    /* App surfaces: warm/neutral graphite, never dead black */
+    --bg: #1a1a1d;
+    --sidebar: #141416;
+    --topbar: #1a1a1d;
+    --toolbar: #18181b;
+    --popover: #232327;
+    --surface-subtle: #202024;
+    --surface-inset: #131315;
+
+    /* Hairlines & borders */
+    --border: rgba(255, 255, 255, 0.075);
+    --border-strong: rgba(255, 255, 255, 0.12);
+    --border-control: rgba(255, 255, 255, 0.12);
+
+    /* Text hierarchy */
+    --fg: #ececef;
+    --fg-2: #8f8f96;
+    --fg-3: #5e5e66;
+
+    /* Interactive */
+    --hover: rgba(255, 255, 255, 0.055);
+    --active: rgba(255, 255, 255, 0.09);
+    --sidebar-sel: rgba(255, 255, 255, 0.085);
+    --row-sel: rgba(77, 144, 240, 0.16);
+    --row-sel-hover: rgba(77, 144, 240, 0.22);
+
+    /* Primary CTA: Crisp Ivory on Graphite */
+    --cta-bg: #ededf0;
+    --cta-hover: #ffffff;
+    --cta-active: #dcdce0;
+    --cta-fg: #141416;
+    --cta-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+
+    /* Secondary / Outline control tactile finish */
+    --ctrl-bg: #242428;
+    --ctrl-hover: #2c2c31;
+    --ctrl-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --thumb-bg: #2c2c31;
+    --thumb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.35);
+
+    /* Restrained macOS Accent */
+    --accent: #4d90f0;
+    --accent-soft: rgba(77, 144, 240, 0.15);
+    --focus-ring: rgba(77, 144, 240, 0.34);
+
+    /* Semantic status */
+    --danger: #d9484c;
+    --danger-hover: #e5585c;
+    --danger-fg: #ffffff;
+    --danger-soft: rgba(217, 72, 76, 0.13);
+    --danger-border: rgba(217, 72, 76, 0.30);
+    --warning: #d4962a;
+    --warning-soft: rgba(212, 150, 42, 0.13);
+    --warning-border: rgba(212, 150, 42, 0.28);
+    --success: #34b368;
+    --success-soft: rgba(52, 179, 104, 0.13);
+    --success-border: rgba(52, 179, 104, 0.26);
+
+    /* File icons */
+    --folder: #5b9bf0;
+    --file-muted: #8a8a93;
+    --file-media: #9398a6;
+    --file-code: #8895a8;
+
+    /* Shadows */
+    --shadow-win: 0 32px 80px -12px rgba(0, 0, 0, 0.65), 0 4px 20px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.11);
+    --shadow-pop: 0 18px 44px -6px rgba(0, 0, 0, 0.60), inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    --shadow-modal: 0 28px 70px -8px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    --overlay: rgba(0, 0, 0, 0.54);
+
+    /* Code preview */
+    --code-bg: #141416;
+    --syn-key: #8ab4f8;
+    --syn-str: #8cc99c;
+    --syn-num: #e0a36b;
+    --syn-com: #6c6c74;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    font-size: 13px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+    transition: background 180ms ease, color 180ms ease;
+  }
+  button { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .ic { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+
+  /* ==========================================================================
+     Editorial Spec Shell (clean, gallery-like, zero badges/dot-grid/glow)
+     ========================================================================== */
+  .topbar-doc {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--page);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-doc-in {
+    max-width: 1220px;
+    margin: 0 auto;
+    height: 54px;
+    padding: 0 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+  }
+  .brand-mark {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .brand-mark span.ver {
+    font-weight: 400;
+    color: var(--fg-2);
+    font-size: 12px;
+  }
+  .doc-links {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .doc-links a {
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: var(--fg-2);
+    text-decoration: none;
+    transition: color 120ms, background 120ms;
+  }
+  .doc-links a:hover { color: var(--fg); background: var(--hover); }
+  .doc-links a.active { color: var(--fg); font-weight: 500; }
+
+  .wrap {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 40px 32px 104px;
+  }
+
+  .hero-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 32px;
+    margin-bottom: 24px;
+  }
+  .hero-head h1 {
+    margin: 0 0 6px;
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 30px;
+  }
+  .hero-head p {
+    margin: 0;
+    color: var(--fg-2);
+    font-size: 14px;
+    max-width: 680px;
+    line-height: 20px;
+  }
+
+  /* Section header: calm editorial hairline, no colored number badges */
+  .sec {
+    margin-top: 72px;
+    scroll-margin-top: 74px;
+  }
+  .sec-hd {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 12px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sec-hd h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .sec-hd .sub {
+    color: var(--fg-2);
+    font-size: 13px;
+  }
+
+  /* Clean presentation surface */
+  .gallery-stage {
+    background: var(--canvas-bg);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+  .gallery-stage.compact { padding: 24px; }
+  .gallery-stage.col { flex-direction: column; gap: 20px; }
+
+  .panel {
+    background: var(--page-elevated);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 22px;
+  }
+  .panel-hd {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .panel-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .panel-meta {
+    font-size: 12px;
+    color: var(--fg-2);
+  }
+  .panel-note {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--fg-2);
+    line-height: 20px;
+  }
+  .panel-note b { color: var(--fg); font-weight: 500; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .span-2 { grid-column: 1 / -1; }
+
+  /* Rationale strip: editorial borderless columns, zero boxed card grid */
+  .delta-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 22px 28px;
+    margin-top: 28px;
+    padding-top: 22px;
+    border-top: 1px solid var(--border);
+  }
+  .delta-item .k {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+    margin-bottom: 4px;
+  }
+  .delta-item .v {
+    font-size: 12px;
+    color: var(--fg-2);
+    line-height: 20px;
+  }
+  .delta-item code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: var(--surface-inset);
+    color: var(--fg);
+  }
+
+  /* ==========================================================================
+     macOS Controls (Tactile, Restraint, Zero AI-Slop)
+     ========================================================================== */
+  .seg-macos {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--surface-inset);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .seg-macos button {
+    height: 25px;
+    padding: 0 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--fg-2);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: color 120ms, background 120ms, box-shadow 120ms;
+  }
+  .seg-macos button:hover { color: var(--fg); }
+  .seg-macos button.active {
+    background: var(--thumb-bg);
+    color: var(--fg);
+    font-weight: 500;
+    box-shadow: var(--thumb-shadow);
+  }
+  .seg-macos.full { width: 100%; }
+  .seg-macos.full button { flex: 1; height: 26px; }
+
+  /* Buttons */
+  .btn {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 110ms, border-color 110ms, opacity 110ms;
+  }
+  .btn:hover { background: var(--hover); }
+  .btn:active { background: var(--active); }
+  .btn:focus-visible, .icon-btn:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+
+  .btn.primary {
+    background: var(--cta-bg);
+    color: var(--cta-fg);
+    font-weight: 500;
+    box-shadow: var(--cta-shadow);
+  }
+  .btn.primary:hover, .btn.primary.is-hover { background: var(--cta-hover); }
+  .btn.primary:active, .btn.primary.is-active { background: var(--cta-active); }
+
+  .btn.secondary {
+    background: var(--ctrl-bg);
+    border-color: var(--border-control);
+    box-shadow: var(--ctrl-shadow);
+  }
+  .btn.secondary:hover, .btn.secondary.is-hover { background: var(--ctrl-hover); }
+
+  .btn.ghost { color: var(--fg-2); }
+  .btn.ghost:hover, .btn.ghost.is-hover { background: var(--hover); color: var(--fg); }
+
+  .btn.danger {
+    background: var(--danger);
+    color: var(--danger-fg);
+    font-weight: 500;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.16), inset 0 1px 0 rgba(255,255,255,0.16);
+  }
+  .btn.danger:hover { background: var(--danger-hover); }
+
+  .btn.danger-ghost { color: var(--danger); }
+  .btn.danger-ghost:hover { background: var(--danger-soft); }
+
+  .btn.text-link {
+    height: 22px;
+    padding: 0 4px;
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 400;
+  }
+  .btn.text-link:hover { background: var(--accent-soft); }
+
+  .btn.sm { height: 24px; padding: 0 8px; font-size: 12px; border-radius: 6px; }
+  .btn.is-disabled, .btn[disabled] { opacity: .42; pointer-events: none; }
+  .btn.is-focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
+
+  /* Split button (Upload) */
+  .split-btn { display: inline-flex; align-items: stretch; }
+  .split-btn .btn.primary { border-radius: 6px 0 0 6px; padding-right: 9px; }
+  .split-btn .btn.primary.caret {
+    border-radius: 0 6px 6px 0;
+    padding: 0 6px;
+    width: 24px;
+    border-left: 1px solid color-mix(in srgb, var(--cta-fg) 18%, transparent);
+  }
+
+  /* Icon button */
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    color: var(--fg-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 110ms, color 110ms;
+  }
+  .icon-btn:hover, .icon-btn.is-hover { background: var(--hover); color: var(--fg); }
+  .icon-btn.sm { width: 24px; height: 24px; }
+  .icon-btn.is-disabled { opacity: .34; pointer-events: none; }
+  .icon-btn.is-focus { border: 1px solid var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
+
+  /* Inputs */
+  .inp {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border-control);
+    background: var(--ctrl-bg);
+    color: var(--fg);
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    transition: border-color 120ms, box-shadow 120ms;
+  }
+  .inp .ph { color: var(--fg-3); }
+  .inp .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .inp.is-focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
+  .inp.is-error { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+  .inp.is-ro { background: var(--surface-subtle); border-color: var(--border); color: var(--fg-2); box-shadow: none; }
+  .inp.is-disabled { opacity: .48; }
+  .inp-native {
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    width: 100%;
+    min-width: 0;
+  }
+  .inp-native::placeholder { color: var(--fg-3); }
+  .caret-line {
+    width: 2px;
+    height: 14px;
+    background: var(--accent);
+    flex-shrink: 0;
+    animation: blink 1100ms steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* macOS Search Field (icon inside left, subtle shortcut hint right) */
+  .search-field {
+    height: 28px;
+    width: 212px;
+    padding: 0 7px 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-control);
+    background: var(--ctrl-bg);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--fg);
+    transition: border-color 120ms, box-shadow 120ms, width 150ms;
+  }
+  .search-field:focus-within, .search-field.is-focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  .search-field .ic { color: var(--fg-3); }
+  .search-field .kbd { height: 18px; min-width: 18px; font-size: 10px; }
+
+  /* Checkbox & Radio */
+  .check {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    border: 1px solid var(--border-control);
+    background: var(--ctrl-bg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: #fff;
+    cursor: pointer;
+    transition: background 100ms, border-color 100ms;
+  }
+  .check.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .radio {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1px solid var(--border-control);
+    background: var(--ctrl-bg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .radio.on { border-color: var(--accent); background: var(--accent); }
+  .radio.on::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+
+  /* Kbd */
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-subtle);
+    color: var(--fg-2);
+    font-size: 11px;
+    line-height: 1;
+    font-weight: 400;
+    flex-shrink: 0;
+  }
+
+  /* Quiet status dot (replaces noisy colored pill badges) */
+  .status-dot-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--fg-2);
+    white-space: nowrap;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fg-3);
+    flex-shrink: 0;
+  }
+  .dot.ok { background: var(--success); }
+  .dot.warn { background: var(--warning); }
+  .dot.err { background: var(--danger); }
+  .dot.info { background: var(--accent); }
+
+  /* Spinner */
+  .spinner {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--fg-2);
+    animation: spin 800ms linear infinite;
+    flex-shrink: 0;
+  }
+  .spinner.on-cta { border-color: color-mix(in srgb, var(--cta-fg) 26%, transparent); border-top-color: var(--cta-fg); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Stepper */
+  .stepper {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    width: 128px;
+    border-radius: 6px;
+    border: 1px solid var(--border-control);
+    background: var(--ctrl-bg);
+    overflow: hidden;
+  }
+  .stepper .v { flex: 1; padding: 0 9px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .stepper button {
+    width: 26px;
+    height: 100%;
+    border-left: 1px solid var(--border);
+    color: var(--fg-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .stepper button:hover { background: var(--hover); color: var(--fg); }
+
+  /* ==========================================================================
+     Full macOS App Window (Full-Height Sidebar + Clean Breadcrumb + Calm Table)
+     ========================================================================== */
+  .app-win {
+    width: 100%;
+    max-width: 1080px;
+    height: 604px;
+    background: var(--bg);
+    border-radius: 12px;
+    box-shadow: var(--shadow-win);
+    display: flex;
+    overflow: hidden;
+    position: relative;
+    user-select: none;
+  }
+
+  /* Left: Full-height macOS Source List Sidebar */
+  .app-sidebar {
+    width: 226px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    transition: width 180ms ease;
+  }
+  .app-sidebar.collapsed { width: 52px; }
+  .app-sidebar.collapsed .traffic,
+  .app-sidebar.collapsed .side-group-hd,
+  .app-sidebar.collapsed .acct-head .nm,
+  .app-sidebar.collapsed .acct-head .chev,
+  .app-sidebar.collapsed .acct-children,
+  .app-sidebar.collapsed .side-add-acct,
+  .app-sidebar.collapsed .side-foot-btn span:not(.ic) { display: none; }
+  .app-sidebar.collapsed .side-chrome { justify-content: center; padding: 0; }
+  .app-sidebar.collapsed .side-scroll { padding: 6px 10px; }
+  .app-sidebar.collapsed .acct-group { margin-bottom: 4px; }
+  .app-sidebar.collapsed .acct-head { justify-content: center; padding: 0; width: 32px; height: 32px; margin: 0 auto; }
+  .app-sidebar.collapsed .side-foot { flex-direction: column; padding: 8px 10px; }
+  .app-sidebar.collapsed .side-foot-btn { width: 32px; flex: none; padding: 0; }
+
+  .side-chrome {
+    height: 44px;
+    padding: 0 10px 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .traffic {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .traffic i {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    display: block;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  }
+  .traffic .r { background: #ff5f57; }
+  .traffic .y { background: #febc2e; }
+  .traffic .g { background: #28c840; }
+
+  .side-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 8px 10px;
+  }
+  .side-group-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 8px 4px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg-3);
+  }
+  .side-group-hd:first-child { padding-top: 4px; }
+  .side-add-mini {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    color: var(--fg-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .side-add-mini:hover { background: var(--hover); color: var(--fg); }
+
+  /* Collapsible Account -> Bucket Tree (Accordion style) */
+  .acct-group { margin-bottom: 6px; }
+  .acct-group:last-child { margin-bottom: 0; }
+
+  .acct-head {
+    width: 100%;
+    height: 30px;
+    padding: 0 7px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--fg-2);
+    cursor: pointer;
+    text-align: left;
+    transition: background 100ms, color 100ms;
+  }
+  .acct-head:hover { background: var(--hover); color: var(--fg); }
+  .acct-group.is-open > .acct-head { color: var(--fg); }
+  .acct-head .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-head .chev {
+    color: var(--fg-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 100ms;
+    flex-shrink: 0;
+  }
+  .acct-head:hover .chev { color: var(--fg-2); }
+
+  /* Restrained 18x18 provider square badge (matches reference tree tone) */
+  .prov-badge {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 600;
+    flex-shrink: 0;
+    color: #ffffff;
+  }
+  .prov-badge.oss { background: #3b6ea5; }
+  .prov-badge.kodo { background: #6b6852; }
+  .prov-badge.cos { background: #2f7268; }
+  :root[data-theme="dark"] .prov-badge.oss { background: #365f8c; }
+  :root[data-theme="dark"] .prov-badge.kodo { background: #5c5947; }
+  :root[data-theme="dark"] .prov-badge.cos { background: #2b635a; }
+
+  .acct-children {
+    display: none;
+    flex-direction: column;
+    gap: 1px;
+    padding: 2px 0 3px;
+  }
+  .acct-group.is-open > .acct-children { display: flex; }
+
+  .bucket-item {
+    width: 100%;
+    height: 29px;
+    padding: 0 8px 0 11px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--fg-2);
+    cursor: pointer;
+    text-align: left;
+    transition: background 100ms, color 100ms;
+  }
+  .bucket-item:hover { background: var(--hover); color: var(--fg); }
+  .bucket-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bucket-item .b-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--border-control);
+    flex-shrink: 0;
+    margin: 0 2px;
+  }
+  .bucket-item.selected {
+    background: var(--sidebar-sel);
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .bucket-item.selected .b-dot {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .bucket-item .b-meta {
+    font-size: 11px;
+    color: var(--fg-3);
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bucket-empty {
+    height: 29px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    font-size: 12px;
+    color: var(--fg-3);
+  }
+
+  .side-add-acct {
+    width: 100%;
+    height: 28px;
+    margin-top: 4px;
+    padding: 0 8px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--fg-3);
+    cursor: pointer;
+    text-align: left;
+    transition: background 100ms, color 100ms;
+  }
+  .side-add-acct:hover { background: var(--hover); color: var(--fg); }
+
+  .side-foot {
+    padding: 8px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .side-foot-btn {
+    flex: 1;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--fg-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background 100ms, color 100ms;
+  }
+  .side-foot-btn:hover { background: var(--hover); color: var(--fg); }
+  .count-pill {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--surface-inset);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Right: Content Workspace */
+  .app-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    position: relative;
+  }
+
+  /* Content Topbar (44px, aligned with sidebar header) */
+  .app-topbar {
+    height: 44px;
+    padding: 0 12px 0 10px;
+    background: var(--topbar);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .nav-arrows {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    margin-right: 4px;
+  }
+
+  /* Refined Breadcrumb: NO bulky bucket chip, crisp chevron-right separators */
+  .crumb-bar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+  .crumb-seg {
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: var(--fg-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 100ms, color 100ms;
+  }
+  .crumb-seg:hover, .crumb-seg.is-hover { background: var(--hover); color: var(--fg); }
+  .crumb-seg.bucket { color: var(--fg-2); font-weight: 500; }
+  .crumb-seg.bucket .ic { color: var(--fg-3); }
+  .crumb-seg.bucket:hover .ic { color: var(--fg-2); }
+  .crumb-seg.current {
+    color: var(--fg);
+    font-weight: 600;
+    cursor: default;
+    padding: 0 5px;
+  }
+  .crumb-seg.current:hover { background: transparent; }
+  .crumb-seg.ellipsis {
+    padding: 0 6px;
+    font-weight: 600;
+  }
+  .crumb-seg.ellipsis.open { background: var(--active); color: var(--fg); }
+  .crumb-chev { color: var(--fg-3); opacity: 0.65; display: inline-flex; align-items: center; }
+  .crumb-copy {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    color: var(--fg-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    margin-left: 2px;
+    opacity: 0.55;
+    transition: opacity 120ms, background 120ms, color 120ms;
+  }
+  .crumb-bar:hover .crumb-copy, .crumb-copy:hover { opacity: 1; }
+  .crumb-copy:hover { background: var(--hover); color: var(--fg); }
+  .crumb-copy.copied { opacity: 1; color: var(--success); }
+
+  /* Subtle transfer trigger in topbar */
+  .tb-transfer {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--fg-2);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 100ms, color 100ms;
+  }
+  .tb-transfer:hover, .tb-transfer.open { background: var(--hover); color: var(--fg); }
+  .mini-progress {
+    width: 40px;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--border-strong);
+    overflow: hidden;
+  }
+  .mini-progress i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+
+  /* Compact Action Toolbar (40px, lightweight) */
+  .app-toolbar {
+    height: 40px;
+    padding: 0 12px;
+    background: var(--toolbar);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .tb-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--border);
+    margin: 0 3px;
+  }
+  .app-toolbar .spacer { flex: 1; }
+
+  /* Transfer drawer pinned under topbar */
+  .transfer-drawer {
+    background: var(--bg);
+    border-bottom: 1px solid var(--border-strong);
+    box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.12);
+    flex-shrink: 0;
+  }
+  .transfer-drawer.hidden { display: none; }
+  .tp-hd {
+    height: 36px;
+    padding: 0 14px;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .tp-hd .bar { width: 96px; height: 4px; border-radius: 3px; background: var(--border-strong); overflow: hidden; }
+  .tp-hd .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .tp-hd .meta { color: var(--fg-2); font-size: 12px; }
+  .tp-entry {
+    border-bottom: 1px solid var(--border);
+  }
+  .tp-entry:last-of-type { border-bottom: 0; }
+  .tp-entry.is-error {
+    background: color-mix(in srgb, var(--danger) 3%, transparent);
+  }
+  .tp-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px 104px 74px 52px;
+    column-gap: 14px;
+    align-items: center;
+    padding: 8px 14px;
+    font-size: 12px;
+  }
+  .tp-entry.is-error .tp-item {
+    padding-bottom: 5px;
+  }
+  .tp-item .nm { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--fg); }
+  .tp-item .nm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tp-item .bar { height: 4px; border-radius: 3px; background: var(--border-strong); overflow: hidden; }
+  .tp-item .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .tp-item .bar.done i { background: var(--success); }
+  .tp-item .bar.err { background: var(--danger-soft); }
+  .tp-item .bar.err i { background: var(--danger); opacity: 0.55; }
+  .tp-item .bytes { color: var(--fg-2); font-size: 11px; text-align: right; white-space: nowrap; }
+  .tp-item .act { justify-self: end; }
+  .tp-err-line {
+    margin: 0 14px 10px 36px;
+    padding: 2px 0 2px 9px;
+    border-left: 2px solid var(--danger-border);
+    font-size: 12px;
+    color: var(--danger);
+    line-height: 20px;
+    word-break: break-word;
+    user-select: text;
+  }
+  .tp-err-line code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    opacity: 0.88;
+  }
+  .tp-ft {
+    padding: 6px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--surface-subtle);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  /* Object Table */
+  .tbl-head {
+    height: 30px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: 28px 1fr 90px 144px;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg-3);
+    flex-shrink: 0;
+  }
+  .tbl-head .r { text-align: right; padding-right: 4px; }
+  .tbl-head .sort-col {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--fg-2);
+    cursor: pointer;
+  }
+
+  .tbl-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 6px;
+  }
+  .obj-row {
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    display: grid;
+    grid-template-columns: 28px 1fr 90px 144px;
+    align-items: center;
+    font-size: 13px;
+    color: var(--fg);
+    cursor: default;
+    transition: background 80ms;
+  }
+  .obj-row:hover, .obj-row.is-hover { background: var(--hover); }
+  .obj-row.selected { background: var(--row-sel); }
+  .obj-row.selected:hover { background: var(--row-sel-hover); }
+  .obj-row .c-nm { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .obj-row .c-nm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .obj-row .c-sz, .obj-row .c-tm {
+    text-align: right;
+    font-size: 12px;
+    color: var(--fg-2);
+    padding-right: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ic-folder { color: var(--folder); }
+  .ic-file { color: var(--file-muted); }
+
+  /* Status bar */
+  .app-status {
+    height: 30px;
+    padding: 0 14px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--fg-2);
+    flex-shrink: 0;
+  }
+  .app-status .sep-dot { color: var(--fg-3); }
+  .app-status .sel-txt { color: var(--fg); font-weight: 500; }
+  .page-btn {
+    margin-left: auto;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--ctrl-bg);
+    color: var(--fg-2);
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+  }
+  .page-btn:hover { color: var(--fg); border-color: var(--border-strong); }
+
+  /* ==========================================================================
+     Popover / Menus / Modals / ConfirmSheet (Clean, No Colored Icon Squares)
+     ========================================================================== */
+  .pop-wrap { position: relative; display: inline-flex; }
+  .menu {
+    background: var(--popover);
+    border-radius: 9px;
+    padding: 4px;
+    min-width: 192px;
+    box-shadow: var(--shadow-pop);
+    color: var(--fg);
+    text-align: left;
+  }
+  .menu.float { position: absolute; top: calc(100% + 5px); left: 0; z-index: 30; }
+  .menu.hidden { display: none; }
+  .menu-hd {
+    padding: 4px 8px 5px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg-3);
+  }
+  .menu-item {
+    width: 100%;
+    height: 27px;
+    padding: 0 8px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--fg);
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .menu-item .ic { color: var(--fg-2); }
+  .menu-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .menu-item .sc { font-size: 11px; color: var(--fg-3); margin-left: auto; }
+  .menu-item:hover, .menu-item.is-hover { background: var(--hover); }
+  .menu-item.danger { color: var(--danger); }
+  .menu-item.danger .ic { color: var(--danger); }
+  .menu-item.danger:hover { background: var(--danger-soft); }
+  .menu-item.is-disabled { color: var(--fg-3); pointer-events: none; }
+  .menu-sep { height: 1px; background: var(--border); margin: 4px 4px; }
+  .menu-ft {
+    padding: 5px 8px 3px;
+    margin-top: 3px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--fg-3);
+  }
+
+  /* Modal & Sheet */
+  .modal {
+    width: 100%;
+    background: var(--popover);
+    border-radius: 10px;
+    box-shadow: var(--shadow-modal);
+    overflow: hidden;
+    text-align: left;
+    color: var(--fg);
+  }
+  .w380 { max-width: 380px; }
+  .w440 { max-width: 440px; }
+  .w560 { max-width: 560px; }
+  .w780 { max-width: 780px; }
+  .w820 { max-width: 820px; }
+
+  .m-hd {
+    padding: 16px 18px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .m-title { font-size: 15px; font-weight: 600;
+ }
+  .m-body { padding: 4px 18px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .m-ft {
+    padding: 11px 18px;
+    border-top: 1px solid var(--border);
+    background: var(--surface-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .m-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  .m-note { font-size: 12px; color: var(--fg-2); }
+  .m-note.ok { color: var(--success); }
+  .m-note.err { color: var(--danger); }
+
+  .fld { display: flex; flex-direction: column; gap: 5px; }
+  .fld-lab { font-size: 12px; color: var(--fg-2); font-weight: 400; }
+  .fld-help { font-size: 11px; color: var(--fg-3); line-height: 20px; }
+  .fld-err { font-size: 12px; color: var(--danger); display: flex; align-items: center; gap: 5px; }
+
+  /* Clean macOS ConfirmSheet: Pure Typography, ZERO 36px colored icon square */
+  .sheet-in { padding: 20px 20px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .sheet-title { font-size: 15px; font-weight: 600; line-height: 20px;
+ }
+  .sheet-msg { font-size: 13px; color: var(--fg-2); line-height: 20px; }
+  .sheet-box {
+    padding: 9px 11px;
+    border-radius: 7px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--fg);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .sheet-box.warn {
+    background: var(--warning-soft);
+    border-color: var(--warning-border);
+    color: var(--warning);
+    font-size: 12px;
+    line-height: 18px;
+  }
+  .sheet-box .li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sheet-box .li-l { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .sheet-box .li-l span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sheet-ft {
+    padding: 11px 18px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  /* Command Palette */
+  .pal-hd {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--fg-2);
+  }
+  .pal-hd .txt { flex: 1; font-size: 14px; color: var(--fg); display: flex; align-items: center; gap: 2px; }
+  .pal-list { padding: 6px; }
+  .pal-grp {
+    padding: 7px 9px 4px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg-3);
+  }
+  .pal-row {
+    height: 31px;
+    padding: 0 9px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    color: var(--fg);
+  }
+  .pal-row .ic { color: var(--fg-2); }
+  .pal-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pal-row .tail { font-size: 11px; color: var(--fg-3); }
+  .pal-row.selected { background: var(--sidebar-sel); font-weight: 500; }
+  .pal-row.selected .ic { color: var(--fg); }
+  .pal-ft {
+    padding: 8px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--surface-subtle);
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--fg-3);
+  }
+
+  /* Settings Modal */
+  .set-body {
+    display: flex;
+    min-height: 360px;
+    border-top: 1px solid var(--border);
+  }
+  .set-nav {
+    width: 184px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .set-nav-item {
+    height: 29px;
+    padding: 0 9px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--fg-2);
+    cursor: pointer;
+    text-align: left;
+  }
+  .set-nav-item:hover { background: var(--hover); color: var(--fg); }
+  .set-nav-item.active { background: var(--sidebar-sel); color: var(--fg); font-weight: 500; }
+  .set-nav-item .ic { color: var(--fg-3); }
+  .set-nav-item.active .ic { color: var(--fg); }
+  .set-page { flex: 1; padding: 18px 24px 20px; min-width: 0; }
+  .set-page-h { font-size: 15px; font-weight: 600; margin-bottom: 2px; }
+  .set-page-d { font-size: 12px; color: var(--fg-2); margin-bottom: 14px; }
+  .set-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 14px 0;
+    border-top: 1px solid var(--border);
+  }
+  .set-row .l { width: 170px; flex-shrink: 0; }
+  .set-row .l .t { font-size: 13px; font-weight: 500; color: var(--fg); }
+  .set-row .l .h { font-size: 11px; color: var(--fg-2); margin-top: 2px; line-height: 20px; }
+  .set-row .r { flex: 1; min-width: 0; }
+
+  /* Visual Appearance Mode Thumbnail Picker (macOS System Settings / ChatGPT style) */
+  .theme-picker {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .theme-opt {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .theme-thumb {
+    width: 84px;
+    height: 56px;
+    border-radius: 9px;
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    transition: border-color 140ms, box-shadow 140ms;
+  }
+  .theme-opt:hover:not(.active) .theme-thumb { border-color: var(--fg-3); }
+  .theme-opt.active .theme-thumb {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .theme-opt-lab {
+    font-size: 12px;
+    color: var(--fg-2);
+    transition: color 120ms;
+  }
+  .theme-opt.active .theme-opt-lab {
+    color: var(--fg);
+    font-weight: 500;
+  }
+
+  .mini-half {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 42px;
+    overflow: hidden;
+  }
+  .mini-half.left { left: 0; }
+  .mini-half.right { right: 0; }
+  .mini-ui {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 84px;
+    height: 56px;
+    padding: 5px;
+    display: flex;
+  }
+  .mini-half.right .mini-ui { left: -42px; }
+  .mini-ui.is-light { background: #ececef; }
+  .mini-ui.is-dark { background: #141416; }
+
+  .mini-win {
+    flex: 1;
+    border-radius: 5px;
+    display: flex;
+    overflow: hidden;
+  }
+  .is-light .mini-win {
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.07);
+  }
+  .is-dark .mini-win {
+    background: #1e1e22;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  }
+
+  .mini-sb {
+    width: 21px;
+    flex-shrink: 0;
+    padding: 4px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .is-light .mini-sb { background: #f4f4f6; border-right: 1px solid rgba(0, 0, 0, 0.06); }
+  .is-dark .mini-sb { background: #161618; border-right: 1px solid rgba(255, 255, 255, 0.07); }
+
+  .mini-dots { display: flex; gap: 2px; margin-bottom: 2px; }
+  .mini-dots i { width: 2px; height: 2px; border-radius: 50%; display: block; }
+  .is-light .mini-dots i { background: rgba(0, 0, 0, 0.22); }
+  .is-dark .mini-dots i { background: rgba(255, 255, 255, 0.24); }
+
+  .mini-sbar { height: 2px; border-radius: 2px; width: 100%; }
+  .mini-sbar.s2 { width: 76%; }
+  .mini-sbar.s3 { width: 88%; }
+  .is-light .mini-sbar { background: rgba(0, 0, 0, 0.10); }
+  .is-dark .mini-sbar { background: rgba(255, 255, 255, 0.11); }
+  .is-light .mini-sbar.on { background: rgba(0, 0, 0, 0.26); }
+  .is-dark .mini-sbar.on { background: rgba(255, 255, 255, 0.30); }
+
+  .mini-body {
+    flex: 1;
+    padding: 4px 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .mini-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding-bottom: 2px;
+  }
+  .is-light .mini-top { border-bottom: 1px solid rgba(0, 0, 0, 0.06); }
+  .is-dark .mini-top { border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
+
+  .mini-crumb { height: 2px; width: 24px; border-radius: 2px; }
+  .is-light .mini-crumb { background: rgba(0, 0, 0, 0.22); }
+  .is-dark .mini-crumb { background: rgba(255, 255, 255, 0.28); }
+  .mini-cta { height: 4px; width: 9px; border-radius: 2px; }
+  .is-light .mini-cta { background: #1c1c1f; }
+  .is-dark .mini-cta { background: #ededf0; }
+
+  .mini-row {
+    height: 6px;
+    border-radius: 2px;
+    padding: 0 2px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .mini-row i.ic-m { width: 4px; height: 3px; border-radius: 1px; flex-shrink: 0; }
+  .mini-row i.ln-m { height: 2px; border-radius: 2px; display: block; }
+  .is-light .mini-row i.ic-m { background: #3b82d6; }
+  .is-dark .mini-row i.ic-m { background: #5b9bf0; }
+  .is-light .mini-row i.ln-m { background: rgba(0, 0, 0, 0.14); }
+  .is-dark .mini-row i.ln-m { background: rgba(255, 255, 255, 0.16); }
+
+  .is-light .mini-row.sel { background: rgba(24, 111, 232, 0.14); }
+  .is-dark .mini-row.sel { background: rgba(77, 144, 240, 0.22); }
+  .is-light .mini-row.sel i.ic-m { background: #186fe8; }
+  .is-dark .mini-row.sel i.ic-m { background: #4d90f0; }
+  .is-light .mini-row.sel i.ln-m { background: #186fe8; }
+  .is-dark .mini-row.sel i.ln-m { background: #4d90f0; }
+
+  /* Update pill in topbar (26px height, refined macOS restraint) */
+  .upd-pill {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 110ms, color 110ms;
+  }
+  .upd-pill.loading {
+    color: var(--fg-2);
+    background: transparent;
+    cursor: default;
+  }
+  .upd-pill.ready {
+    background: var(--cta-bg);
+    color: var(--cta-fg);
+    font-weight: 500;
+    box-shadow: var(--cta-shadow);
+  }
+  .upd-pill.ready:hover { background: var(--cta-hover); }
+  .upd-pill.ok {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+  .upd-pill.ok:hover { background: color-mix(in srgb, var(--success) 16%, transparent); }
+  .upd-pill.err {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .upd-pill.err:hover { background: color-mix(in srgb, var(--danger) 18%, transparent); }
+  .upd-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .upd-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .upd-row .desc {
+    font-size: 12px;
+    color: var(--fg-2);
+    text-align: right;
+  }
+
+  /* Preview Editor (Fixed Viewport Height: min-height === max-height, zero vertical jump) */
+  .code-box {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    line-height: 20px;
+    height: 316px;
+    min-height: 316px;
+    max-height: 316px;
+    display: flex;
+    flex-direction: column;
+  }
+  .code-bar {
+    height: 38px;
+    flex-shrink: 0;
+    padding: 0 10px 0 12px;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--border);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    font-size: 12px;
+    color: var(--fg-2);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .code-bar-l {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .lang-tag {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg);
+    background: var(--surface-inset);
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+  .code-bar-r {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .code-bar-r .tb-sep { height: 14px; margin: 0 3px; }
+  .icon-btn.is-toggled {
+    background: var(--sidebar-sel);
+    color: var(--fg);
+  }
+  .code-lines {
+    padding: 10px 0;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+  .code-lines.is-wrap .code-ln { white-space: pre-wrap; word-break: break-all; }
+  .code-ln {
+    display: grid;
+    grid-template-columns: 38px 1fr;
+    gap: 12px;
+    padding: 0 14px 0 10px;
+    white-space: pre;
+  }
+  .code-ln .no {
+    color: var(--fg-3);
+    text-align: right;
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .code-ln.hl { background: var(--row-sel); }
+  .code-diag {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-top: 1px solid var(--danger-border);
+    background: var(--danger-soft);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    font-size: 12px;
+    color: var(--danger);
+  }
+  .code-diag.hidden { display: none; }
+  .code-diag .grow { flex: 1; min-width: 0; }
+  .tk { color: var(--syn-key); } .ts { color: var(--syn-str); } .tn { color: var(--syn-num); } .tc { color: var(--syn-com); }
+
+  /* Image & File Preview Box (same locked 316px viewport height as Text Editor) */
+  .img-pv-box {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    height: 316px;
+    min-height: 316px;
+    max-height: 316px;
+    display: flex;
+    flex-direction: column;
+  }
+  .img-stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    padding: 18px;
+    background: var(--code-bg);
+  }
+  .img-stage.is-checker {
+    background-image:
+      linear-gradient(45deg, var(--border) 25%, transparent 25%),
+      linear-gradient(-45deg, var(--border) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, var(--border) 75%),
+      linear-gradient(-45deg, transparent 75%, var(--border) 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+  .img-frame {
+    flex-shrink: 0;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .img-frame.no-frame {
+    border: 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .pv-fallback {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 24px;
+    gap: 8px;
+  }
+  .pv-fallback .t { font-size: 14px; font-weight: 600; color: var(--fg); }
+  .pv-fallback .d { font-size: 12px; color: var(--fg-2); max-width: 380px; line-height: 20px; }
+  .zoom-val {
+    min-width: 40px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--fg-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Color swatch strip */
+  .swatch-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .sw-card {
+    background: var(--page-elevated);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .sw-bar {
+    height: 44px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--border);
+  }
+  .sw-bar span + span { border-left: 1px solid var(--border); }
+  .sw-info { padding: 10px 12px; }
+  .sw-name { font-size: 13px; font-weight: 500; color: var(--fg); }
+  .sw-hex { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: var(--fg-2); margin-top: 2px; }
+  .sw-desc { font-size: 11px; color: var(--fg-3); margin-top: 3px; }
+
+  /* Demo rows */
+  .demo-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .demo-col { display: flex; flex-direction: column; gap: 12px; }
+  .state-list { display: flex; flex-wrap: wrap; gap: 14px 14px; align-items: flex-end; }
+  .st-cell { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  .st-lab { font-size: 11px; color: var(--fg-3); }
+
+  /* Sidebar Rail demo */
+  .rail-demo {
+    width: 50px;
+    background: var(--sidebar);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .rail-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg-2);
+  }
+  .rail-btn.active { background: var(--sidebar-sel); color: var(--fg); }
+  .rail-div { width: 18px; height: 1px; background: var(--border); margin: 4px 0; }
+
+  @media (max-width: 960px) {
+    .grid-2, .grid-3, .delta-grid, .swatch-grid { grid-template-columns: 1fr; }
+    .doc-links { display: none; }
+    .gallery-stage { padding: 16px; }
+    .wrap { padding: 24px 16px 72px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar-doc">
+  <div class="topbar-doc-in">
+    <div class="brand-mark">
+      <span class="ic" data-icon="hard-drive" data-size="16"></span>
+      <span>CloudStorage</span>
+      <span class="ver">macOS 界面方案 · 去 AI 味精修版</span>
+    </div>
+    <nav class="doc-links">
+      <a href="#main-window" class="active">主界面</a>
+      <a href="#palette">色彩与材质</a>
+      <a href="#controls">基础控件</a>
+      <a href="#navigation">面包屑与侧栏</a>
+      <a href="#overlays">浮层与确认</a>
+      <a href="#views">高频视图</a>
+    </nav>
+    <div class="seg-macos" id="theme-switch" role="group" aria-label="外观模式">
+      <button data-theme="light" class="active">浅色</button>
+      <button data-theme="dark">深色</button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <!-- ================= 01 主界面 Hero ================= -->
+  <section id="main-window" style="scroll-margin-top:74px">
+    <div class="hero-head">
+      <div>
+        <h1>克制、静谧的 macOS 对象存储工作台</h1>
+        <p>去掉电光蓝大面积涂色、双层厚顶栏、彩虹图标和彩色方块弹窗，回归 macOS 14+ 原生桌面工具语言：贯通侧栏、中性石墨主操作、无胶囊面包屑与真实控件触感。下方的完整窗口可直接点击交互。</p>
+      </div>
+      <div class="seg-macos" id="win-mode">
+        <button data-mode="browse" class="active">浏览态</button>
+        <button data-mode="path">⌘L 路径编辑</button>
+        <button data-mode="transfer">展开传输</button>
+        <button data-mode="context">右键菜单</button>
+      </div>
+    </div>
+
+    <div class="gallery-stage">
+      <div class="app-win" id="demo-window">
+        <!-- Full-Height macOS Sidebar -->
+        <aside class="app-sidebar" id="demo-sidebar">
+          <div class="side-chrome">
+            <div class="traffic"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+            <button class="icon-btn sm" id="btn-toggle-side" title="折叠边栏 ⌘⌥S">
+              <span class="ic" data-icon="panel-left" data-size="16"></span>
+            </button>
+          </div>
+          <div class="side-scroll">
+            <div class="side-group-hd">
+              <span>账号与空间</span>
+              <button class="side-add-mini" title="添加账号"><span class="ic" data-icon="plus" data-size="14"></span></button>
+            </div>
+
+            <!-- Collapsed account -->
+            <div class="acct-group">
+              <button class="acct-head" title="晨浦七牛 · 七牛 Kodo（双击编辑）">
+                <span class="prov-badge kodo">Q</span>
+                <span class="nm">晨浦七牛</span>
+                <span class="chev"><span class="ic" data-icon="chevron-right" data-size="14"></span></span>
+              </button>
+              <div class="acct-children">
+                <button class="bucket-item" data-bucket="chenpu-static-cdn"><i class="b-dot"></i><span class="nm">chenpu-static-cdn</span></button>
+                <button class="bucket-item" data-bucket="chenpu-media-archive"><i class="b-dot"></i><span class="nm">chenpu-media-archive</span></button>
+              </div>
+            </div>
+
+            <!-- Collapsed account -->
+            <div class="acct-group">
+              <button class="acct-head" title="星宠采销 · 七牛 Kodo（双击编辑）">
+                <span class="prov-badge kodo">Q</span>
+                <span class="nm">星宠采销</span>
+                <span class="chev"><span class="ic" data-icon="chevron-right" data-size="14"></span></span>
+              </button>
+              <div class="acct-children">
+                <button class="bucket-item" data-bucket="pet-catalog-images"><i class="b-dot"></i><span class="nm">pet-catalog-images</span></button>
+              </div>
+            </div>
+
+            <!-- Expanded active account -->
+            <div class="acct-group is-open">
+              <button class="acct-head" title="晨浦阿里 · 阿里云 OSS（双击编辑）">
+                <span class="prov-badge oss">A</span>
+                <span class="nm">晨浦阿里</span>
+                <span class="chev"><span class="ic" data-icon="chevron-down" data-size="14"></span></span>
+              </button>
+              <div class="acct-children">
+                <button class="bucket-item" data-bucket="heart-sound-audio"><i class="b-dot"></i><span class="nm">heart-sound-audio</span></button>
+                <button class="bucket-item" data-bucket="assets-website-cn"><i class="b-dot"></i><span class="nm">assets-website-cn</span></button>
+                <button class="bucket-item" data-bucket="private-documents"><i class="b-dot"></i><span class="nm">private-documents</span></button>
+                <button class="bucket-item selected" data-bucket="report-history-version"><i class="b-dot"></i><span class="nm">report-history-version</span></button>
+              </div>
+            </div>
+
+            <!-- Expanded account with buckets (empty state) -->
+            <div class="acct-group is-open">
+              <button class="acct-head" title="生产媒体库 · 腾讯云 COS（双击编辑）">
+                <span class="prov-badge cos">T</span>
+                <span class="nm">生产媒体库</span>
+                <span class="chev"><span class="ic" data-icon="chevron-down" data-size="14"></span></span>
+              </button>
+              <div class="acct-children">
+                <button class="bucket-item" data-bucket="media-prod-1250001"><i class="b-dot"></i><span class="nm">media-prod-1250001</span></button>
+                <div class="bucket-empty">暂无空间</div>
+              </div>
+            </div>
+
+            <button class="side-add-acct"><span class="ic" data-icon="plus" data-size="14"></span><span>添加账号</span></button>
+          </div>
+          <div class="side-foot">
+            <button class="side-foot-btn" id="side-transfer-btn">
+              <span class="ic" data-icon="arrow-up-down" data-size="14"></span>
+              <span>传输</span>
+              <span class="count-pill">2</span>
+            </button>
+            <button class="side-foot-btn">
+              <span class="ic" data-icon="settings" data-size="14"></span>
+              <span>设置</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Main Content Workspace -->
+        <div class="app-main">
+          <!-- Top Navigation Bar (44px) -->
+          <div class="app-topbar">
+            <div class="nav-arrows">
+              <button class="icon-btn sm" title="后退 ⌘["><span class="ic" data-icon="chevron-left" data-size="16"></span></button>
+              <button class="icon-btn sm is-disabled" title="前进 ⌘]"><span class="ic" data-icon="chevron-right" data-size="16"></span></button>
+            </div>
+
+            <!-- Browse Breadcrumb -->
+            <div class="crumb-bar" id="crumb-browse">
+              <button class="crumb-seg bucket"><span class="ic" data-icon="database" data-size="14"></span><span id="crumb-bucket-name">report-history-version</span></button>
+              <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+              <button class="crumb-seg">2026</button>
+              <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+              <span class="pop-wrap">
+                <button class="crumb-seg ellipsis" id="crumb-more-btn" title="展开折叠上级">…</button>
+                <div class="menu float hidden" id="crumb-more-menu" style="min-width:196px">
+                  <div class="menu-hd">折叠的上级目录</div>
+                  <button class="menu-item"><span class="ic ic-folder" data-icon="folder" data-size="14"></span><span class="grow">q4</span></button>
+                  <button class="menu-item"><span class="ic ic-folder" data-icon="folder" data-size="14"></span><span class="grow">design</span></button>
+                  <div class="menu-ft">点击跳转到对应目录</div>
+                </div>
+              </span>
+              <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+              <button class="crumb-seg">assets</button>
+              <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+              <span class="crumb-seg current">exports</span>
+              <button class="crumb-copy" id="btn-copy-path" title="复制路径"><span class="ic" data-icon="link" data-size="14"></span></button>
+            </div>
+
+            <!-- ⌘L Path Edit Mode -->
+            <div class="crumb-bar" id="crumb-edit" style="display:none;gap:8px">
+              <div class="inp is-focus" style="flex:1;max-width:420px;height:26px">
+                <span class="ic" data-icon="database" data-size="14" style="color:var(--fg-3)"></span>
+                <span class="grow">report-history-version/2026/q4/design/assets/exports/</span>
+                <span class="caret-line"></span>
+              </div>
+              <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--fg-3)">
+                <span class="kbd">↵</span> 跳转 <span class="kbd">Esc</span> 取消
+              </span>
+            </div>
+
+            <button class="tb-transfer" id="top-transfer-btn" title="展开传输队列">
+              <span class="ic" data-icon="arrow-up-down" data-size="14"></span>
+              <span class="tabular">2 项传输中</span>
+              <span class="mini-progress"><i style="width:64%"></i></span>
+            </button>
+          </div>
+
+          <!-- Transfer Drawer (expandable) -->
+          <div class="transfer-drawer hidden" id="demo-transfer-drawer">
+            <div class="tp-hd">
+              <span class="spinner"></span>
+              <span style="font-weight: 500">2 个传输中 · 共 4 项</span>
+              <span class="bar"><i style="width:64%"></i></span>
+              <span class="meta tabular">188.4 KB / 297.9 KB</span>
+              <button class="icon-btn sm" id="close-transfer-btn" style="margin-left:auto" title="收起"><span class="ic" data-icon="chevron-up" data-size="14"></span></button>
+            </div>
+            <div class="tp-entry">
+              <div class="tp-item">
+                <span class="nm"><span class="ic ic-file" data-icon="image" data-size="14"></span><span>1796604211662020548.jpg</span></span>
+                <span class="bar"><i style="width:63%"></i></span>
+                <span class="bytes tabular">27.2 / 43.1 KB</span>
+                <span class="status-dot-label"><i class="dot info"></i>传输中</span>
+                <button class="btn ghost sm act">取消</button>
+              </div>
+            </div>
+            <div class="tp-entry is-error">
+              <div class="tp-item">
+                <span class="nm"><span class="ic ic-file" data-icon="file-text" data-size="14"></span><span>quarterly-report.pdf</span></span>
+                <span class="bar err"><i style="width:22%"></i></span>
+                <span class="bytes tabular">— / 8.4 MB</span>
+                <span class="status-dot-label" style="color:var(--danger)"><i class="dot err"></i>失败</span>
+                <button class="btn secondary sm act">重试</button>
+              </div>
+              <div class="tp-err-line">HTTP 403 Forbidden · <code>SignatureDoesNotMatch</code>（RequestId: <code>65F0A9C2-4F0E-4B6C-9C1E-8E9F7D3A2B10</code>）</div>
+            </div>
+            <div class="tp-entry">
+              <div class="tp-item">
+                <span class="nm"><span class="ic ic-file" data-icon="file-code" data-size="14"></span><span>config.json</span></span>
+                <span class="bar done"><i style="width:100%"></i></span>
+                <span class="bytes tabular">1.8 / 1.8 KB</span>
+                <span class="status-dot-label"><i class="dot ok"></i>已完成</span>
+                <span class="act"></span>
+              </div>
+            </div>
+            <div class="tp-ft"><button class="btn ghost sm">清除已完成</button></div>
+          </div>
+
+          <!-- Compact Content Toolbar (40px) -->
+          <div class="app-toolbar">
+            <div class="pop-wrap">
+              <div class="split-btn">
+                <button class="btn primary"><span class="ic" data-icon="upload" data-size="14"></span>上传</button>
+                <button class="btn primary caret" id="btn-upload-menu" aria-label="上传菜单"><span class="ic" data-icon="chevron-down" data-size="14"></span></button>
+              </div>
+              <div class="menu float hidden" id="upload-menu" style="min-width:176px">
+                <button class="menu-item"><span class="ic" data-icon="upload" data-size="14"></span><span class="grow">上传文件…</span><span class="sc">⌘U</span></button>
+                <button class="menu-item"><span class="ic" data-icon="folder-plus" data-size="14"></span><span class="grow">上传文件夹…</span></button>
+              </div>
+            </div>
+
+            <button class="btn secondary"><span class="ic" data-icon="folder-plus" data-size="14"></span>新建目录</button>
+            <div class="tb-sep"></div>
+            <button class="btn ghost"><span class="ic" data-icon="download" data-size="14"></span>下载</button>
+            <div class="pop-wrap">
+              <button class="btn ghost" id="btn-more-menu">更多<span class="ic" data-icon="chevron-down" data-size="14"></span></button>
+              <div class="menu float hidden" id="more-menu" style="min-width:176px">
+                <button class="menu-item"><span class="ic" data-icon="folder-plus" data-size="14"></span><span class="grow">新建目录…</span></button>
+                <div class="menu-sep"></div>
+                <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
+                <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到…</span></button>
+                <div class="menu-sep"></div>
+                <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+              </div>
+            </div>
+
+            <div class="spacer"></div>
+
+            <div class="search-field">
+              <span class="ic" data-icon="search" data-size="14"></span>
+              <input class="inp-native" type="text" placeholder="前缀搜索" aria-label="前缀搜索">
+              <span class="kbd">⌘F</span>
+            </div>
+            <button class="icon-btn" title="刷新 ⌘R"><span class="ic" data-icon="refresh" data-size="14"></span></button>
+          </div>
+
+          <!-- Object List Table -->
+          <div class="tbl-head">
+            <span><span class="check" id="check-all"></span></span>
+            <span class="sort-col">名称 <span class="ic" data-icon="chevron-down" data-size="12"></span></span>
+            <span class="r">大小</span>
+            <span class="r">修改时间</span>
+          </div>
+          <div class="tbl-body" id="obj-list">
+            <div class="obj-row" data-idx="0">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-folder" data-icon="folder" data-size="16"></span><span>archive-2025</span></span>
+              <span class="c-sz">—</span>
+              <span class="c-tm">—</span>
+            </div>
+            <div class="obj-row" data-idx="1">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-folder" data-icon="folder" data-size="16"></span><span>qa-snapshots</span></span>
+              <span class="c-sz">—</span>
+              <span class="c-tm">—</span>
+            </div>
+            <div class="obj-row" data-idx="2">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-folder" data-icon="folder" data-size="16"></span><span>release-bundles</span></span>
+              <span class="c-sz">—</span>
+              <span class="c-tm">—</span>
+            </div>
+            <div class="obj-row selected" data-idx="3">
+              <span><span class="check on"><span class="ic" data-icon="check" data-size="10"></span></span></span>
+              <span class="c-nm"><span class="ic ic-file" data-icon="image" data-size="16"></span><span>1796604211662020548.jpg</span></span>
+              <span class="c-sz">27.2 KB</span>
+              <span class="c-tm">2026-12-07 08:43</span>
+            </div>
+            <div class="obj-row" data-idx="4">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-file" data-icon="file-code" data-size="16"></span><span>config.json</span></span>
+              <span class="c-sz">1.8 KB</span>
+              <span class="c-tm">2026-12-11 09:12</span>
+            </div>
+            <div class="obj-row" data-idx="5">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-file" data-icon="file-text" data-size="16"></span><span>release-notes.md</span></span>
+              <span class="c-sz">3.1 KB</span>
+              <span class="c-tm">2026-12-11 09:13</span>
+            </div>
+            <div class="obj-row" data-idx="6">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-file" data-icon="archive" data-size="16"></span><span>cloudstorage-0.5.2-arm64.dmg</span></span>
+              <span class="c-sz">14.6 MB</span>
+              <span class="c-tm">2026-12-18 17:20</span>
+            </div>
+            <div class="obj-row" data-idx="7">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-file" data-icon="file-text" data-size="16"></span><span>quarterly-report.pdf</span></span>
+              <span class="c-sz">8.4 MB</span>
+              <span class="c-tm">2026-12-20 14:05</span>
+            </div>
+            <div class="obj-row" data-idx="8">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-file" data-icon="image" data-size="16"></span><span>hero-banner@2x.png</span></span>
+              <span class="c-sz">412.0 KB</span>
+              <span class="c-tm">2026-12-22 11:38</span>
+            </div>
+            <div class="obj-row" data-idx="9">
+              <span><span class="check"></span></span>
+              <span class="c-nm"><span class="ic ic-file" data-icon="file-code" data-size="16"></span><span>manifest-sha256.txt</span></span>
+              <span class="c-sz">640 B</span>
+              <span class="c-tm">2026-12-24 21:14</span>
+            </div>
+          </div>
+
+          <!-- Floating Object Right-Click Context Menu inside Main Window -->
+          <div class="menu hidden" id="demo-context-menu" style="position:absolute;top:248px;left:246px;z-index:35;min-width:200px">
+            <div class="menu-hd" id="demo-ctx-title">1796604211662020548.jpg</div>
+            <button class="menu-item"><span class="ic" data-icon="info" data-size="14"></span><span class="grow">详情</span></button>
+            <button class="menu-item"><span class="ic" data-icon="link" data-size="14"></span><span class="grow">获取地址</span></button>
+            <button class="menu-item"><span class="ic" data-icon="download" data-size="14"></span><span class="grow">下载</span></button>
+            <button class="menu-item"><span class="ic" data-icon="pencil" data-size="14"></span><span class="grow">重命名</span><span class="sc">↵</span></button>
+            <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到</span></button>
+            <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+          </div>
+
+          <!-- Status Bar -->
+          <div class="app-status">
+            <span class="tabular">共 45 项</span>
+            <span id="status-sel-wrap" style="display:inline-flex;align-items:center;gap:6px">
+              <span class="sep-dot">·</span>
+              <span class="sel-txt" id="status-sel-text">已选 1 项</span>
+              <button class="btn text-link" id="btn-clear-sel">清除</button>
+            </span>
+            <button class="page-btn tabular">100 条/页 <span class="ic" data-icon="chevron-down" data-size="12"></span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6 concrete de-AI changes -->
+    <div class="delta-grid">
+      <div class="delta-item">
+        <div class="k">1. 撤掉电光蓝，改用中性石墨主轴</div>
+        <div class="v">主操作用深石墨 / 深色象牙白（配微光顶边），侧栏选中改用中性抬升底；克制的 macOS 蓝只留给勾选、进度、焦点环与文件夹，不再满屏发蓝。</div>
+      </div>
+      <div class="delta-item">
+        <div class="k">2. Full-Height 贯通侧栏与账号-空间折叠树</div>
+        <div class="v">侧栏贯通至顶边承载红黄绿灯，账号与下属 Bucket 改为可展开/收起的手风琴树结构，支持多账号同屏展开与 1 次点击跨账号切换空间。</div>
+      </div>
+      <div class="delta-item">
+        <div class="k">3. 无胶囊面包屑与内嵌式搜索框</div>
+        <div class="v">拿掉 Bucket 灰块胶囊，改用细微 <code>›</code> 层次分隔；搜索图标内嵌在输入框左侧（原生 NSSearchField 习惯），不再把放大镜孤零零挂在框外。</div>
+      </div>
+      <div class="delta-item">
+        <div class="k">4. 去掉彩虹糖果色图标与彩色小药丸</div>
+        <div class="v">文件夹保留单一温润天蓝，文件图标回归统一低饱和石板灰，让文件名排版做主角；状态反馈改用 6px 极简圆点 + 文字，不再画带框彩丸。</div>
+      </div>
+      <div class="delta-item">
+        <div class="k">5. ConfirmSheet 去彩色圆角图标方块</div>
+        <div class="v">移除 Shadcn / AI 模板最典型的 36px 彩色半透明图标方块，回归 macOS 原生 Sheet 的纯粹标题、说明与按钮语义层级。</div>
+      </div>
+      <div class="delta-item">
+        <div class="k">6. 原生滑块分段与视觉外观缩略图</div>
+        <div class="v">服务商切换改为内凹浅槽 + 抬起滑块（告别蓝底塞对勾）；设置里的外观模式采用可预览界面效果的缩略图卡片，一目了然。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 02 色彩与材质 ================= -->
+  <section class="sec" id="palette">
+    <div class="sec-hd">
+      <h2>色彩与材质系统</h2>
+      <span class="sub">中性面承托信息 · 亮/暗双模同构（左浅右深）· 全部可直落 theme.rs</span>
+    </div>
+    <div class="swatch-grid">
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#ffffff"></span><span style="background:#1a1a1d"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">工作面 Background</div>
+          <div class="sw-hex">#FFFFFF · #1A1A1D</div>
+          <div class="sw-desc">内容主画布，深色用柔和石墨而非死黑</div>
+        </div>
+      </div>
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#f4f4f6"></span><span style="background:#141416"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">侧栏 Sidebar</div>
+          <div class="sw-hex">#F4F4F6 · #141416</div>
+          <div class="sw-desc">贯通窗口顶边，只沉半档安静承托导航</div>
+        </div>
+      </div>
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#1c1c1f"></span><span style="background:#ededf0"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">主操作 Primary CTA</div>
+          <div class="sw-hex">#1C1C1F · #EDEDF0</div>
+          <div class="sw-desc">高对比单色主按钮，沉稳不抢文件数据</div>
+        </div>
+      </div>
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#186fe8"></span><span style="background:#4d90f0"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">系统交互 Accent</div>
+          <div class="sw-hex">#186FE8 · #4D90F0</div>
+          <div class="sw-desc">仅用于勾选、进度条、焦点环与少量链接</div>
+        </div>
+      </div>
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#e4e4e7"></span><span style="background:#27272b"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">侧栏选中 Sidebar Selection</div>
+          <div class="sw-hex">#E4E4E7 · #27272B</div>
+          <div class="sw-desc">中性抬升底（基于侧栏合成），替代实心蓝条</div>
+        </div>
+      </div>
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#cf3438"></span><span style="background:#d9484c"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">破坏性 Danger</div>
+          <div class="sw-hex">#CF3438 · #D9484C</div>
+          <div class="sw-desc">深红配纯白字，替代荧光粉红配黑字</div>
+        </div>
+      </div>
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#b06f05"></span><span style="background:#d4962a"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">警告 Warning</div>
+          <div class="sw-hex">#B06F05 · #D4962A</div>
+          <div class="sw-desc">收敛琥珀，仅用于覆盖与中断提示</div>
+        </div>
+      </div>
+      <div class="sw-card">
+        <div class="sw-bar"><span style="background:#1d8a4b"></span><span style="background:#34b368"></span></div>
+        <div class="sw-info">
+          <div class="sw-name">成功 Success</div>
+          <div class="sw-hex">#1D8A4B · #34B368</div>
+          <div class="sw-desc">克制翠绿，以 6px 圆点或文案呈现</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 03 基础控件 ================= -->
+  <section class="sec" id="controls">
+    <div class="sec-hd">
+      <h2>基础控件</h2>
+      <span class="sub">28px 基准高度 · 细腻描边与轻投影 · 直接对应 gpui-component Button / Input / Checkbox</span>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-hd"><span class="panel-title">按钮层级与状态</span><span class="panel-meta">Primary / Secondary / Ghost / Danger</span></div>
+        <div class="state-list">
+          <div class="st-cell">
+            <button class="btn primary"><span class="ic" data-icon="check" data-size="14"></span>保存</button>
+            <span class="st-lab">Primary 主操作</span>
+          </div>
+          <div class="st-cell">
+            <div class="split-btn">
+              <button class="btn primary"><span class="ic" data-icon="upload" data-size="14"></span>上传</button>
+              <button class="btn primary caret"><span class="ic" data-icon="chevron-down" data-size="14"></span></button>
+            </div>
+            <span class="st-lab">Split 分裂按钮</span>
+          </div>
+          <div class="st-cell">
+            <button class="btn secondary"><span class="ic" data-icon="folder-plus" data-size="14"></span>新建目录</button>
+            <span class="st-lab">Secondary 次操作</span>
+          </div>
+          <div class="st-cell">
+            <button class="btn ghost"><span class="ic" data-icon="download" data-size="14"></span>下载</button>
+            <span class="st-lab">Ghost 轻量操作</span>
+          </div>
+          <div class="st-cell">
+            <button class="btn danger">删除</button>
+            <span class="st-lab">Danger 不可逆</span>
+          </div>
+          <div class="st-cell">
+            <button class="btn danger-ghost">删除账号</button>
+            <span class="st-lab">Danger Ghost</span>
+          </div>
+        </div>
+        <div class="state-list" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
+          <div class="st-cell"><button class="btn primary is-hover">悬停</button><span class="st-lab">Hover</span></div>
+          <div class="st-cell"><button class="btn primary is-focus">焦点</button><span class="st-lab">Focus Ring</span></div>
+          <div class="st-cell"><button class="btn primary is-disabled">禁用</button><span class="st-lab">Disabled</span></div>
+          <div class="st-cell"><button class="btn primary is-disabled"><span class="spinner on-cta"></span>保存中…</button><span class="st-lab">Loading</span></div>
+          <div class="st-cell"><button class="icon-btn"><span class="ic" data-icon="refresh" data-size="14"></span></button><span class="st-lab">Icon 28×28</span></div>
+        </div>
+        <div class="panel-note"><b>触感细节：</b>浅色下 Secondary 按钮带纯白面与极轻投影，Primary 按钮带炭黑面与 14% 顶边内高光；深色下 Primary 改为柔和象牙白，视觉重点清晰而不刺眼。</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><span class="panel-title">输入、搜索与选择控制</span><span class="panel-meta">macOS NSSearchField &amp; NSSegmentedControl</span></div>
+        <div class="demo-col">
+          <div class="grid-2" style="gap:12px">
+            <div class="fld">
+              <span class="fld-lab">默认 / 聚焦</span>
+              <div class="inp is-focus"><span class="grow">2026-12-assets</span><span class="caret-line"></span></div>
+            </div>
+            <div class="fld">
+              <span class="fld-lab">校验错误</span>
+              <div class="inp is-error"><span class="grow">bad/folder</span></div>
+              <span class="fld-err"><span class="ic" data-icon="alert-triangle" data-size="12"></span>名称不能包含 /</span>
+            </div>
+          </div>
+
+          <div class="demo-row" style="gap:14px;align-items:flex-end">
+            <div class="fld">
+              <span class="fld-lab">内嵌图标前缀搜索</span>
+              <div class="search-field" style="width:220px">
+                <span class="ic" data-icon="search" data-size="14"></span>
+                <span style="flex:1;color:var(--fg-3)">文件前缀搜索</span>
+                <span class="kbd">⌘F</span>
+              </div>
+            </div>
+            <div class="fld">
+              <span class="fld-lab">数字步进</span>
+              <div class="stepper"><span class="v">3</span><button><span class="ic" data-icon="minus" data-size="12"></span></button><button><span class="ic" data-icon="plus" data-size="12"></span></button></div>
+            </div>
+          </div>
+
+          <div class="fld">
+            <span class="fld-lab">服务商分段控件（抬起滑块，无蓝底与对勾）</span>
+            <div class="seg-macos full" id="demo-provider-seg">
+              <button><span class="ic" data-icon="globe" data-size="14"></span>七牛 Kodo</button>
+              <button class="active"><span class="ic" data-icon="building" data-size="14"></span>阿里云 OSS</button>
+              <button><span class="ic" data-icon="hard-drive" data-size="14"></span>腾讯云 COS</button>
+            </div>
+          </div>
+
+          <div class="demo-row" style="gap:20px;padding-top:4px">
+            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="check on"><span class="ic" data-icon="check" data-size="10"></span></span>已勾选</span>
+            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="check"></span>未勾选</span>
+            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="radio on"></span>跟随系统</span>
+            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="radio"></span>浅色</span>
+            <span class="status-dot-label"><i class="dot ok"></i>已完成</span>
+            <span class="status-dot-label"><i class="dot warn"></i>等待网络</span>
+            <span class="status-dot-label" style="color:var(--danger)"><i class="dot err"></i>失败</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 04 面包屑与侧栏 ================= -->
+  <section class="sec" id="navigation">
+    <div class="sec-hd">
+      <h2>面包屑与侧栏</h2>
+      <span class="sub">轻量路径层级 · 贯通侧栏与 50px 折叠 Rail</span>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-hd"><span class="panel-title">面包屑各状态</span><span class="panel-meta">无厚灰胶囊 · 细微 › 分隔 · 保留顶栏拖拽区</span></div>
+        <div class="demo-col" style="gap:16px">
+          <div>
+            <div class="st-lab" style="margin-bottom:6px">根目录（Bucket 即当前段）</div>
+            <div style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--topbar)">
+              <div class="crumb-bar">
+                <span class="crumb-seg bucket current"><span class="ic" data-icon="database" data-size="14" style="color:var(--fg-2)"></span><span>report-history-version</span></span>
+                <button class="crumb-copy"><span class="ic" data-icon="link" data-size="14"></span></button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="st-lab" style="margin-bottom:6px">多级目录折叠（点击 … 弹出折叠上级）</div>
+            <div style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--topbar)">
+              <div class="crumb-bar">
+                <button class="crumb-seg bucket"><span class="ic" data-icon="database" data-size="14"></span><span id="crumb-bucket-name">report-history-version</span></button>
+                <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+                <button class="crumb-seg">2026</button>
+                <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+                <button class="crumb-seg ellipsis is-hover">…</button>
+                <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+                <button class="crumb-seg">assets</button>
+                <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+                <span class="crumb-seg current">exports</span>
+                <button class="crumb-copy copied"><span class="ic" data-icon="check" data-size="14"></span></button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="st-lab" style="margin-bottom:6px">⌘L 路径直达编辑态</div>
+            <div style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--topbar);display:flex;align-items:center;gap:8px">
+              <div class="inp is-focus" style="flex:1;height:26px">
+                <span class="grow">report-history-version/2026/q4/design/</span>
+                <span class="caret-line"></span>
+              </div>
+              <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--fg-3);white-space:nowrap">
+                <span class="kbd">↵</span> 跳转 <span class="kbd">Esc</span>
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="panel-note"><b>为什么更好看：</b>旧版把 Bucket 塞进深灰厚胶囊，再配斜杠 <code>/</code>，像几个不对齐的网页标签。新版去掉背景胶囊，用统一高度的文字与细小 <code>›</code> 形成自然节奏，当前目录靠 600 字重和主前景色突出，整体像 Finder 和 Linear 一样干净。</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hd"><span class="panel-title">账号-空间展开树与折叠 Rail</span><span class="panel-meta">手风琴展开/收起 · 加载/失败/空态 · 50px Rail</span></div>
+        <div style="display:flex;gap:18px;align-items:flex-start">
+          <div class="rail-demo">
+            <div class="rail-btn"><span class="prov-badge kodo" style="width:20px;height:20px">Q</span></div>
+            <div class="rail-btn active"><span class="prov-badge oss" style="width:20px;height:20px">A</span></div>
+            <div class="rail-btn"><span class="prov-badge cos" style="width:20px;height:20px">T</span></div>
+            <div class="rail-div"></div>
+            <div class="rail-btn"><span class="ic" data-icon="database" data-size="16"></span></div>
+            <div class="rail-btn active"><span class="ic" data-icon="database" data-size="16"></span></div>
+            <div style="height:44px"></div>
+            <div class="rail-btn"><span class="ic" data-icon="arrow-up-down" data-size="16"></span></div>
+            <div class="rail-btn"><span class="ic" data-icon="settings" data-size="16"></span></div>
+          </div>
+
+          <div style="flex:1;min-width:0;border:1px solid var(--border);border-radius:9px;background:var(--sidebar);padding:8px">
+            <div class="acct-group">
+              <div class="acct-head"><span class="prov-badge kodo">Q</span><span class="nm">晨浦七牛</span><span class="chev"><span class="ic" data-icon="chevron-right" data-size="14"></span></span></div>
+            </div>
+            <div class="acct-group is-open">
+              <div class="acct-head"><span class="prov-badge oss">A</span><span class="nm">晨浦阿里</span><span class="chev"><span class="ic" data-icon="chevron-down" data-size="14"></span></span></div>
+              <div class="acct-children">
+                <div class="bucket-item"><i class="b-dot"></i><span class="nm">assets-website-cn</span></div>
+                <div class="bucket-item selected"><i class="b-dot"></i><span class="nm">report-history-version</span></div>
+              </div>
+            </div>
+            <div class="acct-group is-open">
+              <div class="acct-head"><span class="prov-badge cos">T</span><span class="nm">生产媒体库</span><span class="chev"><span class="ic" data-icon="chevron-down" data-size="14"></span></span></div>
+              <div class="acct-children">
+                <div class="bucket-empty">暂无空间</div>
+              </div>
+            </div>
+            <div class="acct-group is-open" style="margin-bottom:0">
+              <div class="acct-head"><span class="prov-badge kodo">Q</span><span class="nm">测试环境</span><span class="chev"><span class="ic" data-icon="chevron-down" data-size="14"></span></span></div>
+              <div class="acct-children">
+                <div class="bucket-item" style="color:var(--fg-3);cursor:default"><span class="spinner" style="width:11px;height:11px"></span><span class="nm">正在加载空间…</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="panel-note"><b>树形交互（对齐 GPUI）：</b>单击账号行展开/收起下属空间（图标在 <code>chevron-right</code> / <code>chevron-down</code> 间切换，不依赖 CSS <code>transform</code> 旋转）；双击账号行编辑凭证；无 <code>ListBuckets</code> 权限时在账号下方就地显示错误与重试，列表为空时显示「暂无空间」。主窗口侧栏可直接点击体验。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 05 浮层与确认 ================= -->
+  <section class="sec" id="overlays">
+    <div class="sec-hd">
+      <h2>右键菜单、下拉浮层与 ConfirmSheet</h2>
+      <span class="sub">行内右键按窗口坐标锚定 · 工具栏下拉与分页菜单 · 纯排版 macOS 原生 Sheet</span>
+    </div>
+
+    <!-- Context Menus & Popover Menus -->
+    <div class="grid-2" style="margin-bottom:18px">
+      <!-- Object Right-Click Menu in List Context -->
+      <div class="panel">
+        <div class="panel-hd">
+          <span class="panel-title">对象右键菜单（列表行上下文）</span>
+          <span class="panel-meta">单选 7 项 · 删除置底 · 主窗口可直接右键体验</span>
+        </div>
+        <div style="position:relative;border:1px solid var(--border);border-radius:9px;background:var(--bg);padding:6px;min-height:318px;overflow:hidden">
+          <div class="obj-row" style="grid-template-columns:26px 1fr 78px">
+            <span><span class="check"></span></span>
+            <span class="c-nm"><span class="ic ic-folder" data-icon="folder" data-size="16"></span><span>release-bundles</span></span>
+            <span class="c-sz">—</span>
+          </div>
+          <div class="obj-row selected" style="grid-template-columns:26px 1fr 78px">
+            <span><span class="check on"><span class="ic" data-icon="check" data-size="10"></span></span></span>
+            <span class="c-nm"><span class="ic ic-file" data-icon="image" data-size="16"></span><span>1796604211662020548.jpg</span></span>
+            <span class="c-sz">27.2 KB</span>
+          </div>
+          <div class="obj-row" style="grid-template-columns:26px 1fr 78px">
+            <span><span class="check"></span></span>
+            <span class="c-nm"><span class="ic ic-file" data-icon="file-code" data-size="16"></span><span>config.json</span></span>
+            <span class="c-sz">1.8 KB</span>
+          </div>
+          <div class="obj-row" style="grid-template-columns:26px 1fr 78px">
+            <span><span class="check"></span></span>
+            <span class="c-nm"><span class="ic ic-file" data-icon="file-text" data-size="16"></span><span>release-notes.md</span></span>
+            <span class="c-sz">3.1 KB</span>
+          </div>
+
+          <div class="menu" style="position:absolute;top:64px;left:196px;min-width:206px;z-index:5">
+            <div class="menu-hd">1796604211662020548.jpg</div>
+            <button class="menu-item"><span class="ic" data-icon="info" data-size="14"></span><span class="grow">详情</span></button>
+            <button class="menu-item is-hover"><span class="ic" data-icon="link" data-size="14"></span><span class="grow">获取地址</span></button>
+            <button class="menu-item"><span class="ic" data-icon="download" data-size="14"></span><span class="grow">下载</span></button>
+            <button class="menu-item"><span class="ic" data-icon="pencil" data-size="14"></span><span class="grow">重命名</span><span class="sc">↵</span></button>
+            <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到</span></button>
+            <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+          </div>
+        </div>
+        <div class="panel-note"><b>Finder 选择语义：</b>右键未选中行时先收敛到该行再弹出；右键已多选集合内的行则保持多选批量操作；再右键同一行直接收起。菜单由触发点窗口坐标锚定，自动边缘夹紧。</div>
+      </div>
+
+      <!-- Toolbar & Page-Size Popover Menus -->
+      <div class="panel">
+        <div class="panel-hd">
+          <span class="panel-title">工具栏下拉与分页菜单</span>
+          <span class="panel-meta">上传 ▾ · 更多 ▾ · 每页条数</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;min-height:300px;padding:14px;border:1px solid var(--border);border-radius:9px;background:var(--canvas-bg)">
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div class="menu" style="min-width:176px">
+              <div class="menu-hd">上传选项</div>
+              <button class="menu-item is-hover"><span class="ic" data-icon="upload" data-size="14"></span><span class="grow">上传文件…</span><span class="sc">⌘U</span></button>
+              <button class="menu-item"><span class="ic" data-icon="folder-plus" data-size="14"></span><span class="grow">上传文件夹…</span></button>
+            </div>
+            <div class="menu" style="min-width:176px">
+              <div class="menu-hd">每页条数</div>
+              <button class="menu-item"><span style="width:14px"></span><span class="grow tabular">50 条/页</span></button>
+              <button class="menu-item is-hover"><span class="ic" data-icon="check" data-size="14" style="color:var(--accent)"></span><span class="grow tabular" style="font-weight: 500">100 条/页</span></button>
+              <button class="menu-item"><span style="width:14px"></span><span class="grow tabular">200 条/页</span></button>
+              <button class="menu-item"><span style="width:14px"></span><span class="grow tabular">500 条/页</span></button>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div class="menu" style="min-width:184px">
+              <div class="menu-hd">更多（有选中）</div>
+              <button class="menu-item"><span class="ic" data-icon="folder-plus" data-size="14"></span><span class="grow">新建目录…</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
+              <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到…</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+            </div>
+            <div class="menu" style="min-width:184px">
+              <div class="menu-hd">更多（未选中对象）</div>
+              <button class="menu-item"><span class="ic" data-icon="folder-plus" data-size="14"></span><span class="grow">新建目录…</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-item is-disabled"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
+              <button class="menu-item is-disabled"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span></button>
+            </div>
+          </div>
+        </div>
+        <div class="panel-note"><b>统一形状：</b>全部弹出菜单共用 <code>ui::menu::popup / item / separator</code>（圆角 9px、条高 27px、阴影抬升 + 顶边微光），同一时刻只展开一个菜单。</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <!-- ConfirmSheet: Delete -->
+      <div class="gallery-stage compact">
+        <div class="modal w380">
+          <div class="sheet-in">
+            <div class="sheet-title">永久删除这 3 个对象？</div>
+            <div class="sheet-msg">将从 <b style="color:var(--fg);font-weight: 500">report-history-version</b> 永久移除以下云端对象，删除后无法恢复。</div>
+            <div class="sheet-box">
+              <div class="li"><span class="li-l"><span class="ic ic-file" data-icon="image" data-size="14"></span><span>1796604211662020548.jpg</span></span></div>
+              <div class="li"><span class="li-l"><span class="ic ic-file" data-icon="image" data-size="14"></span><span>hero-banner@2x.png</span></span></div>
+              <div class="li"><span class="li-l"><span class="ic ic-file" data-icon="file-text" data-size="14"></span><span>release-notes.md</span></span><span style="color:var(--fg-3);font-size:11px;flex-shrink:0">共 3 项</span></div>
+            </div>
+          </div>
+          <div class="sheet-ft">
+            <button class="btn secondary">取消</button>
+            <button class="btn danger">删除</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ConfirmSheet: Quit -->
+      <div class="gallery-stage compact">
+        <div class="modal w380">
+          <div class="sheet-in">
+            <div class="sheet-title">有 2 个传输任务尚未完成</div>
+            <div class="sheet-msg">暂停并退出会保留当前队列，下次启动时继续；立即退出将丢弃未完成传输。</div>
+            <div class="sheet-box">
+              <div class="li">
+                <span class="li-l"><span class="ic ic-file" data-icon="image" data-size="14"></span><span>1796604211662020548.jpg</span></span>
+                <span class="tabular" style="color:var(--fg-2);font-size:12px;flex-shrink:0">63%</span>
+              </div>
+              <div class="li">
+                <span class="li-l"><span class="ic ic-file" data-icon="archive" data-size="14"></span><span>cloudstorage-0.5.2.dmg</span></span>
+                <span class="tabular" style="color:var(--fg-2);font-size:12px;flex-shrink:0">已暂停</span>
+              </div>
+            </div>
+          </div>
+          <div class="sheet-ft">
+            <button class="btn ghost">取消</button>
+            <button class="btn danger-ghost">立即退出</button>
+            <button class="btn primary">暂停并退出</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 06 高频工作视图 ================= -->
+  <section class="sec" id="views">
+    <div class="sec-hd">
+      <h2>高频工作视图</h2>
+      <span class="sub">分组命令面板 · 图片与文件预览 · 文本预览与代码格式化 · 设置面板 · 账号管理</span>
+    </div>
+
+    <div class="grid-2">
+      <!-- Command Palette -->
+      <div class="gallery-stage compact">
+        <div class="modal w560">
+          <div class="pal-hd">
+            <span class="ic" data-icon="search" data-size="16"></span>
+            <div class="txt"><span>上传</span><span class="caret-line"></span></div>
+            <span class="kbd">Esc</span>
+          </div>
+          <div class="pal-list">
+            <div class="pal-grp">命令 · 3 项匹配</div>
+            <div class="pal-row selected"><span class="ic" data-icon="upload" data-size="14"></span><span class="grow">上传文件…</span><span class="kbd">⌘U</span></div>
+            <div class="pal-row"><span class="ic" data-icon="folder-plus" data-size="14"></span><span class="grow">上传文件夹…</span></div>
+            <div class="pal-row"><span class="ic" data-icon="save" data-size="14"></span><span class="grow">保存并上传</span><span class="kbd">⌘S</span></div>
+            <div class="pal-grp">空间 · 2 项匹配</div>
+            <div class="pal-row"><span class="ic" data-icon="database" data-size="14"></span><span class="grow">跳转：report-history-version</span><span class="tail">Bucket</span></div>
+            <div class="pal-row"><span class="ic" data-icon="database" data-size="14"></span><span class="grow">跳转：assets-website-cn</span><span class="tail">Bucket</span></div>
+          </div>
+          <div class="pal-ft">
+            <span>↑↓ 选择</span>
+            <span>↵ 执行</span>
+            <span>Esc 关闭</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Account Modal -->
+      <div class="gallery-stage compact">
+        <div class="modal w440">
+          <div class="m-hd">
+            <span class="m-title">编辑账号</span>
+            <button class="icon-btn sm"><span class="ic" data-icon="x" data-size="16"></span></button>
+          </div>
+          <div class="m-body">
+            <div class="fld">
+              <span class="fld-lab">服务商</span>
+              <div class="seg-macos full">
+                <button>七牛 Kodo</button>
+                <button class="active">阿里云 OSS</button>
+                <button>腾讯云 COS</button>
+              </div>
+            </div>
+            <div class="fld">
+              <span class="fld-lab">账号名称</span>
+              <div class="inp"><span class="grow">晨浦阿里</span></div>
+            </div>
+            <div class="fld">
+              <span class="fld-lab">AccessKey</span>
+              <div class="inp mono" style="font-size:12px"><span class="grow">LTAI5t9xK8mN4pQ2vR7w</span></div>
+            </div>
+            <div class="fld">
+              <span class="fld-lab">SecretKey</span>
+              <div class="inp"><span class="ph">留空表示不修改（仅存储于 macOS 钥匙串）</span></div>
+            </div>
+          </div>
+          <div class="m-ft">
+            <button class="btn danger-ghost">删除账号</button>
+            <div class="m-actions">
+              <button class="btn secondary">取消</button>
+              <button class="btn primary">保存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Image & File Preview Modal (Unified 316px Viewport) -->
+      <div class="panel span-2" style="padding:20px 22px">
+        <div class="panel-hd" style="margin-bottom:14px">
+          <div>
+            <span class="panel-title">图片与文件预览弹层</span>
+            <span class="panel-meta" style="margin-left:10px">与文本编辑器统一 316px 固定视口 · 支持透明棋盘格、缩放适应与 ← / → 切换相邻对象</span>
+          </div>
+          <div class="seg-macos" id="img-mode-seg">
+            <button data-img="photo" class="active">图片预览</button>
+            <button data-img="transparent">透明 PNG</button>
+            <button data-img="unsupported">不支持 / Quick Look</button>
+            <button data-img="error">预览失败</button>
+          </div>
+        </div>
+
+        <div class="gallery-stage compact">
+          <div class="modal w820">
+            <div class="m-hd">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                <span class="ic ic-file" data-icon="image" data-size="16"></span>
+                <span class="m-title" id="img-pv-name">hero-banner@2x.png</span>
+                <span class="tabular" id="img-pv-sub" style="font-size:12px;color:var(--fg-2)">1 / 4</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:2px">
+                <button class="icon-btn sm" id="btn-img-prev" title="上一个对象 ←"><span class="ic" data-icon="chevron-left" data-size="16"></span></button>
+                <button class="icon-btn sm" id="btn-img-next" title="下一个对象 →"><span class="ic" data-icon="chevron-right" data-size="16"></span></button>
+                <span class="tb-sep" style="height:14px;margin:0 4px"></span>
+                <button class="icon-btn sm" aria-label="关闭"><span class="ic" data-icon="x" data-size="16"></span></button>
+              </div>
+            </div>
+
+            <div style="padding:0 18px 14px">
+              <div class="img-pv-box">
+                <div class="code-bar" id="img-pv-bar">
+                  <div class="code-bar-l">
+                    <span class="lang-tag" id="img-pv-type">PNG</span>
+                    <span class="tabular" id="img-pv-meta">2560 × 1440 · 412.0 KB · image/png</span>
+                  </div>
+                  <div class="code-bar-r" id="img-pv-tools">
+                    <button class="icon-btn sm" id="btn-zoom-out" title="缩小"><span class="ic" data-icon="minus" data-size="14"></span></button>
+                    <span class="zoom-val" id="img-zoom-label">100%</span>
+                    <button class="icon-btn sm" id="btn-zoom-in" title="放大"><span class="ic" data-icon="plus" data-size="14"></span></button>
+                    <button class="btn ghost sm" id="btn-zoom-fit">适应</button>
+                    <span class="tb-sep"></span>
+                    <button class="icon-btn sm" id="btn-img-checker" title="切换透明背景网格"><span class="ic" data-icon="grid" data-size="14"></span></button>
+                  </div>
+                </div>
+
+                <!-- Image Viewport -->
+                <div class="img-stage" id="img-stage-photo">
+                  <div class="img-frame" id="img-frame-wrap">
+                    <svg width="390" height="224" viewBox="0 0 390 224" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block">
+                      <defs>
+                        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="224" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#2c3e55"/>
+                          <stop offset="48%" stop-color="#6c6d82"/>
+                          <stop offset="76%" stop-color="#c99e85"/>
+                          <stop offset="100%" stop-color="#e3c8aa"/>
+                        </linearGradient>
+                        <linearGradient id="mtn1" x1="0" y1="95" x2="0" y2="224" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#364252"/>
+                          <stop offset="100%" stop-color="#1e242e"/>
+                        </linearGradient>
+                        <linearGradient id="mtn2" x1="0" y1="130" x2="0" y2="224" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#252d3a"/>
+                          <stop offset="100%" stop-color="#14181f"/>
+                        </linearGradient>
+                      </defs>
+                      <rect width="390" height="224" fill="url(#sky)"/>
+                      <circle cx="292" cy="64" r="22" fill="#f7e4c6" fill-opacity="0.72"/>
+                      <path d="M0 162 L72 114 L144 148 L226 92 L308 142 L390 116 L390 224 L0 224 Z" fill="url(#mtn1)" fill-opacity="0.86"/>
+                      <path d="M0 184 L96 140 L182 174 L274 134 L356 170 L390 156 L390 224 L0 224 Z" fill="url(#mtn2)"/>
+                      <rect x="14" y="196" width="114" height="16" rx="4" fill="#000000" fill-opacity="0.28"/>
+                      <text x="22" y="208" fill="#ffffff" fill-opacity="0.82" font-size="10" font-family="ui-monospace, SF Mono, Menlo, monospace">2560 × 1440 · sRGB</text>
+                    </svg>
+                  </div>
+                </div>
+
+                <!-- Transparent PNG Viewport -->
+                <div class="img-stage is-checker" id="img-stage-transparent" style="display:none">
+                  <div class="img-frame no-frame" id="img-frame-trans">
+                    <svg width="210" height="170" viewBox="0 0 210 170" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block">
+                      <rect x="35" y="18" width="140" height="134" rx="28" fill="#1c1c1f"/>
+                      <rect x="36" y="19" width="138" height="132" rx="27" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+                      <ellipse cx="105" cy="64" rx="34" ry="12" stroke="#ededf0" stroke-width="4"/>
+                      <path d="M71 64V106C71 112.627 86.222 118 105 118C123.778 118 139 112.627 139 106V64" stroke="#ededf0" stroke-width="4"/>
+                      <path d="M71 85C71 91.627 86.222 97 105 97C123.778 97 139 91.627 139 85" stroke="#5b9bf0" stroke-width="4"/>
+                    </svg>
+                  </div>
+                </div>
+
+                <!-- Unsupported / Quick Look Fallback -->
+                <div class="pv-fallback" id="img-stage-unsupported" style="display:none">
+                  <span class="ic" data-icon="eye" data-size="24" style="color:var(--fg-3)"></span>
+                  <div class="t">暂不支持应用内直接预览</div>
+                  <div class="d">PDF、Office、视频及超过 2 MiB 的大文本建议使用 macOS 系统 Quick Look 预览，或直接下载到本机。</div>
+                  <button class="btn primary" style="margin-top:6px">使用系统预览（Quick Look）</button>
+                </div>
+
+                <!-- Preview Failed State -->
+                <div class="pv-fallback" id="img-stage-error" style="display:none">
+                  <span class="ic" data-icon="alert-triangle" data-size="22" style="color:var(--danger)"></span>
+                  <div class="t">预览加载失败</div>
+                  <div class="d">HTTP 403 Forbidden · <span class="mono" style="font-size:11px">SignatureDoesNotMatch</span>（RequestId: <span class="mono" style="font-size:11px">65F0A9C2-…-3A2B10</span>）</div>
+                  <button class="btn secondary sm" style="margin-top:6px"><span class="ic" data-icon="refresh" data-size="12"></span>重试</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="m-ft">
+              <span class="m-note mono" id="img-pv-key" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:460px">report-history-version/2026/q4/design/assets/exports/hero-banner@2x.png</span>
+              <div class="m-actions">
+                <button class="btn ghost"><span class="ic" data-icon="link" data-size="14"></span>复制链接</button>
+                <button class="btn secondary"><span class="ic" data-icon="download" data-size="14"></span>下载</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-note"><b>预览家族统一规则：</b>图片预览、文本编辑器、Quick Look 兜底与失败态共用 <code>w820</code> 弹层与 <code>316px</code> 固定视口高度，用 <code>← / →</code> 在图片与文本之间连续切换时窗口尺寸纹丝不动；图片默认等比适应窗口（不裁切），提供缩放与透明棋盘格开关，不重复放「系统预览」按钮；Space / Esc / 点遮罩均可关闭。</div>
+      </div>
+
+      <!-- Preview Editor (Redesigned with Code Formatting) -->
+      <div class="panel span-2" style="padding:20px 22px">
+        <div class="panel-hd" style="margin-bottom:14px">
+          <div>
+            <span class="panel-title">文本预览与代码格式化编辑器</span>
+            <span class="panel-meta" style="margin-left:10px">支持 JSON / XML / HTML / YAML / TOML / CSS / SQL 一键格式化 · 可直接点击体验</span>
+          </div>
+          <div class="seg-macos" id="ed-mode-seg">
+            <button data-ed="formatted" class="active">格式化后</button>
+            <button data-ed="minified">原始压缩态</button>
+            <button data-ed="error">语法错误态</button>
+          </div>
+        </div>
+
+        <div class="gallery-stage compact">
+          <div class="modal w820">
+            <div class="m-hd">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="ic ic-file" data-icon="file-code" data-size="16"></span>
+                <span class="m-title">config.json</span>
+                <span class="status-dot-label" id="ed-status-badge"><i class="dot warn"></i>已格式化 · 未保存</span>
+              </div>
+              <button class="icon-btn sm" aria-label="关闭"><span class="ic" data-icon="x" data-size="16"></span></button>
+            </div>
+
+            <div style="padding:0 18px 14px">
+              <div class="code-box">
+                <div class="code-bar">
+                  <div class="code-bar-l">
+                    <span class="lang-tag">JSON</span>
+                    <span class="tabular" id="ed-meta-info">11 行 · 1.8 KB · UTF-8</span>
+                  </div>
+                  <div class="code-bar-r">
+                    <button class="btn secondary sm" id="btn-ed-format" title="格式化代码 ⇧⌥F">
+                      <span class="ic" data-icon="align-left" data-size="12"></span>
+                      <span>格式化</span>
+                      <span style="font-size:10px;color:var(--fg-3);margin-left:1px">⇧⌥F</span>
+                    </button>
+                    <button class="btn ghost sm" id="btn-ed-minify" title="压缩为单行 JSON">
+                      <span class="ic" data-icon="minimize-2" data-size="12"></span>
+                      <span>压缩</span>
+                    </button>
+                    <span class="tb-sep"></span>
+                    <button class="icon-btn sm" id="btn-ed-wrap" title="自动换行">
+                      <span class="ic" data-icon="wrap-text" data-size="14"></span>
+                    </button>
+                    <button class="icon-btn sm" id="btn-ed-copy" title="复制全文">
+                      <span class="ic" data-icon="copy" data-size="14"></span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Code Viewport -->
+                <div class="code-lines" id="ed-code-lines">
+                  <div class="code-ln"><span class="no">1</span><span>{</span></div>
+                  <div class="code-ln"><span class="no">2</span><span>  <span class="tk">"app"</span>: <span class="ts">"CloudStorage"</span>,</span></div>
+                  <div class="code-ln"><span class="no">3</span><span>  <span class="tk">"version"</span>: <span class="ts">"0.5.2"</span>,</span></div>
+                  <div class="code-ln"><span class="no">4</span><span>  <span class="tk">"telemetry"</span>: <span class="tn">false</span>,</span></div>
+                  <div class="code-ln hl"><span class="no">5</span><span>  <span class="tk">"defaultBucket"</span>: <span class="ts">"report-history-version"</span>,</span></div>
+                  <div class="code-ln"><span class="no">6</span><span>  <span class="tk">"transfer"</span>: {</span></div>
+                  <div class="code-ln"><span class="no">7</span><span>    <span class="tk">"concurrency"</span>: <span class="tn">3</span>,</span></div>
+                  <div class="code-ln"><span class="no">8</span><span>    <span class="tk">"maxUploadMb"</span>: <span class="tn">512</span></span></div>
+                  <div class="code-ln"><span class="no">9</span><span>  },</span></div>
+                  <div class="code-ln"><span class="no">10</span><span>  <span class="tk">"regions"</span>: [<span class="ts">"cn-east-1"</span>, <span class="ts">"ap-shanghai"</span>]</span></div>
+                  <div class="code-ln"><span class="no">11</span><span>}</span></div>
+                </div>
+
+                <!-- Inline Format Diagnostic Bar (only on syntax error) -->
+                <div class="code-diag hidden" id="ed-diag-bar">
+                  <span class="ic" data-icon="alert-triangle" data-size="14"></span>
+                  <span class="grow">格式化失败 · 第 5 行第 46 列：缺少逗号 <code>,</code>（编辑内容已保留）</span>
+                  <button class="btn ghost sm" id="btn-ed-fix" style="color:var(--danger)">恢复合法示例</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="m-ft">
+              <span class="m-note mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px">report-history-version/2026/q4/design/assets/exports/config.json</span>
+              <div class="m-actions">
+                <button class="btn ghost"><span class="ic" data-icon="download" data-size="14"></span>下载</button>
+                <button class="btn ghost"><span class="ic" data-icon="link" data-size="14"></span>复制链接</button>
+                <button class="btn primary" id="btn-ed-save"><span class="ic" data-icon="check" data-size="14"></span>保存并上传</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-note"><b>格式化与 GPUI Editor 边界规则：</b>编辑框固定视口高度（<code>316px</code> 锁定，内部滚动），切换格式化、单行压缩或出现语法诊断条时弹层高度零跳动；由于 <code>gpui-component</code> 多行 <code>Editor</code> 不支持单行背景/行号标红，语法错误统一在视口底部内联诊断条给出行列与原因，不改动内容；工具栏仅在 <code>JSON / XML / HTML / SVG / YAML / TOML / CSS / SQL</code> 下显示「格式化 ⇧⌥F」（JSON/XML 附带「压缩」），普通 <code>.txt / .log / .md</code> 自动隐藏。</div>
+      </div>
+
+      <!-- Settings Modal -->
+      <div class="gallery-stage compact span-2">
+        <div class="modal w820">
+          <div class="m-hd">
+            <span class="m-title">设置</span>
+            <button class="icon-btn sm"><span class="ic" data-icon="x" data-size="16"></span></button>
+          </div>
+          <div class="set-body">
+            <div class="set-nav">
+              <button class="set-nav-item"><span class="ic" data-icon="sliders" data-size="14"></span>通用</button>
+              <button class="set-nav-item active"><span class="ic" data-icon="sun" data-size="14"></span>外观</button>
+              <button class="set-nav-item"><span class="ic" data-icon="code" data-size="14"></span>代码字体</button>
+              <button class="set-nav-item"><span class="ic" data-icon="arrow-up-down" data-size="14"></span>传输与下载</button>
+              <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border)">
+                <button class="set-nav-item"><span class="ic" data-icon="folder" data-size="14"></span>打开配置文件</button>
+              </div>
+            </div>
+            <div class="set-page">
+              <div class="set-page-h">外观</div>
+              <div class="set-page-d">控制应用主题模式、界面字体与全局字号缩放。</div>
+              <div class="set-row">
+                <div class="l"><div class="t">外观模式</div><div class="h">使用浅色或深色模式，或跟随 macOS 系统设置。</div></div>
+                <div class="r">
+                  <div class="theme-picker" id="settings-theme-picker" role="radiogroup" aria-label="外观模式">
+                    <button class="theme-opt active" data-appearance="system" role="radio" aria-checked="true">
+                      <span class="theme-thumb">
+                        <span class="mini-half left"><span class="mini-ui is-light">
+                          <span class="mini-win">
+                            <span class="mini-sb"><span class="mini-dots"><i></i><i></i><i></i></span><span class="mini-sbar"></span><span class="mini-sbar on s2"></span><span class="mini-sbar s3"></span></span>
+                            <span class="mini-body"><span class="mini-top"><span class="mini-crumb"></span><span class="mini-cta"></span></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:72%"></i></span><span class="mini-row sel"><i class="ic-m"></i><i class="ln-m" style="width:86%"></i></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:58%"></i></span></span>
+                          </span>
+                        </span>
+                        </span><span class="mini-half right"><span class="mini-ui is-dark">
+                          <span class="mini-win">
+                            <span class="mini-sb"><span class="mini-dots"><i></i><i></i><i></i></span><span class="mini-sbar"></span><span class="mini-sbar on s2"></span><span class="mini-sbar s3"></span></span>
+                            <span class="mini-body"><span class="mini-top"><span class="mini-crumb"></span><span class="mini-cta"></span></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:72%"></i></span><span class="mini-row sel"><i class="ic-m"></i><i class="ln-m" style="width:86%"></i></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:58%"></i></span></span>
+                          </span>
+                        </span>
+                        </span>
+                      </span>
+                      <span class="theme-opt-lab">跟随系统</span>
+                    </button>
+
+                    <button class="theme-opt" data-appearance="light" role="radio" aria-checked="false">
+                      <span class="theme-thumb">
+                        <span class="mini-ui is-light">
+                          <span class="mini-win">
+                            <span class="mini-sb"><span class="mini-dots"><i></i><i></i><i></i></span><span class="mini-sbar"></span><span class="mini-sbar on s2"></span><span class="mini-sbar s3"></span></span>
+                            <span class="mini-body"><span class="mini-top"><span class="mini-crumb"></span><span class="mini-cta"></span></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:72%"></i></span><span class="mini-row sel"><i class="ic-m"></i><i class="ln-m" style="width:86%"></i></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:58%"></i></span></span>
+                          </span>
+                        </span>
+                      </span>
+                      <span class="theme-opt-lab">浅色</span>
+                    </button>
+
+                    <button class="theme-opt" data-appearance="dark" role="radio" aria-checked="false">
+                      <span class="theme-thumb">
+                        <span class="mini-ui is-dark">
+                          <span class="mini-win">
+                            <span class="mini-sb"><span class="mini-dots"><i></i><i></i><i></i></span><span class="mini-sbar"></span><span class="mini-sbar on s2"></span><span class="mini-sbar s3"></span></span>
+                            <span class="mini-body"><span class="mini-top"><span class="mini-crumb"></span><span class="mini-cta"></span></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:72%"></i></span><span class="mini-row sel"><i class="ic-m"></i><i class="ln-m" style="width:86%"></i></span><span class="mini-row"><i class="ic-m"></i><i class="ln-m" style="width:58%"></i></span></span>
+                          </span>
+                        </span>
+                      </span>
+                      <span class="theme-opt-lab">深色</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="l"><div class="t">界面字体</div><div class="h">默认使用系统 SF Pro 与苹方字体。</div></div>
+                <div class="r">
+                  <div class="inp" style="max-width:240px;justify-content:space-between">
+                    <span>系统默认（SF Pro）</span>
+                    <span class="ic" data-icon="chevron-down" data-size="14" style="color:var(--fg-3)"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="l"><div class="t">界面字号缩放</div><div class="h">范围 0.85 – 1.40，列宽与行高同步跟随。</div></div>
+                <div class="r">
+                  <div class="stepper"><span class="v">1.00</span><button><span class="ic" data-icon="minus" data-size="12"></span></button><button><span class="ic" data-icon="plus" data-size="12"></span></button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="m-ft">
+            <span class="m-note ok"><span class="status-dot-label" style="color:var(--success)"><i class="dot ok"></i>已保存，立即生效</span></span>
+            <div class="m-actions">
+              <button class="btn secondary">关闭</button>
+              <button class="btn primary">保存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- Update Check & Install Flow -->
+      <div class="panel span-2" id="updates" style="padding:20px 22px;scroll-margin-top:74px">
+        <div class="panel-hd" style="margin-bottom:14px">
+          <div>
+            <span class="panel-title">检测更新与安装确认</span>
+            <span class="panel-meta" style="margin-left:10px">顶栏右端 26px 紧凑入口（空闲不占位）· 菜单 / ⌘K 手动触发 · 后台 30min 静默检查</span>
+          </div>
+          <div class="seg-macos" id="upd-mode-seg">
+            <button data-upd="ready" class="active">待安装 Ready</button>
+            <button data-upd="checking">检查中</button>
+            <button data-upd="downloading">下载中</button>
+            <button data-upd="uptodate">已是最新</button>
+            <button data-upd="failed">检查失败</button>
+          </div>
+        </div>
+
+        <!-- Live Topbar Context Strip -->
+        <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:16px;background:var(--topbar)">
+          <div class="app-topbar" style="border-bottom:0">
+            <div class="nav-arrows">
+              <button class="icon-btn sm"><span class="ic" data-icon="chevron-left" data-size="16"></span></button>
+              <button class="icon-btn sm is-disabled"><span class="ic" data-icon="chevron-right" data-size="16"></span></button>
+            </div>
+            <div class="crumb-bar">
+              <button class="crumb-seg bucket"><span class="ic" data-icon="database" data-size="14"></span><span>report-history-version</span></button>
+              <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
+              <span class="crumb-seg current">exports</span>
+            </div>
+            <div id="upd-live-slot" style="display:inline-flex;align-items:center">
+              <button class="upd-pill ready" title="下载并校验完成，点击安装并重启">
+                <span class="ic" data-icon="download" data-size="14"></span>
+                <span>更新到 v0.5.3</span>
+              </button>
+            </div>
+            <button class="tb-transfer" style="margin-left:4px">
+              <span class="ic" data-icon="arrow-up-down" data-size="14"></span>
+              <span class="tabular">2 项传输中</span>
+              <span class="mini-progress"><i style="width:64%"></i></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid-2" style="align-items:stretch">
+          <!-- 5 states matrix -->
+          <div class="upd-list">
+            <div class="upd-row">
+              <span class="upd-pill loading"><span class="spinner" style="width:12px;height:12px"></span><span>检查更新…</span></span>
+              <span class="desc">手动检查中（自动检查静默不展示）</span>
+            </div>
+            <div class="upd-row">
+              <span class="upd-pill loading"><span class="spinner" style="width:12px;height:12px"></span><span>正在下载更新 v0.5.3…</span></span>
+              <span class="desc">发现新版后后台下载与 SHA-256 校验</span>
+            </div>
+            <div class="upd-row">
+              <button class="upd-pill ready"><span class="ic" data-icon="download" data-size="14"></span><span>更新到 v0.5.3</span></button>
+              <span class="desc">校验通过，唯一 Primary 态；点击弹安装确认</span>
+            </div>
+            <div class="upd-row">
+              <button class="upd-pill ok"><i class="dot ok"></i><span>已是最新版本</span></button>
+              <span class="desc">手动检查无新版；点击关闭恢复空闲</span>
+            </div>
+            <div class="upd-row">
+              <button class="upd-pill err" title="网络超时：无法访问发布清单"><i class="dot err"></i><span>检查更新失败</span></button>
+              <span class="desc">悬停 tooltip 显示完整原因；点击立即重试</span>
+            </div>
+          </div>
+
+          <!-- Install Update ConfirmSheet -->
+          <div class="gallery-stage compact">
+            <div class="modal w380">
+              <div class="sheet-in">
+                <div class="sheet-title">安装新版本 v0.5.3？</div>
+                <div class="sheet-msg">新版本已下载并通过 SHA-256 与签名校验；安装后应用会自动重启。</div>
+                <div class="sheet-box warn">当前有 2 个传输任务，重启前会暂停并保存，下次启动后自动继续。</div>
+              </div>
+              <div class="sheet-ft">
+                <button class="btn ghost">稍后</button>
+                <button class="btn primary">立即重启并安装</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-note"><b>交互与状态边界：</b>启动 5 秒后与每 30 分钟的自动检查静默执行，仅在进入下载或校验就绪（Ready）时现身；手动经原生应用菜单或 <code>⌘K</code>「检查更新…」才展示检查中、已是最新或失败态。点击「立即重启并安装」前若有活跃传输，先暂停并落盘至 SQLite 再拉起更新器；选「稍后」保留已校验安装包，可随时再点顶栏「更新到 vX」安装。</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const ICONS = {
+    'panel-left': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
+    'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+    'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+    'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+    'chevron-up': '<path d="m18 15-6-6-6 6"/>',
+    'arrow-up-down': '<path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>',
+    'arrow-right': '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+    'database': '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+    'folder': '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
+    'folder-plus': '<path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    'upload': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    'download': '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
+    'search': '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    'refresh': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    'settings': '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+    'globe': '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+    'building': '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01"/>',
+    'hard-drive': '<path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/>',
+    'image': '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    'file-text': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    'file-code': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>',
+    'archive': '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+    'link': '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    'copy': '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    'check': '<path d="M20 6 9 17l-5-5"/>',
+    'plus': '<path d="M12 5v14"/><path d="M5 12h14"/>',
+    'minus': '<path d="M5 12h14"/>',
+    'x': '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    'trash': '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>',
+    'pencil': '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+    'info': '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+    'alert-triangle': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    'save': '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+    'sliders': '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>',
+    'sun': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    'code': '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+    'align-left': '<line x1="21" x2="3" y1="6" y2="6"/><line x1="15" x2="3" y1="12" y2="12"/><line x1="17" x2="3" y1="18" y2="18"/>',
+    'eye': '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    'grid': '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+    'minimize-2': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/>',
+    'wrap-text': '<line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/>'
+  };
+
+  function injectIcons(root = document) {
+    root.querySelectorAll('.ic[data-icon]').forEach(el => {
+      const name = el.dataset.icon;
+      const size = el.dataset.size || '16';
+      const body = ICONS[name];
+      if (!body) return;
+      el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+    });
+  }
+  injectIcons();
+
+  // Theme switch (+ query param support for screenshot verification)
+  const themeSeg = document.getElementById('theme-switch');
+  function setTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    themeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.theme === theme));
+  }
+  const initTheme = new URLSearchParams(location.search).get('theme');
+  if (initTheme === 'dark' || initTheme === 'light') setTheme(initTheme);
+  themeSeg.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-theme]');
+    if (btn) setTheme(btn.dataset.theme);
+  });
+
+  // Window mode switcher
+  const winMode = document.getElementById('win-mode');
+  const crumbBrowse = document.getElementById('crumb-browse');
+  const crumbEdit = document.getElementById('crumb-edit');
+  const transferDrawer = document.getElementById('demo-transfer-drawer');
+  const topTransferBtn = document.getElementById('top-transfer-btn');
+  const demoCtxMenu = document.getElementById('demo-context-menu');
+  const demoCtxTitle = document.getElementById('demo-ctx-title');
+
+  function setWinMode(mode) {
+    winMode.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    crumbBrowse.style.display = mode === 'path' ? 'none' : 'flex';
+    crumbEdit.style.display = mode === 'path' ? 'flex' : 'none';
+    const openTransfer = mode === 'transfer';
+    transferDrawer.classList.toggle('hidden', !openTransfer);
+    topTransferBtn.classList.toggle('open', openTransfer);
+    if (mode === 'context') {
+      demoCtxMenu.style.top = '232px';
+      demoCtxMenu.style.left = '246px';
+      demoCtxTitle.textContent = '1796604211662020548.jpg';
+      demoCtxMenu.classList.remove('hidden');
+    } else {
+      demoCtxMenu.classList.add('hidden');
+    }
+  }
+  const initMode = new URLSearchParams(location.search).get('mode');
+  if (initMode === 'browse' || initMode === 'path' || initMode === 'transfer' || initMode === 'context') setWinMode(initMode);
+  winMode.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-mode]');
+    if (!btn) return;
+    e.stopPropagation();
+    setWinMode(btn.dataset.mode);
+  });
+
+  function toggleTransfer() {
+    const isHidden = transferDrawer.classList.contains('hidden');
+    setWinMode(isHidden ? 'transfer' : 'browse');
+  }
+  topTransferBtn.addEventListener('click', toggleTransfer);
+  document.getElementById('side-transfer-btn').addEventListener('click', toggleTransfer);
+  document.getElementById('close-transfer-btn').addEventListener('click', () => setWinMode('browse'));
+
+  // Popover toggles inside demo window
+  const crumbMoreBtn = document.getElementById('crumb-more-btn');
+  const crumbMoreMenu = document.getElementById('crumb-more-menu');
+  const uploadMenuBtn = document.getElementById('btn-upload-menu');
+  const uploadMenu = document.getElementById('upload-menu');
+  const moreMenuBtn = document.getElementById('btn-more-menu');
+  const moreMenu = document.getElementById('more-menu');
+
+  function closeMenus() {
+    crumbMoreMenu.classList.add('hidden');
+    crumbMoreBtn.classList.remove('open');
+    uploadMenu.classList.add('hidden');
+    moreMenu.classList.add('hidden');
+    demoCtxMenu.classList.add('hidden');
+    if (winMode.querySelector('button[data-mode="context"]').classList.contains('active')) {
+      winMode.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mode === 'browse'));
+    }
+  }
+  crumbMoreBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const opening = crumbMoreMenu.classList.contains('hidden');
+    closeMenus();
+    if (opening) {
+      crumbMoreMenu.classList.remove('hidden');
+      crumbMoreBtn.classList.add('open');
+    }
+  });
+  uploadMenuBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const opening = uploadMenu.classList.contains('hidden');
+    closeMenus();
+    if (opening) uploadMenu.classList.remove('hidden');
+  });
+  moreMenuBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    const opening = moreMenu.classList.contains('hidden');
+    closeMenus();
+    if (opening) moreMenu.classList.remove('hidden');
+  });
+  document.addEventListener('click', closeMenus);
+
+  // Real right-click on any object row inside main window
+  document.getElementById('obj-list').addEventListener('contextmenu', e => {
+    const row = e.target.closest('.obj-row');
+    if (!row) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenus();
+    if (!row.classList.contains('selected')) {
+      document.querySelectorAll('#obj-list .obj-row').forEach(r => {
+        r.classList.remove('selected');
+        const ck = r.querySelector('.check');
+        ck.classList.remove('on');
+        ck.innerHTML = '';
+      });
+      row.classList.add('selected');
+      const ck = row.querySelector('.check');
+      ck.classList.add('on');
+      ck.innerHTML = '<span class="ic" data-icon="check" data-size="10"></span>';
+      injectIcons(ck);
+      syncSelection();
+    }
+    const appMain = document.querySelector('.app-main');
+    const rect = appMain.getBoundingClientRect();
+    const selectedRows = [...document.querySelectorAll('#obj-list .obj-row.selected')];
+    const rowName = row.querySelector('.c-nm span:last-child')?.textContent || '对象操作';
+    demoCtxTitle.textContent = selectedRows.length > 1 ? `已选 ${selectedRows.length} 个对象` : rowName;
+    const left = Math.min(Math.max(e.clientX - rect.left, 12), rect.width - 216);
+    const top = Math.min(Math.max(e.clientY - rect.top, 48), rect.height - 268);
+    demoCtxMenu.style.left = `${left}px`;
+    demoCtxMenu.style.top = `${top}px`;
+    demoCtxMenu.classList.remove('hidden');
+  });
+
+  // Copy path feedback
+  const copyBtn = document.getElementById('btn-copy-path');
+  let copyTimer = null;
+  copyBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    copyBtn.classList.add('copied');
+    copyBtn.innerHTML = '<span class="ic" data-icon="check" data-size="14"></span>';
+    injectIcons(copyBtn);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyBtn.classList.remove('copied');
+      copyBtn.innerHTML = '<span class="ic" data-icon="link" data-size="14"></span>';
+      injectIcons(copyBtn);
+    }, 1300);
+  });
+
+  // Interactive row selection
+  const objList = document.getElementById('obj-list');
+  const statusSelWrap = document.getElementById('status-sel-wrap');
+  const statusSelText = document.getElementById('status-sel-text');
+  const checkAll = document.getElementById('check-all');
+
+  function syncSelection() {
+    const rows = [...objList.querySelectorAll('.obj-row')];
+    const selectedCount = rows.filter(r => r.classList.contains('selected')).length;
+    statusSelWrap.style.display = selectedCount > 0 ? 'inline-flex' : 'none';
+    statusSelText.textContent = `已选 ${selectedCount} 项`;
+    const allOn = selectedCount === rows.length && rows.length > 0;
+    checkAll.classList.toggle('on', allOn);
+    checkAll.innerHTML = allOn ? '<span class="ic" data-icon="check" data-size="10"></span>' : '';
+    if (allOn) injectIcons(checkAll);
+  }
+
+  objList.addEventListener('click', e => {
+    const row = e.target.closest('.obj-row');
+    if (!row) return;
+    const isCheck = !!e.target.closest('.check');
+    if (isCheck || e.metaKey || e.ctrlKey) {
+      row.classList.toggle('selected');
+    } else {
+      objList.querySelectorAll('.obj-row').forEach(r => r.classList.remove('selected'));
+      row.classList.add('selected');
+    }
+    objList.querySelectorAll('.obj-row').forEach(r => {
+      const ck = r.querySelector('.check');
+      const on = r.classList.contains('selected');
+      ck.classList.toggle('on', on);
+      ck.innerHTML = on ? '<span class="ic" data-icon="check" data-size="10"></span>' : '';
+      if (on) injectIcons(ck);
+    });
+    syncSelection();
+  });
+
+  document.getElementById('btn-clear-sel').addEventListener('click', () => {
+    objList.querySelectorAll('.obj-row').forEach(r => {
+      r.classList.remove('selected');
+      const ck = r.querySelector('.check');
+      ck.classList.remove('on');
+      ck.innerHTML = '';
+    });
+    syncSelection();
+  });
+
+  // Sidebar collapse, accordion account expand/collapse & bucket selection
+  const demoSidebar = document.getElementById('demo-sidebar');
+  const crumbBucketName = document.getElementById('crumb-bucket-name');
+  document.getElementById('btn-toggle-side').addEventListener('click', () => {
+    demoSidebar.classList.toggle('collapsed');
+  });
+  demoSidebar.addEventListener('click', e => {
+    const acctHead = e.target.closest('.acct-head');
+    if (acctHead) {
+      const grp = acctHead.closest('.acct-group');
+      const isOpen = grp.classList.toggle('is-open');
+      const chevIc = acctHead.querySelector('.chev .ic');
+      if (chevIc) {
+        chevIc.dataset.icon = isOpen ? 'chevron-down' : 'chevron-right';
+        injectIcons(acctHead);
+      }
+      return;
+    }
+    const bucketBtn = e.target.closest('.bucket-item');
+    if (bucketBtn) {
+      demoSidebar.querySelectorAll('.bucket-item').forEach(b => b.classList.remove('selected'));
+      bucketBtn.classList.add('selected');
+      if (crumbBucketName && bucketBtn.dataset.bucket) {
+        crumbBucketName.textContent = bucketBtn.dataset.bucket;
+      }
+    }
+  });
+
+  // Interactive Image & File Preview demo
+  const imgModeSeg = document.getElementById('img-mode-seg');
+  const imgPvName = document.getElementById('img-pv-name');
+  const imgPvSub = document.getElementById('img-pv-sub');
+  const imgPvType = document.getElementById('img-pv-type');
+  const imgPvMeta = document.getElementById('img-pv-meta');
+  const imgPvTools = document.getElementById('img-pv-tools');
+  const imgPvKey = document.getElementById('img-pv-key');
+  const imgZoomLabel = document.getElementById('img-zoom-label');
+  const imgCheckerBtn = document.getElementById('btn-img-checker');
+  const imgStagePhoto = document.getElementById('img-stage-photo');
+  const imgStageTrans = document.getElementById('img-stage-transparent');
+  const imgStageUnsup = document.getElementById('img-stage-unsupported');
+  const imgStageErr = document.getElementById('img-stage-error');
+  const imgFrameWrap = document.getElementById('img-frame-wrap');
+  const imgFrameTrans = document.getElementById('img-frame-trans');
+  const IMG_MODES = ['photo', 'transparent', 'unsupported', 'error'];
+  let curImgMode = 'photo';
+  let curZoom = 100;
+
+  function applyZoom() {
+    imgZoomLabel.textContent = `${curZoom}%`;
+    const photoSvg = imgFrameWrap.querySelector('svg');
+    const transSvg = imgFrameTrans.querySelector('svg');
+    if (photoSvg) {
+      photoSvg.style.width = `${Math.round(390 * curZoom / 100)}px`;
+      photoSvg.style.height = `${Math.round(224 * curZoom / 100)}px`;
+    }
+    if (transSvg) {
+      transSvg.style.width = `${Math.round(210 * curZoom / 100)}px`;
+      transSvg.style.height = `${Math.round(170 * curZoom / 100)}px`;
+    }
+  }
+
+  function setImgMode(mode) {
+    curImgMode = mode;
+    imgModeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.img === mode));
+    imgStagePhoto.style.display = mode === 'photo' ? 'flex' : 'none';
+    imgStageTrans.style.display = mode === 'transparent' ? 'flex' : 'none';
+    imgStageUnsup.style.display = mode === 'unsupported' ? 'flex' : 'none';
+    imgStageErr.style.display = mode === 'error' ? 'flex' : 'none';
+    const isImage = mode === 'photo' || mode === 'transparent';
+    imgPvTools.style.display = isImage ? 'flex' : 'none';
+    curZoom = 100;
+    applyZoom();
+
+    if (mode === 'photo') {
+      imgPvName.textContent = 'hero-banner@2x.png';
+      imgPvSub.textContent = '1 / 4';
+      imgPvType.textContent = 'PNG';
+      imgPvMeta.textContent = '2560 × 1440 · 412.0 KB · image/png';
+      imgPvKey.textContent = 'report-history-version/2026/q4/design/assets/exports/hero-banner@2x.png';
+      imgCheckerBtn.classList.toggle('is-toggled', imgStagePhoto.classList.contains('is-checker'));
+    } else if (mode === 'transparent') {
+      imgPvName.textContent = 'app-icon-mark.png';
+      imgPvSub.textContent = '2 / 4';
+      imgPvType.textContent = 'PNG';
+      imgPvMeta.textContent = '1024 × 1024 · 68.4 KB · RGBA 透明通道';
+      imgPvKey.textContent = 'report-history-version/2026/q4/design/assets/exports/app-icon-mark.png';
+      imgCheckerBtn.classList.toggle('is-toggled', imgStageTrans.classList.contains('is-checker'));
+    } else if (mode === 'unsupported') {
+      imgPvName.textContent = 'quarterly-report.pdf';
+      imgPvSub.textContent = '3 / 4';
+      imgPvType.textContent = 'PDF';
+      imgPvMeta.textContent = '8.4 MB · application/pdf';
+      imgPvKey.textContent = 'report-history-version/2026/q4/quarterly-report.pdf';
+    } else {
+      imgPvName.textContent = 'broken-image.png';
+      imgPvSub.textContent = '4 / 4';
+      imgPvType.textContent = 'PNG';
+      imgPvMeta.textContent = '— · image/png';
+      imgPvKey.textContent = 'report-history-version/2026/q4/broken-image.png';
+    }
+  }
+  const initImg = new URLSearchParams(location.search).get('img');
+  if (initImg && IMG_MODES.includes(initImg)) setImgMode(initImg);
+
+  imgModeSeg.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-img]');
+    if (btn) setImgMode(btn.dataset.img);
+  });
+  document.getElementById('btn-img-prev').addEventListener('click', () => {
+    const ix = (IMG_MODES.indexOf(curImgMode) + IMG_MODES.length - 1) % IMG_MODES.length;
+    setImgMode(IMG_MODES[ix]);
+  });
+  document.getElementById('btn-img-next').addEventListener('click', () => {
+    const ix = (IMG_MODES.indexOf(curImgMode) + 1) % IMG_MODES.length;
+    setImgMode(IMG_MODES[ix]);
+  });
+  document.getElementById('btn-zoom-in').addEventListener('click', () => { curZoom = Math.min(200, curZoom + 25); applyZoom(); });
+  document.getElementById('btn-zoom-out').addEventListener('click', () => { curZoom = Math.max(50, curZoom - 25); applyZoom(); });
+  document.getElementById('btn-zoom-fit').addEventListener('click', () => { curZoom = 100; applyZoom(); });
+  imgCheckerBtn.addEventListener('click', () => {
+    const stage = curImgMode === 'transparent' ? imgStageTrans : imgStagePhoto;
+    stage.classList.toggle('is-checker');
+    imgCheckerBtn.classList.toggle('is-toggled', stage.classList.contains('is-checker'));
+  });
+
+  // Interactive Text Preview & Code Formatter demo
+  const edModeSeg = document.getElementById('ed-mode-seg');
+  const edCodeLines = document.getElementById('ed-code-lines');
+  const edStatusBadge = document.getElementById('ed-status-badge');
+  const edMetaInfo = document.getElementById('ed-meta-info');
+  const edDiagBar = document.getElementById('ed-diag-bar');
+  const edSaveBtn = document.getElementById('btn-ed-save');
+  const edWrapBtn = document.getElementById('btn-ed-wrap');
+  const edCopyBtn = document.getElementById('btn-ed-copy');
+
+  const ED_SNIPPETS = {
+    formatted: {
+      meta: '11 行 · 1.8 KB · UTF-8',
+      status: '<i class="dot warn"></i>已格式化 · 未保存',
+      dirty: true,
+      error: false,
+      html: [
+        '<div class="code-ln"><span class="no">1</span><span>{</span></div>',
+        '<div class="code-ln"><span class="no">2</span><span>  <span class="tk">"app"</span>: <span class="ts">"CloudStorage"</span>,</span></div>',
+        '<div class="code-ln"><span class="no">3</span><span>  <span class="tk">"version"</span>: <span class="ts">"0.5.2"</span>,</span></div>',
+        '<div class="code-ln"><span class="no">4</span><span>  <span class="tk">"telemetry"</span>: <span class="tn">false</span>,</span></div>',
+        '<div class="code-ln hl"><span class="no">5</span><span>  <span class="tk">"defaultBucket"</span>: <span class="ts">"report-history-version"</span>,</span></div>',
+        '<div class="code-ln"><span class="no">6</span><span>  <span class="tk">"transfer"</span>: {</span></div>',
+        '<div class="code-ln"><span class="no">7</span><span>    <span class="tk">"concurrency"</span>: <span class="tn">3</span>,</span></div>',
+        '<div class="code-ln"><span class="no">8</span><span>    <span class="tk">"maxUploadMb"</span>: <span class="tn">512</span></span></div>',
+        '<div class="code-ln"><span class="no">9</span><span>  },</span></div>',
+        '<div class="code-ln"><span class="no">10</span><span>  <span class="tk">"regions"</span>: [<span class="ts">"cn-east-1"</span>, <span class="ts">"ap-shanghai"</span>]</span></div>',
+        '<div class="code-ln"><span class="no">11</span><span>}</span></div>'
+      ].join('')
+    },
+    minified: {
+      meta: '1 行 · 1.5 KB · UTF-8',
+      status: '<i class="dot"></i>与远端一致',
+      dirty: false,
+      error: false,
+      html: '<div class="code-ln"><span class="no">1</span><span>{<span class="tk">"app"</span>:<span class="ts">"CloudStorage"</span>,<span class="tk">"version"</span>:<span class="ts">"0.5.2"</span>,<span class="tk">"telemetry"</span>:<span class="tn">false</span>,<span class="tk">"defaultBucket"</span>:<span class="ts">"report-history-version"</span>,<span class="tk">"transfer"</span>:{<span class="tk">"concurrency"</span>:<span class="tn">3</span>,<span class="tk">"maxUploadMb"</span>:<span class="tn">512</span>},<span class="tk">"regions"</span>:[<span class="ts">"cn-east-1"</span>,<span class="ts">"ap-shanghai"</span>]}</span></div>'
+    },
+    error: {
+      meta: '11 行 · 1.8 KB · UTF-8',
+      status: '<i class="dot err"></i>语法错误 · 未保存',
+      dirty: true,
+      error: true,
+      html: [
+        '<div class="code-ln"><span class="no">1</span><span>{</span></div>',
+        '<div class="code-ln"><span class="no">2</span><span>  <span class="tk">"app"</span>: <span class="ts">"CloudStorage"</span>,</span></div>',
+        '<div class="code-ln"><span class="no">3</span><span>  <span class="tk">"version"</span>: <span class="ts">"0.5.2"</span>,</span></div>',
+        '<div class="code-ln"><span class="no">4</span><span>  <span class="tk">"telemetry"</span>: <span class="tn">false</span>,</span></div>',
+        '<div class="code-ln"><span class="no">5</span><span>  <span class="tk">"defaultBucket"</span>: <span class="ts">"report-history-version"</span>  <span class="tc">// 缺少逗号</span></span></div>',
+        '<div class="code-ln"><span class="no">6</span><span>  <span class="tk">"transfer"</span>: {</span></div>',
+        '<div class="code-ln"><span class="no">7</span><span>    <span class="tk">"concurrency"</span>: <span class="tn">3</span>,</span></div>',
+        '<div class="code-ln"><span class="no">8</span><span>    <span class="tk">"maxUploadMb"</span>: <span class="tn">512</span></span></div>',
+        '<div class="code-ln"><span class="no">9</span><span>  },</span></div>',
+        '<div class="code-ln"><span class="no">10</span><span>  <span class="tk">"regions"</span>: [<span class="ts">"cn-east-1"</span>, <span class="ts">"ap-shanghai"</span>]</span></div>',
+        '<div class="code-ln"><span class="no">11</span><span>}</span></div>'
+      ].join('')
+    }
+  };
+
+  function setEdMode(mode) {
+    const spec = ED_SNIPPETS[mode];
+    if (!spec) return;
+    edModeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.ed === mode));
+    edCodeLines.innerHTML = spec.html;
+    edMetaInfo.textContent = spec.meta;
+    edStatusBadge.innerHTML = spec.status;
+    edDiagBar.classList.toggle('hidden', !spec.error);
+    edSaveBtn.classList.toggle('is-disabled', !spec.dirty);
+    if (mode === 'minified') {
+      edCodeLines.classList.add('is-wrap');
+      edWrapBtn.classList.add('is-toggled');
+    }
+  }
+  const initEd = new URLSearchParams(location.search).get('ed');
+  if (initEd && ED_SNIPPETS[initEd]) setEdMode(initEd);
+
+  edModeSeg.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-ed]');
+    if (btn) setEdMode(btn.dataset.ed);
+  });
+  document.getElementById('btn-ed-format').addEventListener('click', () => setEdMode('formatted'));
+  document.getElementById('btn-ed-minify').addEventListener('click', () => setEdMode('minified'));
+  document.getElementById('btn-ed-fix').addEventListener('click', () => setEdMode('formatted'));
+  edWrapBtn.addEventListener('click', () => {
+    edCodeLines.classList.toggle('is-wrap');
+    edWrapBtn.classList.toggle('is-toggled');
+  });
+  let edCopyTimer = null;
+  edCopyBtn.addEventListener('click', () => {
+    edCopyBtn.innerHTML = '<span class="ic" data-icon="check" data-size="14" style="color:var(--success)"></span>';
+    injectIcons(edCopyBtn);
+    clearTimeout(edCopyTimer);
+    edCopyTimer = setTimeout(() => {
+      edCopyBtn.innerHTML = '<span class="ic" data-icon="copy" data-size="14"></span>';
+      injectIcons(edCopyBtn);
+    }, 1300);
+  });
+
+  // Appearance thumbnail picker in Settings preview
+  const settingsThemePicker = document.getElementById('settings-theme-picker');
+  if (settingsThemePicker) {
+    settingsThemePicker.addEventListener('click', e => {
+      const opt = e.target.closest('.theme-opt');
+      if (!opt) return;
+      settingsThemePicker.querySelectorAll('.theme-opt').forEach(o => {
+        const on = o === opt;
+        o.classList.toggle('active', on);
+        o.setAttribute('aria-checked', String(on));
+      });
+      const mode = opt.dataset.appearance;
+      if (mode === 'light' || mode === 'dark') setTheme(mode);
+    });
+  }
+
+  // Interactive Update State Preview
+  const updModeSeg = document.getElementById('upd-mode-seg');
+  const updLiveSlot = document.getElementById('upd-live-slot');
+  const UPD_TEMPLATES = {
+    ready: '<button class="upd-pill ready" title="下载并校验完成，点击安装并重启"><span class="ic" data-icon="download" data-size="14"></span><span>更新到 v0.5.3</span></button>',
+    checking: '<span class="upd-pill loading"><span class="spinner" style="width:12px;height:12px"></span><span>检查更新…</span></span>',
+    downloading: '<span class="upd-pill loading"><span class="spinner" style="width:12px;height:12px"></span><span>正在下载更新 v0.5.3…</span></span>',
+    uptodate: '<button class="upd-pill ok" title="点击关闭提示"><i class="dot ok"></i><span>已是最新版本</span></button>',
+    failed: '<button class="upd-pill err" title="网络超时：无法访问发布清单（点击重试）"><i class="dot err"></i><span>检查更新失败</span></button>'
+  };
+  if (updModeSeg && updLiveSlot) {
+    updModeSeg.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-upd]');
+      if (!btn) return;
+      const key = btn.dataset.upd;
+      updModeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+      updLiveSlot.innerHTML = UPD_TEMPLATES[key] || '';
+      injectIcons(updLiveSlot);
+    });
+  }
+
+  // Segmented interactive demo
+  document.querySelectorAll('.seg-macos').forEach(seg => {
+    if (seg.id === 'theme-switch' || seg.id === 'win-mode' || seg.id === 'ed-mode-seg' || seg.id === 'img-mode-seg' || seg.id === 'upd-mode-seg') return;
+    seg.addEventListener('click', e => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      seg.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,13 +1,40 @@
-# gpui-pre 0.3.4 / gpui-component 0.6.1 API 笔记（已验证）
+# GPUI API 笔记（当前 gpui 0.3.0 / gpui_platform 0.3.0 / gpui-component 1.1.0）
 
 > 本文记录**在源码中核实过**的 API 事实与陷阱，供后续开发直接引用，避免凭记忆猜签名。
-> 核对基准（本地 registry 源码，grep 不猜）：
-> - `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.4/`
-> - `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-0.6.1/`
+> **2026-12-24 已升级**：`gpui` 官方 0.3.0（不再用 `gpui-pre` 包名）、
+> `gpui_platform` 0.3.0、`gpui-component` 1.1.0、`gpui-kit-assets` 1.1.0；
+> 核对源码目录：
+> - `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-0.3.0/`
+> - `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui_platform-0.3.0/`
+> - `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-component-1.1.0/`
 >
-> 版本固定于 crates.io 正式版，禁止换 git 依赖。升级版本时必须重新核对本文每一条。
+> 下文 `## gpui-pre 0.3.4` / `## gpui-component 0.6.1` 等是历史核对记录；升级
+> 1.1.0 时逐条复核的差异见本节。版本固定于 crates.io 正式版，禁止换 git 依赖。
 
-## gpui-pre 0.3.4
+## 升级 1.1.0 / 官方 gpui 0.3.0（2026-12 已复核）
+
+- **工具链**：`gpui-macros` 0.3.0 使用了 `trim_prefix_suffix`（1.97.1 报 unstable
+  `E0658`）；需要 Rust stable ≥ **1.100**（`rustup update stable` 后 1.100.1 可编译）。
+- **依赖名**：`gpui = "0.3.0"`（官方 crate，不是 `gpui-pre`）；
+  `gpui-platform = { package = "gpui_platform", version = "0.3.0", features = ["font-kit", "runtime_shaders"] }`；
+  `gpui-component = "1.1.0"` + `gpui-kit-assets = "1.1.0"`。
+  `gpui-component` 默认 feature `gpui-pre` 在 1.1.0 里实际指向官方 `gpui 0.3.0`。
+- **`cx.open_window` 变为异步**：返回 `Task<Result<WindowHandle<Root>, _>>`。
+  在 `cx.spawn(async move |cx| { ... })` 内调用并 `.await?`；窗口构造闭包若捕获
+  `Arc<AppServices>` 等需 `move |window, cx|`。`crates/desktop/src/main.rs` 与
+  `examples/view_preview.rs` 已按此调整。
+- **`ScrollWheelEvent` 已改名**为 `gpui::ScrollEvent`（旧名是 deprecated alias）；
+  滚动相关测试已更新。
+- **组件 1.1.0**：`Button` 的 ghost 基础样式自带 hover，调用点再 `.hover(...)`
+  会因重复 hover style panic；用 `selected(...)` / `Button` variant 与实例颜色，
+  不要再叠 `.hover`。`Table/List/Tree` 多选、`TabBar` 拖拽重排、底部 Dock、
+  `TextView`/`Label` 文本选择与 `EditorState` undo group 等为新增能力，本仓库
+  目前未启用（对象列表仍用 `gpui::uniform_list` + 自有选择语义）。
+- **旧笔记的适用性**：`gpui-pre 0.3.4` / `gpui-component 0.6.1` 的 API 事实大多仍成立
+  （`InteractiveElement`、`FocusHandle`、`AnyElement`、主题、`CommandState` 等）；
+  引用行号前按新版源码重新核对。
+
+## gpui-pre 0.3.4（历史记录）
 
 ### 类型与转换
 - **没有 blanket `From<E: IntoElement> for AnyElement`**。把具体元素塞进接受 `AnyElement` 的
