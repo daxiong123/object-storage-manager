@@ -92,19 +92,56 @@ pub fn icon_lg() -> Pixels {
 
 // ---- 几何 ----
 
-/// 圆角：控件、列表行、横幅。与 `Theme.radius` 同一刻度。
+/// 圆角：控件、列表行、横幅（design.md §2.3 `radius()` = 6px）。
+/// 与 `Theme.radius` 同一整数刻度（6，且 `6 / 2 = 3px` 供 Checkbox 整除）。
 pub fn radius() -> Pixels {
     px(6.)
 }
 
-/// 圆角：弹层卡片（= theme.rs 的 `Theme.radius_lg`）。
+/// 圆角：弹出菜单、外观缩略图卡片（`radius_menu()` = 9px）。
+pub fn radius_menu() -> Pixels {
+    px(9.)
+}
+
+/// 圆角：弹层卡片（= theme.rs 的 `Theme.radius_lg`，10px）。
 pub fn radius_lg() -> Pixels {
     px(10.)
 }
 
+/// 主窗口外框圆角（`radius_win()` = 12px）。
+pub fn radius_win() -> Pixels {
+    px(12.)
+}
+
+// ---- 壳层几何（design.md §2.3，固定架构指标） ----
+
+/// 贯通侧栏顶部 chrome 高度（红黄绿灯 + 折叠按钮），与内容区顶栏齐平。
+pub const SIDEBAR_TOP_HEIGHT: f32 = 44.;
+/// 内容区顶栏高度。
+pub const CONTENT_TOPBAR_HEIGHT: f32 = 44.;
+/// 内容区轻量工具栏高度。
+pub const TOOLBAR_HEIGHT: f32 = 40.;
+/// 对象区状态条高度。
+pub const STATUS_BAR_HEIGHT: f32 = 30.;
+/// 侧栏账号头行高度。
+pub const SIDEBAR_ACCOUNT_HEIGHT: f32 = 30.;
+/// 侧栏嵌套 Bucket 行高度。
+pub const SIDEBAR_BUCKET_HEIGHT: f32 = 29.;
+/// 侧栏「+ 添加账号」行高度。
+pub const SIDEBAR_ADD_ACCOUNT_HEIGHT: f32 = 28.;
+/// 预览家族固定视口高度（图片 / 文本编辑器 / 兜底共用；min-height === max-height）。
+pub const PREVIEW_VIEWPORT_HEIGHT: f32 = 316.;
+/// 预览控制条高度。
+pub const PREVIEW_BAR_HEIGHT: f32 = 38.;
+
 /// 圆角：应用图标容器（近似 macOS squircle，不参与上面两档）。
 pub fn radius_icon() -> Pixels {
     px(14.)
+}
+
+/// 服务商角标 / 语言微标 / Kbd 小圆角（4px）。
+pub fn radius_chip() -> Pixels {
+    px(4.)
 }
 
 /// 嵌套圆角：外圆角 − 内缩，即同心圆角规则（`outer = inner + padding`）。
@@ -144,9 +181,9 @@ pub fn row_pad_y_transfer() -> Pixels {
 /// 那样由内容撑开——原先「行高由内容撑开，不另设固定行高」的约定只适用于
 /// 非虚拟列表。
 ///
-/// 22 + 上下内边距 8 = 30。大于行内 `Input::small()` 的 24px，又比管理后台的
-/// 36px 表格行紧一档，接近 Finder / Zed 的列表密度。
-const ROW_BOX: f32 = 22.;
+/// 23 + 上下内边距 8 = 31。大于行内 `Input::small()` 的 24px，又比管理后台的
+/// 36px 表格行紧一档，接近 Finder / Zed 的列表密度（设计稿 2026-12）。
+const ROW_BOX: f32 = 23.;
 
 /// 对象列表行高 = 行盒 + 上下内边距。
 ///
@@ -176,7 +213,13 @@ pub fn col_time_width() -> Pixels {
 
 /// 对象列表行首**复选框**列宽（参照实现的表格第一列）。
 pub fn col_check_width() -> Pixels {
-    text(28.)
+    text(30.)
+}
+
+/// 对象列表表头高度：行盒 26 + 上下内边距 8 = 34（设计稿 2026-12）。
+/// 与列表行同为纯几何 token，随字号缩放。
+pub fn object_header_height() -> Pixels {
+    text(26.) + row_pad_y() * 2.
 }
 
 #[cfg(test)]
@@ -222,16 +265,21 @@ mod tests {
         assert_eq!(col_time_width(), base_time * 1.4);
         // 时间列必须容得下「最新修改时间」六个字 + 时间串
         assert!(col_time_width() > col_size_width());
-        assert_eq!(col_check_width(), text(28.));
+        assert_eq!(col_check_width(), text(30.));
+        assert_eq!(object_header_height(), text(26.) + row_pad_y() * 2.);
+        assert!(object_header_height() > row_height());
         set_ui_font_scale(1.0);
     }
 
     #[test]
     fn radius_scale_matches_theme_scale() {
-        // 与 theme.rs 的 Theme.radius / radius_lg 对齐（6 / 10）。
+        // 与 theme.rs 的 Theme.radius / radius_lg 对齐（全整数：6 / 9 / 10）。
         assert_eq!(radius(), px(6.));
+        assert_eq!(radius_menu(), px(9.));
         assert_eq!(radius_lg(), px(10.));
+        assert_eq!(radius_chip(), px(4.));
         assert!(radius_icon() > radius_lg());
+        assert!(radius_win() > radius_lg());
     }
 
     #[test]

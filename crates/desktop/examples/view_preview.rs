@@ -17,10 +17,12 @@
 //! 可用的 `OSM_PREVIEW_VIEW`：
 //! - `search`（默认）：对象搜索控件，`object_storage_ui::compact_search_field`；
 //!   加 `OSM_PREVIEW_FOCUS=1` 让输入框带焦点（看聚焦边框）。
-//! - `provider`：「添加账号」弹层里的服务商分段控件，直接渲染整个 `AddAccountModal`。
+//! - `provider`：「添加账号」弹层，直接渲染整个 `AccountModal`。
+//! - `edit`：「修改账号信息」弹层（编辑模式，含左下角「删除账号」）。
 //! - `dropframe`：拖入提示框的边框样式（灰色虚线），用于确认 gpui 的虚线渲染。
 //! - `rename`：重命名弹层，一次画两个状态——「名称没变」（确认置灰、无提示）与
 //!   「校验不通过」（输入框下方红字提示）；`OSM_PREVIEW_FOCUS=1` 让输入框带焦点。
+//! - `settings`：设置弹层（`OSM_PREVIEW_SECTION=appearance` 可看外观缩略图选择器）。
 //!
 //! 两个开关对所有视图都生效：`OSM_PREVIEW_DARK=1` 切暗色（暗色的选中底/边框是另一套值）。
 
@@ -29,6 +31,7 @@ use std::sync::Arc;
 use gpui::*;
 use gpui_component::{ActiveTheme as _, Root, Theme, ThemeMode, h_flex, input::InputState, v_flex};
 use object_storage_app::AppServices;
+use object_storage_domain::{Account, ProviderKind};
 
 /// 搜索控件：只画这一条控件，四周留白以便量边框。
 struct SearchHarness {
@@ -113,6 +116,7 @@ impl Render for SearchHarness {
                     .child(object_storage_ui::compact_search_field(
                         &self.input,
                         &theme,
+                        true,
                         |_, _, _| {},
                     )),
             )
@@ -135,66 +139,111 @@ fn main() {
 
         let size = match view.as_str() {
             "provider" => size(px(520.), px(660.)),
+            "edit" => size(px(520.), px(760.)),
             "dropframe" => size(px(420.), px(240.)),
             "rename" => size(px(520.), px(460.)),
+            "settings" => size(px(920.), px(620.)),
             _ => size(px(260.), px(80.)),
         };
         let bounds = Bounds {
             origin: point(px(-10000.), px(-10000.)),
             size,
         };
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // 不抢用户前台焦点。窗口坐标会被系统夹回屏幕内，所以抓图要按窗口号找。
-                focus: false,
-                show: true,
-                ..Default::default()
-            },
-            {
-                let view = view.clone();
-                move |window, cx| match view.as_str() {
-                    "provider" => {
-                        // 弹层渲染期不碰 services（只有保存才用），指向临时库即可。
-                        let db = std::env::temp_dir().join("osm-view-preview.sqlite");
-                        let services = Arc::new(
-                            AppServices::open_at(&db).expect("打开预览用的临时数据库失败"),
-                        );
-                        let modal = cx.new(|cx| {
-                            object_storage_ui::AddAccountModal::new(services, window, cx)
-                        });
-                        cx.new(|cx| Root::new(modal, window, cx))
-                    }
-                    "rename" => {
-                        let input = cx.new(|cx| {
-                            InputState::new(window, cx).default_value("avatar_1785746191997.jpg")
-                        });
-                        if focus {
-                            input.update(cx, |state, cx| state.focus(window, cx));
+        cx.spawn(async move |cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    // 不抢用户前台焦点。窗口坐标会被系统夹回屏幕内，所以抓图要按窗口号找。
+                    focus: false,
+                    show: true,
+                    ..Default::default()
+                },
+                {
+                    let view = view.clone();
+                    move |window, cx| match view.as_str() {
+                        "provider" => {
+                            // 弹层渲染期不碰 services（只有保存才用），指向临时库即可。
+                            let db = std::env::temp_dir().join("osm-view-preview.sqlite");
+                            let services = Arc::new(
+                                AppServices::open_at(&db).expect("打开预览用的临时数据库失败"),
+                            );
+                            let modal = cx.new(|cx| {
+                                object_storage_ui::AccountModal::new(services, window, cx)
+                            });
+                            cx.new(|cx| Root::new(modal, window, cx))
                         }
-                        let harness = cx.new(|_| RenameDialogHarness { editor: input });
-                        cx.new(|cx| Root::new(harness, window, cx))
-                    }
-                    "dropframe" => {
-                        let harness = cx.new(|_| DropFrameHarness);
-                        cx.new(|cx| Root::new(harness, window, cx))
-                    }
-                    _ => {
-                        let input =
-                            cx.new(|cx| InputState::new(window, cx).placeholder("文件前缀搜索"));
-                        if focus {
-                            input.update(cx, |state, cx| state.focus(window, cx));
+                        "edit" => {
+                            let db = std::env::temp_dir().join("osm-view-preview.sqlite");
+                            let services = Arc::new(
+                                AppServices::open_at(&db).expect("打开预览用的临时数据库失败"),
+                            );
+                            let account = Account {
+                                id: "preview-account".into(),
+                                name: "生产工作账号".into(),
+                                provider: ProviderKind::Qiniu,
+                                access_key: "LTAI5t******EXAMPLE".into(),
+                                created_at_millis: 0,
+                            };
+                            let modal = cx.new(|cx| {
+                                object_storage_ui::AccountModal::edit(
+                                    services, &account, 0, window, cx,
+                                )
+                            });
+                            cx.new(|cx| Root::new(modal, window, cx))
                         }
-                        let harness = cx.new(|_| SearchHarness { input });
-                        cx.new(|cx| Root::new(harness, window, cx))
+                        "rename" => {
+                            let input = cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .default_value("avatar_1785746191997.jpg")
+                            });
+                            if focus {
+                                input.update(cx, |state, cx| state.focus(window, cx));
+                            }
+                            let harness = cx.new(|_| RenameDialogHarness { editor: input });
+                            cx.new(|cx| Root::new(harness, window, cx))
+                        }
+                        "dropframe" => {
+                            let harness = cx.new(|_| DropFrameHarness);
+                            cx.new(|cx| Root::new(harness, window, cx))
+                        }
+                        "settings" => {
+                            let modal = cx.new(|cx| {
+                                let mut modal = object_storage_ui::SettingsModal::new(
+                                    object_storage_ui::preview_settings_default(),
+                                    std::env::temp_dir().join("osm-preview-settings.json"),
+                                    window,
+                                    cx,
+                                );
+                                if std::env::var("OSM_PREVIEW_SECTION").as_deref()
+                                    == Ok("appearance")
+                                {
+                                    modal.preview_section(
+                                        object_storage_ui::settings_modal::SettingsSection::Appearance,
+                                    );
+                                }
+                                modal
+                            });
+                            cx.new(|cx| Root::new(modal, window, cx))
+                        }
+                        _ => {
+                            let input = cx
+                                .new(|cx| InputState::new(window, cx).placeholder("文件前缀搜索"));
+                            if focus {
+                                input.update(cx, |state, cx| state.focus(window, cx));
+                            }
+                            let harness = cx.new(|_| SearchHarness { input });
+                            cx.new(|cx| Root::new(harness, window, cx))
+                        }
                     }
-                }
-            },
-        )
-        .expect("打开预览窗口");
+                },
+            )
+            .await
+            .expect("打开预览窗口");
 
-        // 这里**不**调用 app.activate(true)：预览不能抢用户前台焦点。
-        println!("预览窗口已创建（view={view}，屏幕外，未激活）");
+            // 这里**不**调用 app.activate(true)：预览不能抢用户前台焦点。
+            println!("预览窗口已创建（view={view}，屏幕外，未激活）");
+        })
+        .detach();
         cx.spawn(async move |cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(45))

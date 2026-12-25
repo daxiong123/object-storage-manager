@@ -6,9 +6,14 @@
 #   ./scripts/build-app.sh --rebuild # 强制重新构建
 #   ./scripts/build-app.sh --no-build  # 仅用现有 target/release 二进制打包
 #
+# 可选环境变量（有证书时提供；不设 = ad-hoc，应用内自动更新仍可用）：
+#   CODESIGN_IDENTITY="Developer ID Application: ..."   # 不设 = 保持 ad-hoc 签名
+#   NOTARY_PROFILE="cloudstorage-notary"                # xcrun notarytool 的 keychain profile
+#
 # 产物：
 #   dist/CloudStorage-v{version}-macos-{arch}.zip
-# 脚本会打印该 zip 的 sha256，供 Homebrew cask 使用。
+#   dist/latest.json                       （自动更新清单，随 zip 一起上传 GitHub Release）
+# 脚本会打印该 zip 的 sha256，供 Homebrew cask / latest.json 使用。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -100,12 +105,42 @@ echo "==> 写入 Info.plist / PkgInfo"
 sed "s/__VERSION__/$VERSION/g" scripts/Info.plist.in > "$APP_BUNDLE/Contents/Info.plist"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
-# 5. ad-hoc 代码签名（本地可启动；正式分发需 Developer ID + 公证）
-echo "==> 代码签名（ad-hoc）"
+# 5. 代码签名（默认 ad-hoc；正式发布用 CODESIGN_IDENTITY 走 Developer ID）
+SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-}"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "==> 代码签名（ad-hoc）"
+  SIGN_ARGS=(--force --deep --sign -)
+else
+  echo "==> 代码签名（$SIGN_IDENTITY）"
+  SIGN_ARGS=(--force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY")
+fi
 # 签名失败必须中止：否则会产出一个签名损坏的 zip，并打印一个能被贴进 Cask 的 sha256
-if ! codesign --force --deep --sign - "$APP_BUNDLE"; then
-  echo "错误：ad-hoc 签名失败，中止打包" >&2
+if ! codesign "${SIGN_ARGS[@]}" "$APP_BUNDLE"; then
+  echo "错误：代码签名失败，中止打包" >&2
   exit 1
+fi
+
+# 5.1 可选公证 + Staple（仅签名发布包时使用；ad-hoc 构建跳过）
+if [[ -n "$NOTARY_PROFILE" ]]; then
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "错误：NOTARY_PROFILE 需要同时设置 CODESIGN_IDENTITY" >&2
+    exit 1
+  fi
+  echo "==> 公证（notarytool profile: $NOTARY_PROFILE）"
+  NOTARY_DIR="$(mktemp -d)"
+  NOTARY_ZIP="$NOTARY_DIR/notary.zip"
+  ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ZIP"
+  if ! xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait; then
+    echo "错误：公证失败，中止打包" >&2
+    rm -rf "$NOTARY_DIR"
+    exit 1
+  fi
+  rm -rf "$NOTARY_DIR"
+  if ! xcrun stapler staple "$APP_BUNDLE"; then
+    echo "错误：Staple 失败，中止打包" >&2
+    exit 1
+  fi
 fi
 
 # 6. 打包 zip（ditto 保留权限与符号链接）
@@ -123,10 +158,34 @@ else
   rm -f "$ZIP_FILE"
   exit 1
 fi
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  if /usr/sbin/spctl --assess --type execute --ignore-cache --verbose=4 "$APP_BUNDLE"; then
+    echo "  公证校验 OK"
+  else
+    echo "错误：spctl 未通过（需要 Developer ID 签名 + 公证 + Staple），中止打包" >&2
+    rm -f "$ZIP_FILE"
+    exit 1
+  fi
+fi
 plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null && echo "  Info.plist 校验 OK"
 find "$APP_BUNDLE" -type f | sed 's/^/    /'
+
+# 8. 生成自动更新清单 latest.json（与 zip 一起上传到 GitHub Release）
+SHA256="$(shasum -a 256 "$ZIP_FILE" | awk '{print $1}')"
+SIZE="$(stat -f%z "$ZIP_FILE")"
+MANIFEST_FILE="$DIST_DIR/latest.json"
+cat > "$MANIFEST_FILE" <<EOF
+{
+  "version": "$VERSION",
+  "file": "$(basename "$ZIP_FILE")",
+  "sha256": "$SHA256",
+  "size": $SIZE,
+  "minimum_system_version": "14.0"
+}
+EOF
 
 echo
 echo "==> 产物: $ZIP_FILE"
 echo "==> 大小: $(du -h "$ZIP_FILE" | cut -f1)"
-echo "==> sha256: $(shasum -a 256 "$ZIP_FILE" | awk '{print $1}')"
+echo "==> sha256: $SHA256"
+echo "==> 更新清单: $MANIFEST_FILE"

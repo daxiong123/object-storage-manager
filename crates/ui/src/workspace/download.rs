@@ -80,16 +80,25 @@ impl WorkspaceView {
             effective_default_download_dir(self.settings.default_download_dir.as_deref())
         {
             let (message, detail) = single_download_confirm_texts(&key, &default_dir);
-            let receiver = window.prompt(
-                PromptLevel::Info,
-                &message,
-                Some(&detail),
-                &[
-                    PromptButton::ok("使用默认目录"),
-                    PromptButton::new("另存为…"),
-                    PromptButton::cancel("取消"),
-                ],
+            let (path_part, hint_part) = detail
+                .split_once("\n\n")
+                .map(|(path, hint)| (path.to_string(), hint.to_string()))
+                .unwrap_or((detail.clone(), String::new()));
+            let receiver = self.prompt_sheet(
+                window,
                 cx,
+                "single-download-prompt",
+                PromptTone::Info,
+                ui::download_icon(),
+                message,
+                hint_part,
+                Some(PromptNote::new(PromptNoteTone::Neutral, path_part)),
+                vec![
+                    PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                    PromptButtonSpec::new("另存为…", PromptButtonStyle::Outline),
+                    PromptButtonSpec::new("使用默认目录", PromptButtonStyle::Primary),
+                ],
+                0,
             );
             cx.spawn(async move |this, cx| {
                 let answer = match receiver.await {
@@ -104,7 +113,7 @@ impl WorkspaceView {
                     }
                 };
                 this.update(cx, |this, cx| match answer {
-                    0 => this.enqueue_single_download(&account_id, &bucket, &key, cx),
+                    2 => this.enqueue_single_download(&account_id, &bucket, &key, cx),
                     1 => {
                         let directory = this.download_initial_directory();
                         this.prompt_for_single_download_destination(
@@ -251,16 +260,25 @@ impl WorkspaceView {
             effective_default_download_dir(self.settings.default_download_dir.as_deref())
         {
             let (message, detail) = batch_download_confirm_texts(keys.len(), &default_dir);
-            let receiver = window.prompt(
-                PromptLevel::Info,
-                &message,
-                Some(&detail),
-                &[
-                    PromptButton::ok("使用默认目录"),
-                    PromptButton::new("另选目录…"),
-                    PromptButton::cancel("取消"),
-                ],
+            let (path_part, hint_part) = detail
+                .split_once("\n\n")
+                .map(|(path, hint)| (path.to_string(), hint.to_string()))
+                .unwrap_or((detail.clone(), String::new()));
+            let receiver = self.prompt_sheet(
+                window,
                 cx,
+                "batch-download-prompt",
+                PromptTone::Info,
+                ui::download_icon(),
+                message,
+                hint_part,
+                Some(PromptNote::new(PromptNoteTone::Neutral, path_part)),
+                vec![
+                    PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                    PromptButtonSpec::new("另选目录…", PromptButtonStyle::Outline),
+                    PromptButtonSpec::new("使用默认目录", PromptButtonStyle::Primary),
+                ],
+                0,
             );
             cx.spawn(async move |this, cx| {
                 let answer = match receiver.await {
@@ -275,7 +293,7 @@ impl WorkspaceView {
                     }
                 };
                 this.update(cx, |this, cx| match answer {
-                    0 => this.enqueue_batch_downloads(&account_id, &bucket, &keys, default_dir, cx),
+                    2 => this.enqueue_batch_downloads(&account_id, &bucket, &keys, default_dir, cx),
                     1 => this.prompt_for_batch_download_directory(account_id, bucket, keys, cx),
                     _ => {
                         this.downloading = false;

@@ -14,49 +14,98 @@ impl WorkspaceView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let c = crate::theme::app_colors(theme.mode);
         h_flex()
             .id("object-toolbar")
             .w_full()
             .flex_shrink_0()
+            .h(px(tokens::TOOLBAR_HEIGHT))
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_3()
-            .py_1()
+            .gap(px(6.))
+            .px(px(12.))
+            .bg(c.toolbar)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(c.border)
             .child(
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_1()
+                    .gap(px(6.))
                     // 上传是本区最常用的动作（Blob0 参照，2026-10 契约翻转）：
-                    // 用实心主色分裂按钮，不再「主色只给对话框提交」。
+                    // 实心主色分裂按钮（设计稿 2026-12：主按钮 + 独立 caret 段）。
                     .child(
                         div()
                             .relative()
                             .child(
-                                Button::new("toolbar-upload")
-                                    // 两次 .icon() 后者会覆盖前者（上传箭头曾因此消失）
-                                    .icon(Icon::new(IconName::ArrowUp))
-                                    .label(if self.uploading {
-                                        "选择文件…"
-                                    } else {
-                                        "上传"
-                                    })
-                                    .primary()
-                                    .with_size(Size::Small)
-                                    .disabled(self.uploading)
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                                        this.toggle_toolbar_menu(
-                                            ToolbarMenu::Upload,
-                                            event.position(),
-                                            cx,
-                                        )
-                                    })),
+                                h_flex()
+                                    .items_center()
+                                    .child(
+                                        Button::new("toolbar-upload")
+                                            // 两次 .icon() 后者会覆盖前者（上传箭头曾因此消失）
+                                            .icon(ui::upload_icon())
+                                            .label(if self.uploading {
+                                                "选择文件…"
+                                            } else {
+                                                "上传"
+                                            })
+                                            .primary()
+                                            .with_size(Size::Small)
+                                            .h(px(28.))
+                                            .px(px(9.))
+                                            .rounded_tl(tokens::radius())
+                                            .rounded_bl(tokens::radius())
+                                            .rounded_tr(px(0.))
+                                            .rounded_br(px(0.))
+                                            .disabled(self.uploading)
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, window, cx| {
+                                                    this.toggle_toolbar_menu(
+                                                        ToolbarMenu::Upload,
+                                                        event.position(),
+                                                        cx,
+                                                    );
+                                                    if this.open_menu().is_some() {
+                                                        this.focus_menu_root(window, cx);
+                                                    }
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("toolbar-upload-caret")
+                                            .icon(Icon::new(IconName::ChevronDown))
+                                            .primary()
+                                            .with_size(Size::Small)
+                                            .w(px(24.))
+                                            .h(px(28.))
+                                            .px(px(6.))
+                                            .rounded_tr(tokens::radius())
+                                            .rounded_br(tokens::radius())
+                                            .rounded_tl(px(0.))
+                                            .rounded_bl(px(0.))
+                                            .border_l_1()
+                                            .border_color(c.primary_foreground.opacity(0.18))
+                                            .disabled(self.uploading)
+                                            .accessibility_label("上传选项")
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, window, cx| {
+                                                    this.toggle_toolbar_menu(
+                                                        ToolbarMenu::Upload,
+                                                        event.position(),
+                                                        cx,
+                                                    );
+                                                    if this.open_menu().is_some() {
+                                                        this.focus_menu_root(window, cx);
+                                                    }
+                                                },
+                                            )),
+                                    ),
                             )
                             .when(self.toolbar_menu == Some(ToolbarMenu::Upload), |button| {
                                 let at = self.toolbar_menu_at.unwrap_or(point(px(8.), px(8.)));
@@ -71,21 +120,19 @@ impl WorkspaceView {
                             }),
                     )
                     .child(
-                        Button::new("toolbar-create-folder")
-                            .label("新建目录")
-                            .with_size(Size::Small)
+                        ui::btn_secondary(cx, "toolbar-create-folder", "新建目录")
+                            .icon(ui::folder_plus_icon())
                             .disabled(self.creating_folder)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_create_folder_overlay(window, cx)
                             })),
                     )
+                    .child(ui::divider_v(theme, 16.))
                     // 下载放在工具栏（参照实现如此），不再占底栏位置
                     .child(
-                        Button::new("toolbar-download")
-                            .label("下载")
-                            .ghost()
-                            .with_size(Size::Small)
+                        ui::btn_ghost(cx, "toolbar-download", "下载")
+                            .icon(ui::download_icon())
                             .disabled(
                                 self.downloading || self.selected_object_keys_vec().is_empty(),
                             )
@@ -98,21 +145,27 @@ impl WorkspaceView {
                         div()
                             .relative()
                             .child(
-                                Button::new("toolbar-more")
-                                    .icon(Icon::new(IconName::ChevronDown))
-                                    .label("更多")
-                                    .ghost()
-                                    .with_size(Size::Small)
+                                ui::btn_ghost(cx, "toolbar-more", "更多")
+                                    .accessibility_label("更多操作")
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                                        this.toggle_toolbar_menu(
-                                            ToolbarMenu::More,
-                                            event.position(),
-                                            cx,
-                                        )
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, event: &ClickEvent, window, cx| {
+                                            this.toggle_toolbar_menu(
+                                                ToolbarMenu::More,
+                                                event.position(),
+                                                cx,
+                                            );
+                                            if this.open_menu().is_some() {
+                                                this.focus_menu_root(window, cx);
+                                            }
+                                        },
+                                    ))
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .text_size(tokens::text(14.)),
+                                    ),
                             )
                             .when(self.toolbar_menu == Some(ToolbarMenu::More), |button| {
                                 // 锚定用**触发点的窗口坐标**（与对象右键菜单同一写法）。
@@ -138,16 +191,10 @@ impl WorkspaceView {
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_2()
+                    .gap(px(2.))
                     .child(self.render_object_search(cx))
                     .child(
-                        Button::new("toolbar-refresh")
-                            // `RotateCw` 是约定俗成的刷新图形（顺时针环箭头）；
-                            // 之前用的 `Replace` 是两个箭头互换，语义是「替换」不是「刷新」。
-                            .icon(Icon::new(IconName::RotateCw))
-                            .ghost()
-                            .with_size(Size::Small)
-                            .tooltip("刷新")
+                        ui::icon_button("toolbar-refresh", Icon::new(IconName::RotateCw), "刷新")
                             .disabled(self.objects_state == AsyncState::Loading)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -164,17 +211,26 @@ impl WorkspaceView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let c = crate::theme::app_colors(theme.mode);
         let mut menu = ui::menu::popup(theme);
         for (ix, limit) in PAGE_LIMIT_CHOICES.into_iter().enumerate() {
-            let color = if limit == self.page_limit {
-                theme.primary
-            } else {
-                theme.foreground
-            };
+            let current = limit == self.page_limit;
             menu = menu.child(
-                ui::menu::item(theme, ("page-limit-choice", ix), color, true)
-                    .child(format!("{limit} 条/页"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_page_limit(limit, cx))),
+                ui::menu::item_with_icon_color(
+                    theme,
+                    ("page-limit-choice", ix),
+                    current.then(|| (Icon::new(IconName::Check), c.accent)),
+                    format!("{limit} 条/页"),
+                    None,
+                    true,
+                    self.menu_highlight == Some(ix),
+                )
+                .when(current, |row| row.font_weight(gpui::FontWeight::MEDIUM))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page_limit_menu_open = false;
+                    this.menu_highlight = None;
+                    this.set_page_limit(limit, cx);
+                })),
             );
         }
         menu.into_any_element()
@@ -210,15 +266,24 @@ impl WorkspaceView {
         let Some(editor) = self.search_input.as_ref() else {
             return div().into_any_element();
         };
+        let empty = editor.read(cx).value().trim().is_empty();
         h_flex()
             .id("object-search")
             .key_context("ObjectFilter")
-            .w(tokens::text(220.))
+            .w(ui::search_field_width())
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // 双击 = 把焦点交还工作区根：否则焦点停在输入框（ObjectFilter context），
+            // 之后用鼠标打开任何弹出菜单，Esc / ↑↓ 都派发不到菜单导航（P1-3）。
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.click_count() >= 2 {
+                    window.focus(&this.focus_handle, cx);
+                }
+            }))
             .child(ui::compact_search_field(
                 editor,
                 &theme,
+                empty,
                 cx.listener(|this, _, window, cx| this.commit_prefix_search(window, cx)),
             ))
             .into_any_element()
@@ -234,31 +299,39 @@ impl WorkspaceView {
         // 而表头先于列表渲染——放在 render_object_list 里会让表头读到上一帧的缓存。
         self.display_order = display_entry_order(&self.entries, self.object_sort);
         let Some(_bucket) = self.selected_bucket.clone() else {
-            let (title, hint) = if self.selected_account_id.is_some() {
-                ("选择一个 Bucket", "从左侧列表选择空间，查看其中对象")
+            // 两种空态必须分开（走查 P2-5）：已有账号但还没选空间时提示「添加账号」
+            // 会与顶栏「选择空间」和左侧已有账号自相矛盾。
+            let (title, hint) = if self.accounts.is_empty() {
+                (
+                    "添加账号开始浏览",
+                    "点击左侧「+ 添加账号」配置七牛 Kodo、阿里云 OSS 或腾讯云 COS。",
+                )
             } else {
-                ("添加并选择账号", "点击左侧「添加账号」开始浏览云存储")
+                (
+                    "选择一个存储空间",
+                    "在左侧展开任意账号并点击空间，即可浏览和管理对象。",
+                )
             };
             return self
                 .with_file_drop(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .bg(theme.background)
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(IconName::Inbox).text_size(tokens::icon_sm()))
-                        .child(
-                            div()
-                                .text_size(tokens::heading())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(title),
-                        )
-                        .child(div().text_size(tokens::label()).child(hint)),
+                    v_flex().flex_1().min_w_0().h_full().min_h_0().child(
+                        v_flex()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .bg(theme.background)
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(IconName::Inbox).text_size(tokens::icon_sm()))
+                            .child(
+                                div()
+                                    .text_size(tokens::heading())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(title),
+                            )
+                            .child(div().text_size(tokens::label()).child(hint)),
+                    ),
                     cx,
                 )
                 .into_any_element();
@@ -362,7 +435,6 @@ impl WorkspaceView {
                     .min_h_0()
                     .child(self.render_object_list(theme, cx)),
             )
-            .child(self.render_transfer_panel(theme, cx))
             .child(self.render_object_status_bar(theme, cx));
         content.into_any_element()
     }
@@ -374,7 +446,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.add_modal.is_some() || self.settings_modal.is_some() {
+        if self.palette.is_some() || self.account_modal.is_some() || self.settings_modal.is_some() {
             return;
         }
         self.ensure_search_input(window, cx);
@@ -452,6 +524,10 @@ impl WorkspaceView {
         .h_full()
         .min_h_0()
         .bg(background)
+        // 设计稿 2026-12：列表内容两侧 4px、顶部 4px 留白，行自带 12px 内边距
+        // 与 6px 圆角（选中/悬停底色是内嵌的圆角条，不再整行出血）。
+        .px_1()
+        .pt_1()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -515,9 +591,8 @@ impl WorkspaceView {
         h_flex()
             .w_full()
             .flex_shrink_0()
-            .h(tokens::row_height())
+            .h(tokens::object_header_height())
             .px_4()
-            .gap_2()
             .border_b_1()
             .border_color(theme.border)
             .text_size(tokens::label())
@@ -528,6 +603,8 @@ impl WorkspaceView {
                 div()
                     .w(tokens::col_check_width())
                     .flex_shrink_0()
+                    .flex()
+                    .items_center()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Checkbox::new("header-select-all")
@@ -600,7 +677,8 @@ impl WorkspaceView {
         object: &CloudObject,
         theme: &Theme,
     ) -> AnyElement {
-        let icon = crate::file_type::file_type_icon(&object.key, theme.mode);
+        let icon =
+            crate::file_type::file_type_icon(&object.key, theme.mode).text_size(tokens::text(16.));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -662,8 +740,8 @@ impl WorkspaceView {
                     .w_full()
                     .h(tokens::row_height())
                     .items_center()
-                    .px_4()
-                    .gap_2()
+                    .px_3()
+                    .rounded(tokens::radius())
                     .text_size(tokens::body())
                     .line_height(tokens::row_line_height())
                     .hover(|row| row.bg(theme.list_hover))
@@ -699,6 +777,7 @@ impl WorkspaceView {
                             .gap_2()
                             .child(
                                 Icon::new(IconName::Folder)
+                                    .text_size(tokens::text(16.))
                                     .text_color(crate::theme::file_folder_color(theme.mode)),
                             )
                             .child(div().min_w_0().truncate().child(label)),
@@ -746,8 +825,8 @@ impl WorkspaceView {
                     .w_full()
                     .h(tokens::row_height())
                     .items_center()
-                    .px_4()
-                    .gap_2()
+                    .px_3()
+                    .rounded(tokens::radius())
                     .text_size(tokens::body())
                     .line_height(tokens::row_line_height())
                     .when(active, |row| row.bg(theme.selection))
@@ -767,11 +846,11 @@ impl WorkspaceView {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             // event.position 是窗口坐标，菜单以它为锚点。
                             // 右键同时把当前行收敛到本行（行内操作列已删除，
                             // 右键是行级动作唯一贴着行的入口）。
-                            this.toggle_object_context_menu(&right_key, event.position, cx);
+                            this.toggle_object_context_menu(&right_key, event.position, window, cx);
                         }),
                     )
                     // 双击整行打开预览（Finder 语义；判据见纯函数
@@ -864,17 +943,20 @@ impl WorkspaceView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let c = crate::theme::app_colors(theme.mode);
         let visible_count = self.entries.len();
         let mut bar = h_flex()
             .w_full()
             .flex_shrink_0() // 不被滚动区挤压，恒定钉底
-            .px_3()
-            .py_1()
-            .gap_3()
+            .h(px(tokens::STATUS_BAR_HEIGHT))
+            .px(px(14.))
+            .gap(px(8.))
+            .items_center()
+            .bg(c.background)
             .border_t_1()
-            .border_color(theme.border)
-            .text_size(tokens::caption())
-            .text_color(theme.muted_foreground)
+            .border_color(c.border)
+            .text_size(tokens::label())
+            .text_color(c.muted_foreground)
             // 左段：条目计数（+ 当前排序）。参照实现左段是页码，我们的分页是
             // marker 式（没有真实页码），所以这里放真实计数，不编造页码。
             .child(if visible_count == self.entries.len() {
@@ -883,49 +965,89 @@ impl WorkspaceView {
                 format!("显示 {visible_count} / 共 {} 项", self.entries.len())
             });
         if let Some(label) = self.object_sort.label() {
-            bar = bar.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("· {label}")),
-            );
+            bar = bar.child(format!("· {label}"));
         }
-        // 中段（弹性槽）：反馈消息优先，否则显示选中数量。
-        // 中段占满剩余宽度，右段才始终贴右、不随消息出现而平移。
+        // 中段（弹性槽）：反馈消息优先，否则显示选中数量 + 清除入口。
+        // 占满剩余宽度，右段才始终贴右、不随消息出现而平移。
         let mut middle = div().flex_1().min_w_0().truncate();
         match &self.download_message {
             Some(message) => {
-                middle = middle.text_color(if message.is_error {
-                    theme.danger
+                let tone = if message.is_error {
+                    c.danger
                 } else {
-                    theme.success
-                });
-                middle = middle.child(message.text.clone());
+                    c.success
+                };
+                middle = middle.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(ui::status_dot(tone))
+                        .child(div().text_color(tone).child(message.text.clone())),
+                );
             }
             None if !self.selected_object_keys.is_empty() => {
-                middle = middle
-                    .text_color(theme.foreground)
-                    .child(format!("已选择 {} 个对象", self.selected_object_keys.len()));
+                middle = middle.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .child(
+                            div()
+                                .text_color(c.foreground)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(format!("已选 {} 项", self.selected_object_keys.len())),
+                        )
+                        .child(
+                            ui::btn_text_link(cx, "clear-object-selection", "清除")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_object_selection();
+                                    cx.notify();
+                                })),
+                        ),
+                );
             }
             None => {}
         }
         bar = bar.child(middle);
-        // 右段：已加载数量 + 翻页
-        // 右段：每页条数选择器（参照实现右下角那一项）。服务端列举本就是
-        // 「单页条数上限」语义，所以这是真值，不是装饰。
+        // 右段：每页条数选择器（设计稿 2026-12：描边选择框 + 尾随 chevron）。
         bar = bar.child(
             div()
                 .relative()
                 .child(
                     Button::new("page-limit")
-                        .label(format!("{} 条/页", self.page_limit))
                         .ghost()
                         .with_size(Size::Small)
+                        .h(px(22.))
+                        .px(px(7.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(c.ctrl_bg)
+                        .text_color(c.muted_foreground)
+                        .accessibility_label(format!("每页 {} 条", self.page_limit))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                             this.page_limit_menu_open = !this.page_limit_menu_open;
+                            if this.page_limit_menu_open {
+                                this.close_other_menus_for(OpenMenu::PageLimit);
+                                this.focus_menu_root(window, cx);
+                            }
                             this.page_limit_menu_at = Some(event.position());
                             cx.notify();
-                        })),
+                        }))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .child(format!("{} 条/页", self.page_limit))
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .text_size(tokens::text(14.))
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        ),
                 )
                 .when(self.page_limit_menu_open, |el| {
                     let at = self.page_limit_menu_at.unwrap_or(point(px(8.), px(8.)));
@@ -941,17 +1063,18 @@ impl WorkspaceView {
         );
         if self.next_marker.is_some() {
             bar = bar.child(
-                Button::new("objects-load-more")
-                    .label(if self.loading_more {
+                ui::btn_ghost_sm(
+                    cx,
+                    "objects-load-more",
+                    if self.loading_more {
                         "加载中…"
                     } else {
                         "加载更多"
-                    })
-                    .loading(self.loading_more)
-                    .disabled(self.loading_more)
-                    .ghost()
-                    .with_size(Size::Small)
-                    .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                    },
+                )
+                .loading(self.loading_more)
+                .disabled(self.loading_more)
+                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
             );
         }
         bar

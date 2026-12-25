@@ -9,10 +9,15 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() {
-            return; // 已打开（⌘K 重复触发为无操作）
+        if self.pending_prompt.is_some() || self.palette.is_some() {
+            return; // 已打开（⌘K 重复触发为无操作）/ 确认层优先
         }
-        let extra = self.bucket_jump_commands(cx);
+        // 动态 Bucket 跳转与命令面板其余项共用语义图标（数据库图标）。
+        let extra = self
+            .bucket_jump_commands(cx)
+            .into_iter()
+            .map(|command| command.icon(crate::ui::database_icon()))
+            .collect();
         let palette = cx.new(|cx| CommandPaletteView::new(window, cx, extra));
         // 面板关闭（open=false）后由观察者丢弃实体并归还焦点。
         cx.observe_in(&palette, window, Self::handle_palette_changed)

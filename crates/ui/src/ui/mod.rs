@@ -1,71 +1,103 @@
-//! 跨视图复用的 UI 基础件（对齐 waku 的 `src/ui/*`）。
+//! 跨视图复用的 UI 基础件（项目级组件层）。
 //!
-//! **只放基础件，不放业务视图**：账号 / 空间 / 对象 / 传输各自的面板在
-//! `crate::workspace` 与各模态文件里，这里只收「两个以上视图重复、且能收成
-//! 具名形状」的东西。
+//! - `controls`：按钮 / 图标按钮 / 状态圆点 / 语言微标 / 计数胶囊 / 弹层骨架 /
+//!   窗口拖拽区等**全部具名形状**；
+//! - `menu`：锚定菜单卡片（`popover` + 圆角 9 + `shadow_pop`）与条目；
+//! - `overlay`：遮罩 / 弹层表面（`popover` + 圆角 10 + `shadow_modal`）/ 淡入；
+//! - `motion`：动效常量。
 //!
-//! 为什么是**具名形状**而不是通用抽象：一个泛化的 `row(..)` / `card(..)` 要塞进
-//! 宽度、内边距、圆角、悬停、间距、有无图标等一堆参数，读起来并不比各视图显式写
-//! 链式调用清楚。waku 的 `src/ui/mod.rs` 同样只提供 `icon_button` / `toggle_switch`
-//! 这类具体形状，而不是通用行外壳。
+//! 业务视图一律从这里取形状，不各自手写按钮颜色/高度/圆角。
 
+pub(crate) mod controls;
 pub(crate) mod menu;
 pub(crate) mod motion;
 pub(crate) mod overlay;
 
-use gpui::{
-    App, ClickEvent, ElementId, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Window, div,
-};
+pub(crate) use controls::*;
+
+use gpui::{Entity, IntoElement, ParentElement as _, Styled as _, div, px};
 use gpui_component::{
-    Icon, IconName, Sizable as _, Size, Theme, button::Button, button::ButtonVariants as _, h_flex,
-    input::Input, input::InputState,
+    Icon, IconName, Sizable as _, Theme, input::Input, input::InputState, kbd::Kbd,
 };
 
-/// 紧凑 ghost 图标按钮：图标 + 幽灵底 + Small 尺寸 + tooltip。
-///
-/// 工具栏、侧栏 44px 图标栏、各浮层标题栏的关闭按钮都走这一个形状——
-/// 尺寸与底色散落各处时，同一排按钮会一个高一个矮。
-pub(crate) fn icon_button(
-    id: impl Into<ElementId>,
-    icon: Icon,
-    tooltip: impl Into<SharedString>,
-) -> Button {
-    Button::new(id)
-        .icon(icon)
-        .ghost()
-        .with_size(Size::Small)
-        .tooltip(tooltip)
+/// 设计稿用到、但不在 `gpui-kit-assets` 默认图标集合里的 Lucide 图标：
+/// 按 AGENTS §5.7 走 `Icon::data` 嵌入，不另维护 AssetSource。
+pub(crate) fn database_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-database.svg"))
 }
 
-/// 前缀搜索：一个输入框，旁边一个安静的提交按钮。
+pub(crate) fn folder_plus_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-folder-plus.svg"))
+}
+
+pub(crate) fn link_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-link.svg"))
+}
+
+pub(crate) fn download_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-download.svg"))
+}
+
+pub(crate) fn upload_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-upload.svg"))
+}
+
+pub(crate) fn align_left_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-align-left.svg"))
+}
+
+pub(crate) fn minimize_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-minimize-2.svg"))
+}
+
+pub(crate) fn wrap_text_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-wrap-text.svg"))
+}
+
+pub(crate) fn checkerboard_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-grid-2x2.svg"))
+}
+
+/// 前缀搜索：macOS `NSSearchField` 形态（内嵌左侧放大镜，右侧未输入时显示 `⌘F`）。
 ///
-/// **宽度由调用方给，本控件铺满它**（`w_full`）。别指望它自己量出宽度：输入框是
-/// `flex_1`（flex-basis 0），放进一条内容尺寸的 flex 行里会塌成一条缝——工具栏最初
-/// 就是这么塌的（定宽容器不会自动撑满它的 flex 子项，得子项自己 `w_full`）。
+/// **宽度由调用方给（212px），本控件铺满它**。`Input::prefix` 承载放大镜，
+/// 不再有框外独立按钮；回车与 Esc（`ObjectFilter` → `DismissFilter`）语义不变。
 ///
-/// 收进 `ui/` 是为了能被单独渲染做视觉验收
-/// （`crates/desktop/examples/view_preview.rs` 离屏渲染的就是这个函数）。
-///
-/// 不要把放大镜焊在输入框右边做成接合控件：那是管理后台的搜索条。回车和按钮
-/// 走同一条提交路径；**不要覆写 `Input` 的 border_color**，聚焦环由输入框自己画。
+/// `show_kbd_hint` 由调用方按输入框当前是否为空给出（未输入显示 `⌘F` Kbd，
+/// 已输入由 `cleanable` 显示清除 `×`）。
 pub fn compact_search_field(
     input: &Entity<InputState>,
     theme: &Theme,
-    on_submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    show_kbd_hint: bool,
+    _on_submit: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .items_center()
-        .gap_1()
-        .child(div().flex_1().min_w_0().child(Input::new(input).small()))
-        .child(
-            Button::new("compact-search-submit")
-                .icon(Icon::new(IconName::Search))
-                .ghost()
-                .with_size(Size::Small)
-                .tooltip("按前缀搜索（回车）")
-                .text_color(theme.muted_foreground)
-                .on_click(on_submit),
-        )
+    let c = crate::theme::app_colors(theme.mode);
+    let search_icon = Icon::new(IconName::Search)
+        .text_size(px(14.))
+        .text_color(c.faint_foreground);
+    let mut field = Input::new(input)
+        .small()
+        .cleanable(true)
+        .bg(c.ctrl_bg)
+        .rounded(crate::tokens::radius())
+        .prefix(search_icon);
+    if show_kbd_hint {
+        field = field.suffix(
+            Kbd::label("⌘F")
+                .outline()
+                .text_size(px(10.))
+                .h(px(18.))
+                .min_w(px(18.)),
+        );
+    }
+    div().w_full().min_w_0().child(
+        gpui::Styled::h(field, px(28.))
+            .text_size(crate::tokens::body())
+            .border_color(c.input_border),
+    )
+}
+
+/// 内嵌搜索框的宽度（design.md §2.3 / §3.10：212px）。
+pub fn search_field_width() -> gpui::Pixels {
+    crate::tokens::text(212.)
 }

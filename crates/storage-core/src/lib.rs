@@ -233,3 +233,101 @@ mod guard_tests {
         assert_eq!(guard.temp_path().parent(), dest.parent());
     }
 }
+
+/// 单次读写停滞超时（不是总时长）：半开连接/服务器不读不写超过该时长即失败。
+pub const IO_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 上传等长请求的进展时间戳：请求体每产出一块就 `touch`，看门狗只检查
+/// 「距上次进展多久」，不会把持续数小时的大文件上传误判为超时。
+#[derive(Debug, Clone)]
+pub struct StallTracker {
+    last: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
+}
+
+impl Default for StallTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StallTracker {
+    pub fn new() -> Self {
+        Self {
+            last: std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+        }
+    }
+
+    pub fn touch(&self) {
+        let mut last = self
+            .last
+            .lock()
+            .expect("StallTracker 锁毒化：持锁线程曾 panic");
+        *last = std::time::Instant::now();
+    }
+
+    pub fn stalled_for(&self, timeout: std::time::Duration) -> bool {
+        self.last
+            .lock()
+            .expect("StallTracker 锁毒化：持锁线程曾 panic")
+            .elapsed()
+            >= timeout
+    }
+}
+
+/// 等待一个请求 future；同时按 `timeout` 检查 `StallTracker` 是否有进展。
+/// 停滞超时即 drop 请求 future（断开连接）并返回 `StorageError::Network`。
+pub async fn with_stall_timeout<F, T>(
+    future: F,
+    tracker: &StallTracker,
+    timeout: std::time::Duration,
+) -> Result<T, StorageError>
+where
+    F: std::future::Future<Output = Result<T, StorageError>>,
+{
+    tokio::pin!(future);
+    let tick = (timeout / 4).clamp(
+        std::time::Duration::from_millis(10),
+        std::time::Duration::from_secs(1),
+    );
+    let mut ticker = tokio::time::interval(tick);
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            result = &mut future => return result,
+            _ = ticker.tick() => {
+                if tracker.stalled_for(timeout) {
+                    return Err(StorageError::Network(format!(
+                        "连接停滞超过 {} 秒未有进展，已中止请求",
+                        timeout.as_secs()
+                    )));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+
+    #[test]
+    fn stalled_future_times_out_and_active_tracker_resets() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            let tracker = StallTracker::new();
+            with_stall_timeout(
+                std::future::pending::<Result<(), StorageError>>(),
+                &tracker,
+                std::time::Duration::from_millis(40),
+            )
+            .await
+        });
+        assert!(matches!(result, Err(StorageError::Network(_))));
+        let tracker = StallTracker::new();
+        tracker.touch();
+        assert!(!tracker.stalled_for(std::time::Duration::from_secs(60)));
+    }
+}

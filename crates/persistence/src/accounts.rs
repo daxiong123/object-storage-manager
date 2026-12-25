@@ -282,6 +282,27 @@ impl AccountRepository {
         Ok(n > 0)
     }
 
+    /// 修改账号元数据（名称 / 服务商 / AccessKey）；`Ok(false)` = 账号不存在。
+    /// Secret 改不改由 app 层决定，不在本层触碰 Keychain。
+    pub fn update(&self, account: &Account) -> Result<bool, PersistenceError> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE accounts SET name = ?2, provider = ?3, access_key = ?4 WHERE id = ?1",
+                params![
+                    account.id,
+                    account.name,
+                    account.provider.as_str(),
+                    account.access_key
+                ],
+            )
+            .map_err(|source| PersistenceError::Query {
+                op: "修改账号",
+                source,
+            })?;
+        Ok(n > 0)
+    }
+
     /// 删除账号元数据；`Ok(false)` = 账号不存在。
     /// 注意：只删元数据，Keychain Secret 的删除由 app 层编排。
     pub fn delete(&self, id: &str) -> Result<bool, PersistenceError> {
@@ -349,6 +370,28 @@ mod tests {
         assert_eq!(repo.get("id-a").unwrap(), None);
         assert!(!repo.delete("id-a").unwrap());
         assert_eq!(repo.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn update_account_fields_and_unknown() {
+        let repo = AccountRepository::open_in_memory().unwrap();
+        let original = sample_account("id-u", "旧名", ProviderKind::Qiniu);
+        repo.insert(&original).unwrap();
+
+        let updated = Account {
+            name: "新名".into(),
+            provider: ProviderKind::Aliyun,
+            access_key: "ak-new".into(),
+            ..original.clone()
+        };
+        assert!(repo.update(&updated).unwrap());
+        assert_eq!(repo.get("id-u").unwrap(), Some(updated));
+
+        let missing = Account {
+            id: "missing".into(),
+            ..original
+        };
+        assert!(!repo.update(&missing).unwrap());
     }
 
     #[test]

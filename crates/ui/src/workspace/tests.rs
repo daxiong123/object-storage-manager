@@ -244,7 +244,7 @@ fn text_preview_shows_last_line_and_copies_full_json(cx: &mut gpui::TestAppConte
         assert_eq!(editor.value().len(), text.len());
         editor.input_bounds().center()
     });
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position,
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
         ..Default::default()
@@ -593,13 +593,6 @@ fn copy_move_overlay_navigation_keeps_workspace_prefix_and_enter_blocks_while_lo
 }
 
 #[test]
-fn provider_url_scheme_matches_cloud_provider() {
-    assert_eq!(provider_url_scheme(ProviderKind::Aliyun), "oss");
-    assert_eq!(provider_url_scheme(ProviderKind::Qiniu), "kodo");
-    assert_eq!(provider_url_scheme(ProviderKind::Tencent), "cos");
-}
-
-#[test]
 fn effective_default_download_dir_requires_existing_directory() {
     let dir = std::env::temp_dir().join(format!(
         "cloudstorage-dl-dir-{}-{}",
@@ -718,6 +711,24 @@ fn resolve_copy_move_name_conflicts_rename_until_free() {
         vec![("x/a.txt".to_string(), "dir/a (2).txt".to_string())]
     );
     assert_eq!(renamed, 1);
+}
+
+#[test]
+fn skip_self_move_targets_leaves_copy_alone_and_drops_same_dir_moves() {
+    let targets = vec![
+        ("dir/a.txt".to_string(), "dir/a.txt".to_string()),
+        ("dir/b.txt".to_string(), "out/b.txt".to_string()),
+    ];
+    let (kept, skipped) = skip_self_move_targets(CopyMoveMode::Move, targets.clone());
+    assert_eq!(skipped, 1);
+    assert_eq!(
+        kept,
+        vec![("dir/b.txt".to_string(), "out/b.txt".to_string())]
+    );
+
+    let (kept, skipped) = skip_self_move_targets(CopyMoveMode::Copy, targets.clone());
+    assert_eq!(skipped, 0);
+    assert_eq!(kept, targets);
 }
 
 #[test]
@@ -1096,12 +1107,19 @@ fn collapse_breadcrumb_short_paths_keep_all_segments() {
 }
 
 #[test]
-fn collapse_breadcrumb_long_paths_hide_middle_keep_head_and_tail() {
+fn collapse_breadcrumb_long_paths_expose_hidden_ancestors_and_tail() {
     let segments = breadcrumb_prefixes(Some("l1/l2/l3/l4/l5/l6/"));
-    let (collapsed_prefix, tail) = collapse_breadcrumb(&segments).expect("6 段应触发折叠");
-    // 点击 `…` 直达被收起的最深一层（l2/l3/l4 被收起，l4 最深）
-    assert_eq!(collapsed_prefix, "l1/l2/l3/l4/");
-    // 首段 + 最后两段保留
+    let (hidden, tail) = collapse_breadcrumb(&segments).expect("6 段应触发折叠");
+    // `…` 菜单列出所有被折叠的祖先（l2/l3/l4 被收起，各自带跳转前缀）
+    assert_eq!(
+        hidden,
+        vec![
+            ("l2".to_string(), "l1/l2/".to_string()),
+            ("l3".to_string(), "l1/l2/l3/".to_string()),
+            ("l4".to_string(), "l1/l2/l3/l4/".to_string()),
+        ]
+    );
+    // 首段（l1，由调用方保留）+ 最后两段保留
     assert_eq!(
         tail,
         vec![

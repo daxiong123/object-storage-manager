@@ -5,10 +5,11 @@ use object_storage_app::AppServices;
 use object_storage_ui::{self as ui, WorkspaceView};
 use std::sync::Arc;
 use ui::actions::{
-    AddAccount, CloseWindow, Copy, CopyObjectUrl, Cut, DeleteObject, DownloadObject, FocusPath,
-    NavigateBack, NavigateForward, OpenAbout, OpenCommandPalette, OpenObject, OpenSettings, Paste,
-    PreviewObject, Quit, Redo, Refresh, RenameObject, RevealInFinder, SaveTextObject, SelectAll,
-    SelectObjectAll, ToggleSidebar, Undo, UploadFiles, UploadFolder,
+    AddAccount, CheckForUpdates, CloseWindow, Copy, CopyObjectUrl, Cut, DeleteObject,
+    DownloadObject, EditAccount, FocusPath, NavigateBack, NavigateForward, OpenAbout,
+    OpenCommandPalette, OpenObject, OpenSettings, Paste, PreviewObject, Quit, Redo, Refresh,
+    RenameObject, RevealInFinder, SaveTextObject, SelectAll, SelectObjectAll, ToggleSidebar, Undo,
+    UploadFiles, UploadFolder,
 };
 
 /// macOS 应用菜单（规范 §11/§22：与快捷键共享同一 Action；§26：⌘ 符号随键位自动显示）。
@@ -18,6 +19,7 @@ fn app_menus() -> Vec<Menu> {
     vec![
         Menu::new("CloudStorage").items([
             MenuItem::action("关于 CloudStorage", OpenAbout),
+            MenuItem::action("检查更新…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("设置…", OpenSettings),
             MenuItem::separator(),
@@ -25,6 +27,7 @@ fn app_menus() -> Vec<Menu> {
         ]),
         Menu::new("文件").items([
             MenuItem::action("添加账号…", AddAccount),
+            MenuItem::action("修改账号信息…", EditAccount),
             MenuItem::separator(),
             MenuItem::action("关闭窗口", CloseWindow),
         ]),
@@ -100,20 +103,22 @@ fn main() {
 
         cx.spawn(async move |cx| {
             let bounds = cx.update(|app| Bounds::centered(None, size(px(1280.), px(820.)), app));
-            cx.open_window(ui::window_options(bounds), |window, cx| {
+            cx.open_window(ui::window_options(bounds), move |window, cx| {
                 let workspace = cx.new(|cx| WorkspaceView::new(Arc::clone(&services), cx));
                 // 外观默认跟随 System；设置为 Light/Dark 时外观事件不覆盖用户选择
                 // （判断在 theme::observe_appearance 里）。
                 // 订阅**必须**由视图持有：绑在这里的局部变量会在闭包返回时析构，
                 // 而 gpui 的 Subscription 析构即退订 → 系统切主题不再通知本 App。
-                workspace.update(cx, |view, _| {
+                workspace.update(cx, |view, cx| {
                     view.watch_window_appearance(window);
+                    view.start_update_checker(cx);
                 });
                 // 菜单 Action 经焦点链派发：初始焦点置于 Workspace 根节点。
                 window.focus(&workspace.focus_handle(cx), cx);
                 // 窗口第一层视图必须是 Root。
                 cx.new(|cx| Root::new(workspace, window, cx))
-            })?;
+            })
+            .await?;
 
             // 终端直启（cargo run）不触发 LaunchServices 激活，主动把应用带到前台，
             // 否则窗口不可交互。.app 包启动时此调用无副作用（本已在前台）。

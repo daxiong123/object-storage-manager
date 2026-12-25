@@ -34,7 +34,11 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings_modal.is_some() || self.palette.is_some() || self.add_modal.is_some() {
+        if self.pending_prompt.is_some()
+            || self.settings_modal.is_some()
+            || self.palette.is_some()
+            || self.account_modal.is_some()
+        {
             return;
         }
         let path = self.settings_path.clone();

@@ -38,7 +38,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.add_modal.is_some() {
+        if self.palette.is_some() || self.account_modal.is_some() {
             return;
         }
         if self.deleting || self.delete_prompt_open || self.quit_prompt_open {
@@ -63,20 +63,43 @@ impl WorkspaceView {
             return;
         };
         let count = keys.len();
-        let summary = delete_summary(&keys);
         self.delete_prompt_open = true;
         let message = if count == 1 {
             format!("删除“{}”？", display_name(&keys[0]))
         } else {
             format!("删除 {count} 个对象？")
         };
-        let detail = format!("将从空间 {bucket} 永久删除{summary}，无法撤销。");
-        let rx = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            Some(&detail),
-            &[PromptButton::ok("删除"), PromptButton::cancel("取消")],
+        let (detail, note) = if count == 1 {
+            (
+                format!(
+                    "将从空间 {bucket} 永久删除“{}”，无法撤销；云端删除不可恢复。",
+                    display_name(&keys[0])
+                ),
+                None,
+            )
+        } else {
+            (
+                format!("将从空间 {bucket} 永久删除以下对象，无法撤销；云端删除不可恢复。"),
+                Some(PromptNote::new(
+                    PromptNoteTone::Neutral,
+                    delete_summary(&keys),
+                )),
+            )
+        };
+        let rx = self.prompt_sheet(
+            window,
             cx,
+            "delete-objects-prompt",
+            PromptTone::Danger,
+            Icon::new(IconName::Delete),
+            message,
+            detail,
+            note,
+            vec![
+                PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                PromptButtonSpec::new("删除", PromptButtonStyle::Danger),
+            ],
+            0,
         );
         let services = Arc::clone(&self.services);
         cx.spawn(async move |this, cx| {
@@ -88,7 +111,7 @@ impl WorkspaceView {
                     return;
                 }
             };
-            if answer != 0 {
+            if answer != 1 {
                 this.update(cx, |this, _| this.delete_prompt_open = false)
                     .ok();
                 return;

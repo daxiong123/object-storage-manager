@@ -20,6 +20,22 @@ pub use keychain::{KEYCHAIN_SERVICE, KeychainCredentialStore, KeychainError};
 pub use quicklook::quick_look;
 pub use system_events::{EventCallback, start_network_monitor, start_sleep_wake_monitor};
 
+/// 系统设置里的双击间隔（`NSEvent.doubleClickInterval`，秒）。
+/// 用于「单击选择 / 双击编辑」的仲裁：单击要等过这个窗口才提交，
+/// 避免双击的第一次点击先触发选中/加载。
+pub fn double_click_interval() -> std::time::Duration {
+    use objc::{class, msg_send, sel, sel_impl};
+    unsafe {
+        let seconds: f64 = msg_send![class!(NSEvent), doubleClickInterval];
+        let seconds = if seconds.is_finite() && seconds > 0.0 {
+            seconds
+        } else {
+            0.5
+        };
+        std::time::Duration::from_secs_f64(seconds)
+    }
+}
+
 /// 交给 macOS 默认应用打开本地文件（预览/编辑入口）。
 /// 使用 NSWorkspace，不通过 shell 拼接路径，避免路径注入与空格转义问题。
 pub fn open_with_default_app(path: &std::path::Path) -> Result<(), String> {

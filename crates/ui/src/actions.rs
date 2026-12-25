@@ -20,6 +20,8 @@ actions!(
         OpenCommandPalette,
         // 添加账号：侧栏「+ 添加账号」入口与命令面板共享（规范 §11/§22）
         AddAccount,
+        // 修改当前选中账号信息（文件菜单 / 命令面板；侧栏账号行双击同入口）
+        EditAccount,
         // 下载选中对象：「对象」菜单 / 命令面板入口共享
         DownloadObject,
         // 上传本地文件到当前空间：⌘U / 「对象」菜单 / 命令面板
@@ -36,6 +38,8 @@ actions!(
         CopyObjectUrl,
         // 保存文本编辑并覆盖上传：⌘S（Workspace 上下文）
         SaveTextObject,
+        // 文本编辑器内格式化代码：⇧⌥F（Overlay ObjectPreview 上下文）
+        FormatCode,
         // 全选当前对象列表：⌘A（仅 Workspace 上下文，不吞文本输入的原生响应链）
         SelectObjectAll,
         // 对象列表键盘导航：↑↓ / ←→ 移动主选；⇧ 扩选（仅 Workspace / Overlay）
@@ -51,6 +55,8 @@ actions!(
         OpenSettings,
         // 打开关于弹窗：菜单（设置上方）/ 命令面板共享
         OpenAbout,
+        // 检查更新：应用菜单 / 命令面板共享（自动检查另走 Workspace 定时任务）
+        CheckForUpdates,
         // 导航历史（spec §11）：⌘[ 回退 / ⌘] 前进（桶内前缀栈，浏览器语义）
         NavigateBack,
         NavigateForward,
@@ -70,6 +76,9 @@ actions!(cloud_storage, [DismissModal]);
 // 命令面板必须一按 Esc 就关闭，覆盖 Command 默认的「有查询时先清空」。
 actions!(cloud_storage, [DismissCommandPalette]);
 
+// 应用内确认层（ConfirmSheet）的 Esc 取消：context "Prompt"。
+actions!(cloud_storage, [DismissPrompt]);
+
 // 行内重命名的取消（Esc）：仅通过 context "Renaming" 生效。rename 输入框
 // 未设 clean_on_escape，Esc 由 Input escape() propagate 到这里。
 actions!(cloud_storage, [DismissRename]);
@@ -80,7 +89,20 @@ actions!(cloud_storage, [DismissFilter]);
 // 无文本输入弹层（对象详情/预览）的统一关闭（Esc）：仅通过 context
 // "Overlay" 生效。这些弹层没有 Input 组件，Esc 不会被输入组件拦截，
 // 直接落到此绑定（弹层卡片上 on_action 注册 handler）。
-actions!(cloud_storage, [UnifiedDismiss]);
+actions!(
+    cloud_storage,
+    [
+        UnifiedDismiss,
+        /// 弹出菜单（对象右键 / 上传 / 更多）内的键盘导航：↑ ↓ Enter Esc。
+        ///
+        /// 菜单只在 Workspace context 下绑定，因此天然只在主界面生效；
+        /// 菜单是否真的打开由 handler 自己判断（关闭态下什么也不做）。
+        MenuSelectPrev,
+        MenuSelectNext,
+        MenuConfirm,
+        MenuDismiss
+    ]
+);
 
 // Edit 菜单专用：通过 `MenuItem::os_action` 触发 macOS 原生编辑行为。
 //
@@ -104,6 +126,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-backspace", DeleteObject, None),
         KeyBinding::new("space", PreviewObject, Some("Workspace")),
         KeyBinding::new("cmd-s", SaveTextObject, Some("Workspace")),
+        // 规范 §2.6：⇧⌥F 在文本编辑器内格式化代码（仅预览上下文生效）。
+        KeyBinding::new("shift-alt-f", FormatCode, Some("ObjectPreview")),
         // 规范 §7：⌘A 全选当前对象列表。绑定在 Workspace context（非全局），
         // 命令面板/输入框聚焦时按键由组件原生响应链处理，不会被吞。
         KeyBinding::new("cmd-a", SelectObjectAll, Some("Workspace")),
@@ -154,6 +178,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", DismissModal, Some("SettingsModal")),
         KeyBinding::new("escape", DismissRename, Some("Renaming")),
         KeyBinding::new("escape", DismissFilter, Some("ObjectFilter")),
+        KeyBinding::new("escape", DismissPrompt, Some("Prompt")),
         KeyBinding::new("escape", UnifiedDismiss, Some("Overlay")),
+        // 弹出菜单的键盘导航（design.md §3.5）。**在 Esc 的 Workspace 绑定之前**
+        // 注册：同 depth 下后注册者优先，所以菜单打开时 Esc 走 MenuDismiss
+        // （否则搜索框之类的 DismissFilter 会先吃掉事件，菜单永远关不掉）。
+        KeyBinding::new("up", MenuSelectPrev, Some("Workspace")),
+        KeyBinding::new("down", MenuSelectNext, Some("Workspace")),
+        KeyBinding::new("enter", MenuConfirm, Some("Workspace")),
+        KeyBinding::new("escape", MenuDismiss, Some("Workspace")),
     ]);
 }

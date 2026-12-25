@@ -100,8 +100,8 @@ pub struct PersistedTransfer {
     pub display_name: String,
     pub state: String,
     /// 腾讯云 COS 的 bucket 地域（其余服务商为 None）。恢复队列时回填进
-    /// AppServices 的地域会话缓存：手填 Bucket 且无 `cos:GetService` 权限的
-    /// 账号，重启后第一个传输任务不再因解析不了地域而失败。
+    /// AppServices 的地域会话缓存：重启后第一个传输任务不必再解析一遍地域，
+    /// 也就不会因为账号缺少 `cos:GetService` 权限而失败。
     pub region: Option<String>,
     pub enqueued_at_millis: i64,
 }
