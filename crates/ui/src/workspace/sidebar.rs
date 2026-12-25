@@ -225,7 +225,7 @@ impl WorkspaceView {
                     h_flex()
                         .items_center()
                         .gap(px(7.))
-                        .child(Icon::new(IconName::Plus).text_size(tokens::text(14.)))
+                        .child(Icon::new(IconName::Plus).size(tokens::text(14.)))
                         .child(div().text_size(tokens::label()).child("添加账号")),
                 ),
         )
@@ -281,7 +281,7 @@ impl WorkspaceView {
                     )
                     .child(
                         Icon::new(ui::chevron_icon(expanded))
-                            .text_size(tokens::text(14.))
+                            .size(tokens::text(14.))
                             .text_color(c.faint_foreground),
                     ),
             );
@@ -342,7 +342,7 @@ impl WorkspaceView {
                         .child(
                             Icon::new(IconName::TriangleAlert)
                                 .flex_shrink_0()
-                                .text_size(tokens::text(12.)),
+                                .size(tokens::text(12.)),
                         )
                         .child(div().min_w_0().child(msg.clone()))
                         .child(
@@ -450,8 +450,8 @@ impl WorkspaceView {
                     .justify_center()
                     .gap(px(6.))
                     .child(
-                        Icon::new(IconName::ChevronsUpDown)
-                            .text_size(tokens::text(14.))
+                        ui::transfer_icon()
+                            .size(tokens::text(14.))
                             .text_color(c.muted_foreground),
                     )
                     .child(div().text_size(tokens::label()).child("传输"))
@@ -475,7 +475,7 @@ impl WorkspaceView {
                     .gap(px(6.))
                     .child(
                         Icon::new(IconName::Settings)
-                            .text_size(tokens::text(14.))
+                            .size(tokens::text(14.))
                             .text_color(c.muted_foreground),
                     )
                     .child(div().text_size(tokens::label()).child("设置")),
@@ -655,7 +655,7 @@ impl WorkspaceView {
             .border_color(c.border)
             .child(
                 Button::new("rail-transfers")
-                    .icon(Icon::new(IconName::ChevronsUpDown))
+                    .icon(ui::transfer_icon())
                     .ghost()
                     .with_size(Size::Small)
                     .size(px(32.))

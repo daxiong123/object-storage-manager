@@ -67,7 +67,7 @@ impl WorkspaceView {
         self.start_update_check(false, cx);
     }
 
-    /// 应用菜单 / 命令面板「检查更新…」：Ready 直接弹安装确认，否则发起显式检查。
+    /// 应用菜单 / 命令面板「检查更新」（无省略号：立即执行，不弹输入层）：Ready 直接弹安装确认，否则发起显式检查。
     pub(super) fn handle_check_for_updates(
         &mut self,
         _: &CheckForUpdates,
@@ -260,7 +260,7 @@ impl WorkspaceView {
                 if !*manual {
                     return None;
                 }
-                Some(loading_entry("检查更新…".into()).into_any_element())
+                Some(loading_entry("检查更新".into()).into_any_element())
             }
             UpdateState::Downloading { version } => {
                 Some(loading_entry(format!("正在下载更新 {version}…")).into_any_element())
@@ -281,7 +281,7 @@ impl WorkspaceView {
                     )
                     .child(
                         Icon::new(ui::download_icon())
-                            .text_size(tokens::text(14.))
+                            .size(tokens::text(14.))
                             .flex_shrink_0(),
                     )
                     .child(

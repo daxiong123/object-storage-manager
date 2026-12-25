@@ -1,5 +1,6 @@
 pub mod account_modal;
 pub mod actions;
+pub mod app_menu;
 pub mod command_palette;
 pub mod file_type;
 pub mod settings_modal;

@@ -282,7 +282,7 @@ impl WorkspaceView {
                     IconName::ChevronDown
                 })
                 .flex_shrink_0()
-                .text_size(tokens::text(14.))
+                .size(tokens::text(14.))
                 .text_color(c.muted_foreground),
             );
 
@@ -388,7 +388,7 @@ impl WorkspaceView {
                     .child(
                         crate::file_type::file_type_icon(key, theme.mode)
                             .flex_shrink_0()
-                            .text_size(tokens::text(14.)),
+                            .size(tokens::text(14.)),
                     )
                     .child(
                         div()

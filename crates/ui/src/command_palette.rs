@@ -112,7 +112,7 @@ fn command_row(
         .h(px(31.))
         .items_center()
         .gap(px(9.))
-        .children(icon.map(|icon| icon.text_size(tokens::text(ROW_ICON)).text_color(muted)))
+        .children(icon.map(|icon| icon.size(tokens::text(ROW_ICON)).text_color(muted)))
         .child(
             div()
                 .flex_1()
@@ -144,7 +144,7 @@ fn empty_state(cx: &App) -> gpui::Div {
         .py(px(28.))
         .child(
             Icon::new(IconName::Search)
-                .text_size(tokens::text(18.))
+                .size(tokens::text(14.))
                 .text_color(faint),
         )
         .child(
@@ -234,7 +234,7 @@ impl CommandPaletteView {
                 .icon(named_icon(IconName::PanelLeft)),
             PaletteCommand::action("关闭窗口", Box::new(CloseWindow))
                 .keywords(&["close", "window"])
-                .icon(named_icon(IconName::WindowClose)),
+                .icon(named_icon(IconName::Close)),
             PaletteCommand::action("退出 CloudStorage", Box::new(Quit))
                 .keywords(&["quit", "exit"])
                 .icon(named_icon(IconName::ArrowRight)),
@@ -243,11 +243,11 @@ impl CommandPaletteView {
                 .icon(named_icon(IconName::Plus)),
             PaletteCommand::action("修改账号信息…", Box::new(EditAccount))
                 .keywords(&["account", "edit", "rename", "modify"])
-                .icon(named_icon(IconName::Replace)),
+                .icon(crate::ui::pencil_icon()),
             PaletteCommand::action("关于 CloudStorage", Box::new(OpenAbout))
                 .keywords(&["about", "version", "license"])
                 .icon(named_icon(IconName::Info)),
-            PaletteCommand::action("检查更新…", Box::new(CheckForUpdates))
+            PaletteCommand::action("检查更新", Box::new(CheckForUpdates))
                 .keywords(&["update", "upgrade", "version", "release"])
                 .icon(named_icon(IconName::RefreshCw)),
             PaletteCommand::action("设置…", Box::new(OpenSettings))
@@ -255,10 +255,10 @@ impl CommandPaletteView {
                 .icon(named_icon(IconName::Settings)),
             PaletteCommand::action("下载对象…", Box::new(DownloadObject))
                 .keywords(&["download", "object"])
-                .icon(named_icon(IconName::ArrowDown)),
+                .icon(crate::ui::download_icon()),
             PaletteCommand::action("用默认应用打开", Box::new(OpenObject))
                 .keywords(&["open", "with", "launch"])
-                .icon(named_icon(IconName::ExternalLink)),
+                .icon(crate::ui::link_icon()),
             PaletteCommand::action("在 Finder 中显示", Box::new(RevealInFinder))
                 .keywords(&["finder", "show", "reveal", "folder"])
                 .icon(named_icon(IconName::FolderOpen)),
@@ -267,16 +267,16 @@ impl CommandPaletteView {
                 .icon(crate::ui::upload_icon()),
             PaletteCommand::action("上传文件夹…", Box::new(UploadFolder))
                 .keywords(&["upload", "folder", "directory"])
-                .icon(named_icon(IconName::Folder)),
+                .icon(crate::ui::folder_plus_icon()),
             PaletteCommand::action("刷新", Box::new(Refresh))
                 .keywords(&["refresh", "reload"])
-                .icon(named_icon(IconName::RotateCw)),
+                .icon(named_icon(IconName::RefreshCw)),
             PaletteCommand::action("全选对象", Box::new(SelectObjectAll))
                 .keywords(&["select", "all", "objects"])
                 .icon(named_icon(IconName::Check)),
             PaletteCommand::action("重命名…", Box::new(RenameObject))
                 .keywords(&["rename", "modify", "name"])
-                .icon(named_icon(IconName::Replace)),
+                .icon(crate::ui::pencil_icon()),
             PaletteCommand::action("删除对象…", Box::new(DeleteObject))
                 .keywords(&["delete", "remove"])
                 .icon(named_icon(IconName::Delete)),

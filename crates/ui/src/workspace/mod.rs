@@ -56,11 +56,13 @@ use crate::account_modal::AccountModal;
 use crate::actions::{
     AddAccount, CheckForUpdates, CloseWindow, CopyObjectUrl, DeleteObject, DismissFilter,
     DismissPrompt, DismissRename, DownloadObject, EditAccount, FocusObjectSearch, FocusPath,
-    FormatCode, MenuConfirm, MenuDismiss, MenuSelectNext, MenuSelectPrev, NavigateBack,
-    NavigateForward, OpenAbout, OpenCommandPalette, OpenObject, OpenSettings, PreviewObject, Quit,
-    Refresh, RenameObject, RevealInFinder, SaveTextObject, SelectBucketByName, SelectObjectAll,
-    SelectObjectNext, SelectObjectNextRange, SelectObjectPrev, SelectObjectPrevRange,
-    ToggleSidebar, UnifiedDismiss, UploadFiles, UploadFolder,
+    FormatCode, HideApp, HideOtherApps, MenuConfirm, MenuDismiss, MenuSelectNext, MenuSelectPrev,
+    MinimizeWindow, NavigateBack, NavigateForward, OpenAbout, OpenCommandPalette, OpenObject,
+    OpenSettings, OpenTransferDrawer, PauseAllTransfers, PreviewObject, Quit, Refresh,
+    RenameObject, ResumeAllTransfers, RevealInFinder, SaveTextObject, SelectBucketByName,
+    SelectObjectAll, SelectObjectNext, SelectObjectNextRange, SelectObjectPrev,
+    SelectObjectPrevRange, ShowAllApps, ToggleSidebar, UnifiedDismiss, UploadFiles, UploadFolder,
+    ZoomWindow,
 };
 use crate::command_palette::CommandPaletteView;
 use crate::settings_modal::SettingsModal;
@@ -74,6 +76,7 @@ use crate::ui::overlay;
 // 固有方法随类型可见，import 它只会得到一条 unused_imports。
 
 mod accounts;
+mod app_menus;
 mod buckets;
 mod code_format;
 mod copy_move;
@@ -391,6 +394,8 @@ pub struct WorkspaceView {
     /// 对象菜单打开时记录的**动作目标集合**（见 `menu_targets_for`）。
     /// 菜单关闭后清空；清空后动作回落为普通选择集。
     object_menu_targets: Vec<String>,
+    /// 上一次推给平台的菜单状态：与 `AppMenuState` 判等，只有变化才 `set_menus`。
+    last_app_menu_state: Option<crate::app_menu::AppMenuState>,
     /// 弹出菜单的键盘高亮（对象右键 / 上传 / 更多）：`None` = 无高亮。
     ///
     /// 只覆盖带键盘导航的菜单；面包屑折叠菜单是一次性跳转、每页条数菜单是
@@ -499,6 +504,9 @@ impl gpui::Focusable for WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_preview_text_editor(window, cx);
+        // 原生菜单栏跟随状态（隐藏/显示边栏、传输抽屉、各项 disabled）。
+        // `sync_app_menus` 内部判等，状态没变就什么都不做。
+        self.sync_app_menus(cx);
         // 前缀搜索框是工具栏常驻控件：懒创建（new() 拿不到 Window）
         self.ensure_search_input(window, cx);
         let theme = cx.theme().clone();
@@ -536,6 +544,14 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::handle_upload_files))
             .on_action(cx.listener(Self::handle_upload_folder))
             .on_action(cx.listener(Self::handle_refresh))
+            .on_action(cx.listener(Self::handle_hide_app))
+            .on_action(cx.listener(Self::handle_hide_other_apps))
+            .on_action(cx.listener(Self::handle_show_all_apps))
+            .on_action(cx.listener(Self::handle_minimize_window))
+            .on_action(cx.listener(Self::handle_zoom_window))
+            .on_action(cx.listener(Self::handle_open_transfer_drawer))
+            .on_action(cx.listener(Self::handle_pause_all_transfers))
+            .on_action(cx.listener(Self::handle_resume_all_transfers))
             .on_action(cx.listener(Self::handle_delete_object))
             .on_action(cx.listener(Self::handle_copy_object_url))
             .on_action(cx.listener(Self::handle_save_text_object))
@@ -771,6 +787,7 @@ impl WorkspaceView {
             toolbar_menu_at: None,
             object_menu_targets: Vec::new(),
             menu_highlight: None,
+            last_app_menu_state: None,
             transfers_expanded: false,
             details_overlay_open: false,
             delete_prompt_open: false,

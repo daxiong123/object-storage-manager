@@ -786,9 +786,10 @@ fn resolve_copy_move_name_conflicts_rename_without_extension() {
 }
 
 #[test]
-fn selection_pure_logic_plain_click_moves_current_row_and_leaves_checkboxes_alone() {
+fn selection_pure_logic_plain_click_replaces_selection_with_the_clicked_row() {
+    // 方案 A（单一选择真源，design.md §3.3）：普通单击 = 集合替换为 `{clicked}`。
+    // 行高亮 / 复选框 / 状态条「已选 1 项」/ 右键菜单 / 顶部工具栏 读的都是同一份集合。
     let keys = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    // 勾选集合里已有 b（用户自己勾的）
     let current: indexmap::IndexSet<String> = ["b".to_string()].into_iter().collect();
     let intent = ObjectSelectionIntent {
         command: false,
@@ -803,12 +804,35 @@ fn selection_pure_logic_plain_click_moves_current_row_and_leaves_checkboxes_alon
         Some(1),
         ClickedEntry::Object("c".into()),
     );
-    // 不带动词的点击**不动勾选集合**：点行看一眼不该把复选框勾上——曾经会替换集合，
-    // 于是「点几行看一眼，再按删除」把它们一起删了。「当前行」由调用方按
-    // `plain_click()` 取点击项（`handle_object_row_click`）。
-    assert_eq!(next, current, "普通点击不得改动勾选集合");
+    assert_eq!(
+        next.iter().cloned().collect::<Vec<_>>(),
+        vec!["c".to_string()],
+        "普通单击把勾选集合替换为点击项"
+    );
+    assert!(!next.contains("b"), "之前选过 / 看过的行不应被累加进来");
     assert_eq!(anchor, Some(2), "锚点跟到点击项，随后的 ⇧ 范围才有起点");
-    assert!(preview, "普通点击应触发预览");
+    assert!(preview, "普通单击应触发预览");
+
+    // 再单击另一行：同样是替换而不是累加——否则「点几行看一眼，再按删除」
+    // 会把它们一起删掉（旧缺陷）。
+    let (next, anchor, _) = apply_object_selection(
+        ObjectSelectionIntent {
+            command: false,
+            shift: false,
+            select_all: false,
+            clicked_index: Some(0),
+        },
+        &keys,
+        &next,
+        Some(2),
+        ClickedEntry::Object("a".into()),
+    );
+    assert_eq!(
+        next.iter().cloned().collect::<Vec<_>>(),
+        vec!["a".to_string()],
+        "第二次普通单击替换掉上一次的选中国，不会累加"
+    );
+    assert_eq!(anchor, Some(0));
 }
 
 #[test]
@@ -1162,16 +1186,18 @@ fn context_menu_converges_onto_the_right_clicked_row() {
     // 契约分两段，缺一不可：
     // ① `open_object_menu` 先调 `select_object_for_row_action`，保证被右键的行在集合里；
     // ② 再由 `menu_targets_for(.., keep_selection = true)` 取整批作为菜单目标。
-    // 只做 ② 是不够的：选择为空时它返回空列表（下面第一条断言就是这个反例）。
+    // 兜底：即使 selection 为空，menu_targets_for 也必须回落成 `[key]`，
+    // 绝不能返回空表把右键菜单 7 项全置灰（旧缺陷）。
     let entries = vec![
         ListingEntry::CommonPrefix("photos/".into()),
         entry_object("a.txt"),
         entry_object("b.txt"),
     ];
     let empty: indexmap::IndexSet<String> = indexmap::IndexSet::new();
-    assert!(
-        menu_targets_for("a.txt", &empty, true).is_empty(),
-        "选择为空时只靠 menu_targets_for 拿不到目标——所以 open_object_menu 必须先收敛选择"
+    assert_eq!(
+        menu_targets_for("a.txt", &empty, true),
+        vec!["a.txt".to_string()],
+        "空选择时 menu_targets_for 兜底返回 [key]，不会让菜单全禁用"
     );
 
     // ① 的收敛：锚点用**对象下标**（`object_selection_ix` 跳过目录前缀），
@@ -1259,6 +1285,78 @@ fn menu_targets_follow_the_entry_point() {
         menu_targets_for("c.txt", &empty, false),
         vec!["c.txt".to_string()]
     );
+
+    // 兜底：空选择 + keep_selection=true 也必须返回 [key]，不能是空表
+    // （空表会让 object_menu_enabled 把右键菜单 7 项全部置灰）。
+    assert_eq!(
+        menu_targets_for("c.txt", &empty, true),
+        vec!["c.txt".to_string()]
+    );
+}
+
+/// 方案 A 端到端（纯函数层）：右键一个**未勾选**的文件行。
+///
+/// 旧缺陷链：`select_object_for_row_action` 清空集合 → `menu_targets_for(.., true)`
+/// 返回空表 → 右键 7 项全禁用。现在收敛为 `{key}`，目标 `[key]`，单文件 7 项全可用。
+#[test]
+fn right_click_unselected_file_converges_selection_and_enables_all_items() {
+    let entries = vec![
+        ListingEntry::CommonPrefix("photos/".into()),
+        entry_object("a.txt"),
+        entry_object("b.txt"),
+    ];
+    let key = "a.txt";
+    // 先把选择清空，模拟「未勾选任何行」。
+    let mut selection = indexmap::IndexSet::new();
+    let anchor = object_selection_ix(&entries, key);
+    assert_eq!(anchor, Some(0));
+
+    // 收敛：集合 = {key}（与 selected_object_key 一致，状态条显示「已选 1 项」）
+    selection.clear();
+    selection.insert(key.to_string());
+
+    let targets = menu_targets_for(key, &selection, false);
+    assert_eq!(targets, vec![key.to_string()], "目标就是被右键的这一行");
+
+    let enabled = object_menu_enabled(&targets, &entries);
+    assert!(
+        enabled.iter().all(|&on| on),
+        "单文件右键 7 项全部可用：{enabled:?}"
+    );
+}
+
+/// 方案 A：右键一条**已在多选里**的文件行 → 保持整组多选；
+/// 批量动作可用，单文件动作（详情 / 获取地址 / 重命名…）禁用。
+#[test]
+fn right_click_selected_multi_file_keeps_batch_and_disables_single_file_items() {
+    let entries = vec![entry_object("a.txt"), entry_object("b.txt")];
+    let selection: indexmap::IndexSet<String> =
+        ["a.txt", "b.txt"].iter().map(|s| s.to_string()).collect();
+    let targets = menu_targets_for("b.txt", &selection, false);
+    assert_eq!(
+        targets,
+        vec!["a.txt".to_string(), "b.txt".to_string()],
+        "右键已在多选里的行保持整组"
+    );
+
+    let enabled = object_menu_items()
+        .into_iter()
+        .zip(object_menu_enabled(&targets, &entries))
+        .collect::<Vec<_>>();
+    let on = |item: ObjectMenuItem| {
+        enabled
+            .iter()
+            .find(|(candidate, _)| *candidate == item)
+            .map(|(_, on)| *on)
+            .unwrap()
+    };
+    assert!(on(ObjectMenuItem::Download));
+    assert!(on(ObjectMenuItem::CopyTo));
+    assert!(on(ObjectMenuItem::MoveTo));
+    assert!(on(ObjectMenuItem::Delete));
+    assert!(!on(ObjectMenuItem::Details));
+    assert!(!on(ObjectMenuItem::CopyUrl));
+    assert!(!on(ObjectMenuItem::Rename));
 }
 
 #[test]
@@ -1358,8 +1456,7 @@ fn directory_mixed_keyboard_multi_select_blocks_rename_then_single_rename_keeps_
         select_all: false,
         clicked_index: Some(b_ix),
     };
-    // 行级作用域（行级按钮 / ⋯ 菜单的行为）：清空勾选集合，把「当前行」指向这一行。
-    // 纯函数这一层等价于「空集合 + 普通点击」——主选由调用方按 plain_click() 取点击项。
+    // 行级作用域（行级按钮 / ⋯ 菜单的行为）：把作用域收敛到这一行——集合就是 `{key}`。
     let (scoped, scope_anchor, preview) = apply_object_selection(
         single_click,
         &keys,
@@ -1367,7 +1464,11 @@ fn directory_mixed_keyboard_multi_select_blocks_rename_then_single_rename_keeps_
         anchor,
         ClickedEntry::Object("reports/b.pdf".into()),
     );
-    assert!(scoped.is_empty(), "行级作用域不再往勾选集合里塞东西");
+    assert_eq!(
+        scoped.iter().cloned().collect::<Vec<_>>(),
+        vec!["reports/b.pdf".to_string()],
+        "行级作用域 = 集合收敛为单元素 {{点击项}}（方案 A 单一真源）"
+    );
     assert_eq!(scope_anchor, Some(1));
     assert!(preview);
     assert!(scoped.len() <= 1, "行级作用域下单行重命名不被多选挡住");
@@ -1419,7 +1520,11 @@ fn directory_mixed_shift_range_and_command_toggle_use_object_indexes() {
         None,
         ClickedEntry::Object("reports/b.pdf".into()),
     );
-    assert!(selected.is_empty(), "普通点击不勾选任何东西（只设当前行）");
+    assert_eq!(
+        selected.iter().cloned().collect::<Vec<_>>(),
+        vec!["reports/b.pdf".to_string()],
+        "普通单击 = 勾选集合替换为点击项（方案 A 单一真源）"
+    );
     assert_eq!(anchor, Some(1));
     assert!(preview);
 
@@ -1498,7 +1603,11 @@ fn directory_mixed_reverse_shift_range_uses_object_indexes() {
         None,
         ClickedEntry::Object("archive/d.txt".into()),
     );
-    assert!(selected.is_empty(), "普通点击不勾选任何东西（只设当前行）");
+    assert_eq!(
+        selected.iter().cloned().collect::<Vec<_>>(),
+        vec!["archive/d.txt".to_string()],
+        "普通单击 = 勾选集合替换为点击项（方案 A 单一真源）"
+    );
     assert_eq!(anchor, Some(3));
     assert!(preview);
 
@@ -1671,8 +1780,9 @@ fn keyboard_nav_moves_primary_and_stops_at_ends() {
         false,
     );
     assert_eq!(
-        next, selection,
-        "不带动词的方向键只移动当前行，不动勾选集合"
+        next.iter().cloned().collect::<Vec<_>>(),
+        vec!["b".to_string()],
+        "不带动词的方向键 = 勾选集合替换为导航到的项（方案 A 单一真源）"
     );
     assert_eq!(anchor, Some(1));
     assert_eq!(target, 1, "主选 = keys[target]，由调用方取");
@@ -1705,13 +1815,21 @@ fn keyboard_nav_without_selection_picks_first_or_last() {
     let empty = indexmap::IndexSet::new();
     let (next, anchor, target) =
         apply_object_keyboard_nav(&keys, &empty, None, None, ObjectNavDirection::Next, false);
-    assert!(next.is_empty(), "方向键不勾选任何东西（只移动当前行）");
+    assert_eq!(
+        next.iter().cloned().collect::<Vec<_>>(),
+        vec!["a".to_string()],
+        "方向键 = 勾选集合替换为导航到的项"
+    );
     assert_eq!(anchor, Some(0));
     assert_eq!(target, 0);
 
     let (prev, prev_anchor, prev_target) =
         apply_object_keyboard_nav(&keys, &empty, None, None, ObjectNavDirection::Prev, false);
-    assert!(prev.is_empty(), "方向键不勾选任何东西（只移动当前行）");
+    assert_eq!(
+        prev.iter().cloned().collect::<Vec<_>>(),
+        vec!["c".to_string()],
+        "反方向同理"
+    );
     assert_eq!(prev_anchor, Some(2));
     assert_eq!(prev_target, 2);
 }

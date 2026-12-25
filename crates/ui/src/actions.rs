@@ -66,6 +66,19 @@ actions!(
         OpenObject,
         // 在 Finder 中显示选中对象的本地副本（spec §16）
         RevealInFinder,
+        // 系统级应用动作（App 菜单）：隐藏本应用 / 隐藏其他 / 全部显示。
+        // 对应 `App::hide` / `hide_other_apps` / `unhide_other_apps`。
+        HideApp,
+        HideOtherApps,
+        ShowAllApps,
+        // 窗口级动作（窗口菜单）：最小化 / 缩放（`Window::minimize_window` / `zoom_window`）。
+        MinimizeWindow,
+        ZoomWindow,
+        // 传输菜单：「显示 / 隐藏传输面板」（与标题栏传输胶囊开关同一状态）。
+        OpenTransferDrawer,
+        // 传输菜单：批量暂停 / 继续（桌面图标的 ⌘ 级操作之外的第二入口）。
+        PauseAllTransfers,
+        ResumeAllTransfers,
     ]
 );
 
@@ -165,6 +178,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-]", NavigateForward, None),
         // 规范 §11：⌘L 聚焦路径跳转输入框。
         KeyBinding::new("cmd-l", FocusPath, None),
+        // 系统标准窗口/应用键位（App 菜单 / 窗口菜单项的快捷键）。
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("cmd-alt-h", HideOtherApps, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
         // 规范 ⌘,：设置。
         KeyBinding::new("cmd-,", OpenSettings, None),
         // 规范 ⌘O：用默认应用打开选中对象。

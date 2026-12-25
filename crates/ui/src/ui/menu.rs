@@ -1,8 +1,11 @@
 //! 锚定菜单（下拉 / 右键菜单 / 面包屑折叠菜单）的共用形状（design.md §3.5）。
 //!
-//! 统一：`popover` 底、圆角 9px、内距 4.5px、`shadow_pop`；条目高 27px、圆角 5.5px、
-//! 图标 14px + 12.5px 文案 + 右侧 11px 快捷键；危险项 `danger` + hover `danger_soft`；
+//! 统一：`popover` 底、圆角 9px、内距 4px、`shadow_pop`；条目高 27px、圆角 6px、
+//! 图标 14px + 13px 文案（Regular 400）+ 右侧 11px 快捷键；危险项 `danger` + `danger_soft`；
 //! 禁用项 `faint_foreground` 且不可点。
+//!
+//! **单一高亮**（Apple HIG）：条目不挂自己的 `:hover` 底色，鼠标悬停与 `↑ / ↓` 都写
+//! `WorkspaceView::menu_highlight`，任何时刻至多一行高亮。
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -42,6 +45,9 @@ pub(crate) fn header(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div 
         .child(text.into())
 }
 
+/// 图标槽宽度：图标 14px，未放图标时保留同宽空白，保证同组文字左缘严格对齐。
+pub(crate) const ICON_SLOT: f32 = 14.;
+
 /// 菜单条目的图标槽：图标 14px。
 fn menu_icon(theme: &Theme, icon: gpui_component::Icon, color: Hsla) -> Div {
     let _ = theme;
@@ -49,7 +55,15 @@ fn menu_icon(theme: &Theme, icon: gpui_component::Icon, color: Hsla) -> Div {
         .flex()
         .items_center()
         .flex_shrink_0()
-        .child(icon.text_size(tokens::text(14.)).text_color(color))
+        .child(icon.size(tokens::text(ICON_SLOT)).text_color(color))
+}
+
+/// 无图标时的等宽占位槽（「每页条数」4 项对齐用）。
+pub(crate) fn icon_slot_spacer() -> Div {
+    div()
+        .w(tokens::text(ICON_SLOT))
+        .flex_shrink_0()
+        .h(tokens::text(ICON_SLOT))
 }
 
 /// 带键盘高亮的普通条目：`highlighted` = `↑ / ↓` 当前命中的那一项（背景 accent 档）。
@@ -94,6 +108,33 @@ pub(crate) fn item_with_icon_color(
     interactive: bool,
     highlighted: bool,
 ) -> Stateful<Div> {
+    item_with_weight(
+        theme,
+        id,
+        icon,
+        label,
+        shortcut,
+        interactive,
+        highlighted,
+        FontWeight::NORMAL,
+    )
+}
+
+/// 同上，但文案字重由调用方决定（「每页条数」当前项 500，其余 400）。
+///
+/// 字重必须写进**内层文本 `div`**：外层的 `.font_weight(...)` 会被内层显式字重覆盖，
+/// 所以不要再在调用点往 `row` 上挂 `.font_weight`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn item_with_weight(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    icon: Option<(gpui_component::Icon, Hsla)>,
+    label: impl Into<gpui::SharedString>,
+    shortcut: Option<&'static str>,
+    interactive: bool,
+    highlighted: bool,
+    label_weight: FontWeight,
+) -> Stateful<Div> {
     let c = theme::app_colors(theme.mode);
     let color = if interactive {
         c.foreground
@@ -109,20 +150,21 @@ pub(crate) fn item_with_icon_color(
         .items_center()
         .rounded(tokens::radius())
         .text_size(tokens::body())
-        .text_color(color)
-        .when(interactive, |row| row.hover(move |row| row.bg(c.hover)));
+        .text_color(color);
     if highlighted && interactive {
         row = row.bg(c.sidebar_selection);
     }
-    if let Some((icon, icon_color)) = icon {
-        row = row.child(menu_icon(theme, icon, icon_color));
-    }
+    row = match icon {
+        Some((icon, icon_color)) => row.child(menu_icon(theme, icon, icon_color)),
+        // 无图标也保留等宽槽：同组条目文字左缘严格对齐。
+        None => row.child(icon_slot_spacer()),
+    };
     row = row.child(
         div()
             .flex_1()
             .min_w_0()
             .truncate()
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(label_weight)
             .child(label),
     );
     if let Some(shortcut) = shortcut {
@@ -167,19 +209,17 @@ pub(crate) fn danger_item_highlighted(
         .rounded(tokens::radius())
         .text_size(tokens::body())
         .text_color(color)
-        .when(highlighted && interactive, |row| row.bg(c.danger_soft))
-        .when(interactive, |row| {
-            row.hover(move |row| row.bg(c.danger_soft))
-        });
-    if let Some(icon) = icon {
-        row = row.child(menu_icon(theme, icon, color));
-    }
+        .when(highlighted && interactive, |row| row.bg(c.danger_soft));
+    row = match icon {
+        Some(icon) => row.child(menu_icon(theme, icon, color)),
+        None => row.child(icon_slot_spacer()),
+    };
     row = row.child(
         div()
             .flex_1()
             .min_w_0()
             .truncate()
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::NORMAL)
             .child(label),
     );
     if let Some(shortcut) = shortcut {
@@ -206,19 +246,4 @@ pub(crate) fn separator(theme: &Theme) -> Div {
         .my(px(4.))
         .h(px(1.))
         .bg(theme::app_colors(theme.mode).border)
-}
-
-/// 菜单底部说明（11px faint，顶上发丝线）。
-pub(crate) fn footer(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
-    let c = theme::app_colors(theme.mode);
-    div()
-        .mx(px(4.))
-        .mt(px(3.))
-        .pt(px(5.))
-        .px(px(8.))
-        .border_t_1()
-        .border_color(c.border)
-        .text_size(tokens::caption())
-        .text_color(c.faint_foreground)
-        .child(text.into())
 }

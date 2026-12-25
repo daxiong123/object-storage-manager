@@ -163,8 +163,7 @@ impl WorkspaceView {
                                         },
                                     ))
                                     .child(
-                                        Icon::new(IconName::ChevronDown)
-                                            .text_size(tokens::text(14.)),
+                                        Icon::new(IconName::ChevronDown).size(tokens::text(14.)),
                                     ),
                             )
                             .when(self.toolbar_menu == Some(ToolbarMenu::More), |button| {
@@ -194,7 +193,7 @@ impl WorkspaceView {
                     .gap(px(2.))
                     .child(self.render_object_search(cx))
                     .child(
-                        ui::icon_button("toolbar-refresh", Icon::new(IconName::RotateCw), "刷新")
+                        ui::icon_button("toolbar-refresh", Icon::new(IconName::RefreshCw), "刷新")
                             .disabled(self.objects_state == AsyncState::Loading)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -215,23 +214,31 @@ impl WorkspaceView {
         let mut menu = ui::menu::popup(theme);
         for (ix, limit) in PAGE_LIMIT_CHOICES.into_iter().enumerate() {
             let current = limit == self.page_limit;
-            menu = menu.child(
-                ui::menu::item_with_icon_color(
-                    theme,
-                    ("page-limit-choice", ix),
-                    current.then(|| (Icon::new(IconName::Check), c.accent)),
-                    format!("{limit} 条/页"),
-                    None,
-                    true,
-                    self.menu_highlight == Some(ix),
-                )
-                .when(current, |row| row.font_weight(gpui::FontWeight::MEDIUM))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page_limit_menu_open = false;
-                    this.menu_highlight = None;
-                    this.set_page_limit(limit, cx);
-                })),
-            );
+            // 未选中项保留 14px 等宽图标槽 → 四项文字严格同一基线；
+            // 当前项 = accent 对勾 + 文案 500，其余 400（Apple HIG 单选菜单）。
+            let row = ui::menu::item_with_weight(
+                theme,
+                ("page-limit-choice", ix),
+                current.then(|| (Icon::new(IconName::Check), c.accent)),
+                format!("{limit} 条/页"),
+                None,
+                true,
+                self.menu_highlight == Some(ix),
+                if current {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                },
+            )
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.set_menu_hover(ix, *hovered, cx);
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.page_limit_menu_open = false;
+                this.menu_highlight = None;
+                this.set_page_limit(limit, cx);
+            }));
+            menu = menu.child(row);
         }
         menu.into_any_element()
     }
@@ -322,7 +329,7 @@ impl WorkspaceView {
                             .gap_2()
                             .bg(theme.background)
                             .text_color(theme.muted_foreground)
-                            .child(Icon::new(IconName::Inbox).text_size(tokens::icon_sm()))
+                            .child(Icon::new(IconName::Inbox).size(tokens::icon_sm()))
                             .child(
                                 div()
                                     .text_size(tokens::heading())
@@ -386,7 +393,7 @@ impl WorkspaceView {
                         .text_color(theme.muted_foreground)
                         .child(
                             Icon::new(IconName::TriangleAlert)
-                                .text_size(tokens::icon_sm())
+                                .size(tokens::icon_sm())
                                 .text_color(theme.danger),
                         )
                         .child(
@@ -564,7 +571,7 @@ impl WorkspaceView {
             .justify_center()
             .gap_2()
             .text_color(theme.muted_foreground)
-            .child(Icon::new(icon).text_size(tokens::icon_sm()))
+            .child(Icon::new(icon).size(tokens::icon_sm()))
             .child(
                 div()
                     .text_size(tokens::heading())
@@ -678,7 +685,7 @@ impl WorkspaceView {
         theme: &Theme,
     ) -> AnyElement {
         let icon =
-            crate::file_type::file_type_icon(&object.key, theme.mode).text_size(tokens::text(16.));
+            crate::file_type::file_type_icon(&object.key, theme.mode).size(tokens::text(16.));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -777,7 +784,7 @@ impl WorkspaceView {
                             .gap_2()
                             .child(
                                 Icon::new(IconName::Folder)
-                                    .text_size(tokens::text(16.))
+                                    .size(tokens::text(16.))
                                     .text_color(crate::theme::file_folder_color(theme.mode)),
                             )
                             .child(div().min_w_0().truncate().child(label)),
@@ -803,15 +810,11 @@ impl WorkspaceView {
                     .into_any_element()
             }
             ListingEntry::Object(object) => {
-                // 「勾选」与「当前行」是两件事，必须分开：
-                // - `checked` = 在勾选集合里（只由复选框 / ⌘Click / ⇧Click / ⌘A 改变）
-                // - `active`  = 当前行（不带动词的点击/方向键移动的就是它）
-                // 高亮两者都给（否则点一行看不出「动作会作用在谁」），但**复选框只认
-                // `checked`**——曾经两者共用同一个标志，于是「点几行看一眼」就把它们
-                // 全勾上了，再按删除会一起删掉（见 selection.rs 的 `plain_click`）。
+                // 方案 A（单一选择真源，design.md §3.3）：勾选集合就是唯一真相。
+                // 普通单击 / ↑↓ 会把集合替换成 `{key}`；⌘Click / 复选框 / ⇧Click / ⌘A
+                // 才产生多选。因此行高亮与复选框读同一个 `checked`——不再出现
+                // 「行变蓝、复选框空、状态条不显示已选 1 项」的分裂态。
                 let checked = self.selected_object_keys.contains(&object.key);
-                let active =
-                    checked || self.selected_object_key.as_deref() == Some(object.key.as_str());
                 let key = object.key.clone();
                 let check_key = object.key.clone();
                 let right_key = object.key.clone();
@@ -829,8 +832,8 @@ impl WorkspaceView {
                     .rounded(tokens::radius())
                     .text_size(tokens::body())
                     .line_height(tokens::row_line_height())
-                    .when(active, |row| row.bg(theme.selection))
-                    .when(!active, |row| row.hover(|row| row.bg(theme.list_hover)))
+                    .when(checked, |row| row.bg(theme.selection))
+                    .when(!checked, |row| row.hover(|row| row.bg(theme.list_hover)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1043,8 +1046,9 @@ impl WorkspaceView {
                                 .gap(px(3.))
                                 .child(format!("{} 条/页", self.page_limit))
                                 .child(
-                                    Icon::new(IconName::ChevronDown)
-                                        .text_size(tokens::text(14.))
+                                    // Apple HIG：Pop-up button 用双向上下箭头表意「可选列表」。
+                                    ui::transfer_icon()
+                                        .size(tokens::text(14.))
                                         .text_color(theme.muted_foreground),
                                 ),
                         ),

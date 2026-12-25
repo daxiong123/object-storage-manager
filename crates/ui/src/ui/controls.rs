@@ -77,16 +77,23 @@ fn secondary_button(
 ) -> Button {
     let theme = cx.theme();
     let c = theme::app_colors(theme.mode);
+    // 图标墨色平衡（design.md 图标体系）：Secondary 默认图标走温和的 muted_foreground，
+    // hover/pressed 升至 foreground——与紧邻的 Ghost 图标按钮同一套默认对比度，
+    // 不再出现「新建目录」纯黑图标比「下载 / 更多」灰图标显得更粗重的错觉。
     let variant = ButtonCustomVariant::new(cx)
         .color(transparent_black())
-        .foreground(c.foreground)
+        .foreground(c.muted_foreground)
         .hover_foreground(c.foreground)
         .hover(c.ctrl_hover)
         .active(c.ctrl_active);
+    // 文字与图标分开走色：图标走 variant 的 muted_foreground → hover foreground，
+    // 文字显式保持 foreground（design.md §3.1：文字 = `--fg`，只有图标 = `--fg-2`）。
     let label_el = if compact {
-        button_label_sm(&label)
+        div()
+            .text_color(c.foreground)
+            .child(button_label_sm(&label))
     } else {
-        button_label(&label)
+        div().text_color(c.foreground).child(button_label(&label))
     };
     Button::new(id)
         .custom(variant)

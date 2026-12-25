@@ -1057,7 +1057,7 @@ impl WorkspaceView {
             .child(
                 crate::file_type::file_type_icon(&object.key, theme.mode)
                     .flex_shrink_0()
-                    .text_size(tokens::text(16.)),
+                    .size(tokens::text(16.)),
             )
             .child(
                 div()
@@ -1135,7 +1135,7 @@ impl WorkspaceView {
                 .bg(c.code_bg)
                 .child(
                     Icon::new(IconName::TriangleAlert)
-                        .text_size(tokens::text(26.))
+                        .size(tokens::icon_sm())
                         .text_color(c.danger),
                 )
                 .child(
@@ -1274,7 +1274,7 @@ impl WorkspaceView {
                         .child(
                             Icon::new(IconName::TriangleAlert)
                                 .flex_shrink_0()
-                                .text_size(tokens::text(14.)),
+                                .size(tokens::text(14.)),
                         )
                         .child(div().flex_1().min_w_0().child(format!(
                             "第 {} 行第 {} 列：{}",
@@ -1485,7 +1485,7 @@ impl WorkspaceView {
             .p(px(24.))
             .child(
                 Icon::new(IconName::Eye)
-                    .text_size(tokens::text(26.))
+                    .size(tokens::icon_sm())
                     .text_color(c.muted_foreground),
             )
             .child(

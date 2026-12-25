@@ -213,8 +213,8 @@ impl WorkspaceView {
                                 .text_size(tokens::text(12.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(
-                                    Icon::new(IconName::ChevronsUpDown)
-                                        .text_size(tokens::text(14.))
+                                    ui::transfer_icon()
+                                        .size(tokens::text(14.))
                                         .text_color(c.muted_foreground),
                                 )
                                 .child(format!("{active_transfers} 项传输中"))
@@ -273,7 +273,7 @@ impl WorkspaceView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     ui::database_icon()
-                        .text_size(tokens::text(14.))
+                        .size(tokens::text(14.))
                         .text_color(c.faint_foreground),
                 )
                 .child(
@@ -414,7 +414,7 @@ impl WorkspaceView {
                 .text_color(c.foreground)
                 .child(
                     ui::database_icon()
-                        .text_size(tokens::text(14.))
+                        .size(tokens::text(14.))
                         .text_color(c.faint_foreground),
                 )
                 .child(div().min_w_0().truncate().child(bucket.to_string()))
@@ -444,7 +444,7 @@ impl WorkspaceView {
                     .gap(px(6.))
                     .child(
                         ui::database_icon()
-                            .text_size(tokens::text(14.))
+                            .size(tokens::text(14.))
                             .text_color(c.faint_foreground),
                     )
                     .child(
@@ -512,7 +512,9 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// `…` 的折叠上级菜单（design.md §3.5：标题「折叠的上级目录」→ 祖先列表 → 底部提示）。
+    /// `…` 的折叠上级菜单（design.md §3.5：标题「折叠的上级目录」→ 祖先列表）。
+    ///
+    /// 不画底部教学条：菜单只放可执行项（Apple HIG Menus），提示文案留给规范文档。
     fn render_breadcrumb_ancestors_menu(
         &self,
         theme: &Theme,
@@ -535,13 +537,17 @@ impl WorkspaceView {
                 true,
                 self.menu_highlight == Some(ix),
             );
-            menu = menu.child(row.on_click(cx.listener(move |this, _, _, cx| {
-                this.breadcrumb_menu_open = false;
-                this.menu_highlight = None;
-                this.open_prefix(target.clone(), cx);
-            })));
+            menu = menu.child(
+                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.set_menu_hover(ix, *hovered, cx);
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.breadcrumb_menu_open = false;
+                    this.menu_highlight = None;
+                    this.open_prefix(target.clone(), cx);
+                })),
+            );
         }
-        menu = menu.child(ui::menu::footer(theme, "点击跳转到对应目录"));
         overlay::fade_in("breadcrumb-ancestors-menu", menu).into_any_element()
     }
 
@@ -554,7 +560,7 @@ impl WorkspaceView {
             ui::link_icon()
         };
         Button::new("breadcrumb-copy-path")
-            .icon(icon.text_size(tokens::text(14.)))
+            .icon(icon.size(tokens::text(14.)))
             .ghost()
             .with_size(Size::Small)
             .size(tokens::text(24.))
@@ -681,7 +687,7 @@ fn breadcrumb_separator(theme: &Theme) -> impl IntoElement {
         .opacity(0.65)
         .child(
             Icon::new(IconName::ChevronRight)
-                .text_size(tokens::text(12.))
+                .size(tokens::text(12.))
                 .text_color(c.faint_foreground),
         )
 }

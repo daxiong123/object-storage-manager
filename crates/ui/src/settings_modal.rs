@@ -80,12 +80,13 @@ impl SettingsSection {
         }
     }
 
-    fn icon(self) -> IconName {
+    fn icon(self) -> Icon {
         match self {
-            Self::General => IconName::Settings,
-            Self::Appearance => IconName::Palette,
-            Self::CodeFont => IconName::ALargeSmall,
-            Self::Transfer => IconName::ArrowDown,
+            Self::General => Icon::new(IconName::Settings),
+            Self::Appearance => Icon::new(IconName::Palette),
+            Self::CodeFont => Icon::new(IconName::ALargeSmall),
+            // 传输统一用 Lucide `arrow-up-down`（与侧栏 / 顶栏胶囊同一字形）。
+            Self::Transfer => crate::ui::transfer_icon(),
         }
     }
 
@@ -597,7 +598,7 @@ impl SettingsModal {
                                     cx.notify();
                                 }),
                             )
-                            .child(Icon::new(section.icon()).text_color(if selected {
+                            .child(section.icon().text_color(if selected {
                                 c.foreground
                             } else {
                                 c.muted_foreground

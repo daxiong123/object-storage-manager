@@ -3,7 +3,7 @@
 use super::*;
 
 impl ObjectSelectionIntent {
-    /// 不带动词的点击 / 方向键：只移动「当前行」，**不改勾选集合**。
+    /// 不带动词的点击 / 方向键：**替换**勾选集合为当前项（单一选择真源，design.md §3.3）。
     ///
     /// 这是「未加修饰键」的唯一定义处——`apply_object_selection` 用它决定是否动集合，
     /// 调用方也用它决定「主选取点击项」还是「取集合末项」，两边不会走偏。
@@ -58,12 +58,13 @@ pub(crate) fn apply_object_selection(
                 next.insert(key);
                 return (next, Some(ix), false);
             }
-            // 不带动词的点击（`plain_click()`）：只移动「当前行」——**勾选集合保持不动**。
-            // 复选框是显式的多选动作（点框 / ⌘Click / ⇧Click / ⌘A），点行看一眼不该顺手把它
-            // 勾上：这里曾经把集合替换成点击项，于是「点几行看一眼，再按删除」会把那几行一起删掉。
-            // 主选（`selected_object_key`）由调用方按 `plain_click()` 取成点击项，所以下面返回的
-            // 集合与锚点照旧，只有「是否触发预览」为真。
-            (selection.clone(), Some(ix), true)
+            // 不带动词的点击（`plain_click()`）：**替换**为单元素集合 `{key}` —— 方案 A
+            // 「单一选择真源」：行高亮、复选框、状态条「已选 1 项」、顶部工具栏与右键菜单
+            // 读的都是 `selected_object_keys`，不允许出现「行高亮但集合空」的分裂态。
+            // 多选仍然只来自显式动作（⌘Click / ⇧Click / 复选框 / ⌘A）。
+            let mut next = indexmap::IndexSet::new();
+            next.insert(key);
+            (next, Some(ix), true)
         }
     }
 }
@@ -179,15 +180,17 @@ impl WorkspaceView {
         }
     }
 
-    /// 行级操作按钮以「该行对象」为作用域，避免当前多选集合导致误批量操作。
+    /// 把作用域**收敛到这一行**（右键未选中行 / 双击预览行）。
     ///
-    /// **只设主选，不往勾选集合里塞**：作用域由主选（也就是行高亮）表达，复选框保持干净
-    /// ——它是用户自己的多选动作，行级按钮不该替他勾上。读取「当前对象」的路径都会回落到
-    /// 主选（`selected_cloud_object()`；集合为空时 `selected_object_keys_vec()` 也回落），
-    /// 所以详情 / 重命名 / 下载照旧拿到这一行。
+    /// 方案 A（单一选择真源）：集合收敛为单元素 `{key}`，与主选（行高亮）严格一致。
+    /// 以前这里清空集合、只留主选，于是右键一个未勾选的行时：
+    /// 行变蓝、复选框空、状态条「已选 1 项」不出现、`object_menu_targets` 变成空表
+    /// 把右键菜单 7 项全部置灰。现在四条读同一份状态，不可能再分裂。
     pub(super) fn select_object_for_row_action(&mut self, key: &str) {
         let anchor = object_selection_ix(&self.entries, key);
-        self.selected_object_keys.clear();
+        let mut next = indexmap::IndexSet::new();
+        next.insert(key.to_string());
+        self.selected_object_keys = next;
         self.selected_object_key = Some(key.to_string());
         self.selection_anchor = anchor;
         self.renaming = None;
@@ -228,7 +231,6 @@ impl WorkspaceView {
             clicked_index,
         };
         let plain_click = intent.plain_click();
-        // 主选要看点击项，但 `clicked` 会被 move 进纯函数，所以先记下 key
         let clicked_key = match &clicked {
             ClickedEntry::Object(key) => Some(key.clone()),
             _ => None,
@@ -241,8 +243,8 @@ impl WorkspaceView {
                 .and_then(|key| object_selection_ix(&self.entries, key))
         });
         self.selected_object_keys = next;
-        // 不带动词的点击 = 主选就是被点的那一行（集合没动，不能从集合末项取）；
-        // 带 ⌘/⇧ 的点击才从集合末项取。目录行不参与对象选择，主选保持原样。
+        // 方案 A：主选永远与勾选集合一致。不带修饰键的点击是集合里唯一项；
+        // ⌘/⇧ 点击取集合末项（Finder 语义）。目录行不参与对象选择，主选保持原样。
         self.selected_object_key = if plain_click {
             clicked_key.or_else(|| self.selected_object_key.clone())
         } else {
@@ -254,6 +256,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// 键盘导航后的主选：与集合保持一致（非 ⇧ 时集合只有一项）。
     /// ⌘A：全选当前列表中的对象（不含目录前缀）。命令面板/模态打开时忽略。
     pub(super) fn handle_select_all(
         &mut self,

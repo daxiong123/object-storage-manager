@@ -282,7 +282,7 @@ impl WorkspaceView {
                                             .text_color(theme.muted_foreground)
                                             .child(
                                                 Icon::new(IconName::Folder)
-                                                    .text_size(tokens::text(14.))
+                                                    .size(tokens::text(14.))
                                                     .flex_shrink_0()
                                                     .text_color(theme.muted_foreground),
                                             )
@@ -307,7 +307,7 @@ impl WorkspaceView {
                                             .text_color(theme.danger)
                                             .child(
                                                 Icon::new(IconName::TriangleAlert)
-                                                    .text_size(tokens::text(14.))
+                                                    .size(tokens::text(14.))
                                                     .flex_shrink_0(),
                                             )
                                             .child(div().min_w_0().child(message))

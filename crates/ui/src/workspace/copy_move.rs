@@ -623,7 +623,7 @@ impl WorkspaceView {
                     )
                     .child(
                         Icon::new(IconName::FolderOpen)
-                            .text_size(tokens::text(14.))
+                            .size(tokens::text(14.))
                             .flex_shrink_0()
                             .text_color(theme.muted_foreground),
                     )
@@ -654,7 +654,7 @@ impl WorkspaceView {
                     .text_color(theme.danger)
                     .child(
                         Icon::new(IconName::TriangleAlert)
-                            .text_size(tokens::text(14.))
+                            .size(tokens::text(14.))
                             .flex_shrink_0(),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(error))
@@ -705,7 +705,7 @@ impl WorkspaceView {
                     )
                     .child(
                         Icon::new(IconName::Folder)
-                            .text_size(tokens::text(14.))
+                            .size(tokens::text(14.))
                             .flex_shrink_0()
                             .text_color(crate::theme::file_folder_color(theme.mode)),
                     )
@@ -789,7 +789,7 @@ impl WorkspaceView {
                                     .text_color(theme.muted_foreground)
                                     .child(
                                         ui::database_icon()
-                                            .text_size(tokens::text(14.))
+                                            .size(tokens::text(14.))
                                             .flex_shrink_0()
                                             .text_color(theme.muted_foreground),
                                     )
@@ -813,7 +813,7 @@ impl WorkspaceView {
                             .child(gpui::Styled::h(
                                 Input::new(&state.filter).small().prefix(
                                     Icon::new(IconName::Search)
-                                        .text_size(tokens::text(14.))
+                                        .size(tokens::text(14.))
                                         .text_color(theme.muted_foreground),
                                 ),
                                 px(28.),
@@ -826,7 +826,7 @@ impl WorkspaceView {
                                     .text_color(theme.danger)
                                     .child(
                                         Icon::new(IconName::TriangleAlert)
-                                            .text_size(tokens::text(14.))
+                                            .size(tokens::text(14.))
                                             .flex_shrink_0(),
                                     )
                                     .child(div().min_w_0().child(message))

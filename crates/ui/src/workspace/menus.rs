@@ -127,20 +127,11 @@ pub(super) fn object_menu_item_label(item: ObjectMenuItem) -> &'static str {
     match item {
         ObjectMenuItem::Details => "详情",
         ObjectMenuItem::CopyUrl => "获取地址",
-        ObjectMenuItem::Download => "下载",
-        ObjectMenuItem::Rename => "重命名",
-        ObjectMenuItem::CopyTo => "复制到",
-        ObjectMenuItem::MoveTo => "移动到",
-        ObjectMenuItem::Delete => "删除",
-    }
-}
-
-/// 菜单项右侧键盘提示（design.md §3.5）。
-fn object_menu_item_shortcut(item: ObjectMenuItem) -> Option<&'static str> {
-    match item {
-        ObjectMenuItem::Rename => Some("↵"),
-        ObjectMenuItem::Delete => Some("⌘⌫"),
-        _ => None,
+        ObjectMenuItem::Download => "下载…",
+        ObjectMenuItem::Rename => "重命名…",
+        ObjectMenuItem::CopyTo => "复制到…",
+        ObjectMenuItem::MoveTo => "移动到…",
+        ObjectMenuItem::Delete => "删除…",
     }
 }
 
@@ -156,32 +147,83 @@ pub(super) fn top_more_menu_item_label(item: TopMoreMenuItem) -> &'static str {
         TopMoreMenuItem::CreateFolder => "新建目录…",
         TopMoreMenuItem::CopyTo => "复制到…",
         TopMoreMenuItem::MoveTo => "移动到…",
-        TopMoreMenuItem::Delete => "删除",
+        TopMoreMenuItem::Delete => "删除…",
     }
 }
 
-pub(super) fn object_menu_item_icon(item: ObjectMenuItem) -> IconName {
+/// 对象菜单图标（同一动作全应用同一字形，design.md 图标体系）：
+/// 获取地址 = `link`、下载 = `download`、重命名 = `pencil`、移动到 = `ArrowRight`。
+pub(super) fn object_menu_item_icon(item: ObjectMenuItem) -> gpui_component::Icon {
     match item {
-        ObjectMenuItem::Details => IconName::Info,
-        ObjectMenuItem::CopyUrl => IconName::ExternalLink,
-        ObjectMenuItem::Download => IconName::ArrowDown,
-        ObjectMenuItem::Rename => IconName::Replace,
-        ObjectMenuItem::CopyTo => IconName::Copy,
-        ObjectMenuItem::MoveTo => IconName::Folder,
-        ObjectMenuItem::Delete => IconName::Delete,
+        ObjectMenuItem::Details => Icon::new(IconName::Info),
+        ObjectMenuItem::CopyUrl => ui::link_icon(),
+        ObjectMenuItem::Download => ui::download_icon(),
+        ObjectMenuItem::Rename => ui::pencil_icon(),
+        ObjectMenuItem::CopyTo => Icon::new(IconName::Copy),
+        ObjectMenuItem::MoveTo => Icon::new(IconName::ArrowRight),
+        ObjectMenuItem::Delete => Icon::new(IconName::Delete),
     }
+}
+
+/// 右键菜单当前目标里是否包含目录（前缀项）。
+fn target_is_directory(entries: &[ListingEntry], key: &str) -> bool {
+    if key.ends_with('/') {
+        return true;
+    }
+    entries.iter().any(|entry| match entry {
+        ListingEntry::CommonPrefix(prefix) => prefix == key,
+        ListingEntry::Object(_) => false,
+    })
+}
+
+/// 对象右键菜单各条目的可用性（纯函数，单测锁死）。顺序与 `object_menu_items()` 一致。
+///
+/// 规则（Apple HIG：菜单里只放「此刻真能执行」的动作）：
+/// - 多选（`targets.len() > 1`）：「详情 / 获取地址 / 重命名…」只对单个文件有意义 → 禁用；
+/// - 目标是目录：「获取地址 / 重命名…」无对象可签名/改名 → 禁用；「重命名…」按应用实际能力
+///   （`rename_object` 只接受单个对象 key）对目录禁用；
+/// - 「下载…」只要目标里**含文件**就可用：`download.rs` 的多选走 `start_batch_download`，
+///   多选文件批量下载是合法操作（design.md §3.5 只禁用详情/获取地址/重命名）；
+/// - 「复制到… / 移动到… / 删除…」对目录与多选都可用（复制移动支持前缀、删除逐个确认）。
+///
+/// 这里必须与 `menu_enabled()`、`menu_confirm_highlight()` 共用同一份结果，否则会出现
+/// 「置灰了但 Enter 还能触发」这种双口径。
+pub(super) fn object_menu_enabled(targets: &[String], entries: &[ListingEntry]) -> Vec<bool> {
+    let multi = targets.len() > 1;
+    let directory = targets
+        .first()
+        .is_some_and(|key| target_is_directory(entries, key));
+    let single_file = !multi && !directory && !targets.is_empty();
+    let has_file = targets.iter().any(|key| !target_is_directory(entries, key));
+    object_menu_items()
+        .into_iter()
+        .map(|item| match item {
+            ObjectMenuItem::Details | ObjectMenuItem::CopyUrl | ObjectMenuItem::Rename => {
+                single_file
+            }
+            // 批量下载：单文件或多选含文件都可用，仅空选 / 纯目录禁用。
+            ObjectMenuItem::Download => has_file,
+            ObjectMenuItem::CopyTo | ObjectMenuItem::MoveTo | ObjectMenuItem::Delete => {
+                !targets.is_empty()
+            }
+        })
+        .collect()
 }
 
 /// 菜单动作的目标集合（纯函数，单测锁死）。
+///
+/// 右键未选中行时调用方已把集合收敛为 `{key}`，所以正常情况下两条分支都返回
+/// `[key]` 或多选全集。**兜底**：`selection` 为空时（任何调用路径）必须回落成
+/// `[key]`，绝不允许返回空表——空目标会让 `object_menu_enabled` 把 7 项全置灰。
 pub(super) fn menu_targets_for(
     key: &str,
     selection: &indexmap::IndexSet<String>,
     keep_selection: bool,
 ) -> Vec<String> {
-    if keep_selection {
-        return selection.iter().cloned().collect();
+    if selection.is_empty() {
+        return vec![key.to_string()];
     }
-    if selection.contains(key) {
+    if keep_selection || selection.contains(key) {
         return selection.iter().cloned().collect();
     }
     vec![key.to_string()]
@@ -197,9 +239,11 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if !self.selected_object_keys.contains(key) {
+            // 右键未勾选的行：先收敛作用域到这一行（集合 = {key}），再取目标。
             self.select_object_for_row_action(key);
         }
-        self.object_menu_targets = menu_targets_for(key, &self.selected_object_keys, true);
+        // `keep_selection = false`：右键已在多选集合里的行 → 整组多选；否则 → `[key]`。
+        self.object_menu_targets = menu_targets_for(key, &self.selected_object_keys, false);
         self.object_menu_open = Some(key.to_string());
         self.object_menu_at = Some(at);
         self.menu_highlight = None;
@@ -300,7 +344,7 @@ impl WorkspaceView {
     /// 当前菜单各条目的可用性（顺序与渲染顺序一致）。
     fn menu_enabled(&self) -> Option<Vec<bool>> {
         match self.open_menu()? {
-            OpenMenu::Object => Some(all_enabled(object_menu_items().len())),
+            OpenMenu::Object => Some(self.object_menu_enabled_now()),
             OpenMenu::Toolbar => match self.toolbar_menu {
                 Some(ToolbarMenu::Upload) => {
                     let enabled = self.selected_bucket.is_some() && !self.uploading;
@@ -351,6 +395,16 @@ impl WorkspaceView {
                 let Some(item) = object_menu_items().get(ix).copied() else {
                     return true;
                 };
+                // 禁用项永远不进高亮（`next_highlight` 已跳过），这里再兜一层：
+                // 鼠标悬停可能把高亮放到刚被别处改脏的条上。
+                if !self
+                    .object_menu_enabled_now()
+                    .get(ix)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
                 self.handle_object_menu_item(item, window, cx);
                 true
             }
@@ -462,7 +516,7 @@ impl WorkspaceView {
             let disabled = !has_bucket || self.uploading;
             let icon = match item {
                 UploadMenuItem::Files => ui::upload_icon(),
-                UploadMenuItem::Folder => Icon::new(IconName::Folder),
+                UploadMenuItem::Folder => ui::folder_plus_icon(),
             };
             let shortcut = matches!(item, UploadMenuItem::Files).then_some("⌘U");
             menu = menu.child(
@@ -473,8 +527,13 @@ impl WorkspaceView {
                     upload_menu_item_label(item),
                     shortcut,
                     !disabled,
-                    self.menu_highlight == Some(item_ix),
+                    !disabled && self.menu_highlight == Some(item_ix),
                 )
+                .when(!disabled, |row| {
+                    row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.set_menu_hover(item_ix, *hovered, cx);
+                    }))
+                })
                 .when(!disabled, |row| {
                     row.on_click(cx.listener(move |this, _, window, cx| {
                         this.handle_upload_menu_item(item, window, cx)
@@ -551,60 +610,81 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 对象右键菜单（`.menu` 208px）：顶部文件名 / 「已选 N 个对象」+ 固定 7 项 → 删除置底。
+    /// 对象右键菜单（`.menu` 208px）：固定 7 项，按语义分组。
+    ///
+    /// Apple HIG Menus：**不画**重复文件名的标题行、**不显示**右侧快捷键列，条目按语义
+    /// 分组加分隔线：详情 → 获取地址、下载… → 重命名…、复制到…、移动到… → 删除…（危险置底）。
+    /// 不可用项置灰且不响应 Enter（`object_menu_enabled` 同时供渲染与键盘使用）。
     pub(super) fn render_object_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let header_text = if self.object_menu_targets.len() > 1 {
-            format!("已选 {} 个对象", self.object_menu_targets.len())
-        } else {
-            self.object_menu_targets
-                .first()
-                .map(|key| display_name(key).to_string())
-                .or_else(|| {
-                    self.object_menu_open
-                        .as_deref()
-                        .map(|key| display_name(key).to_string())
-                })
-                .unwrap_or_else(|| "对象".into())
-        };
-        let mut menu =
-            ui::menu::popup_with_width(theme, px(208.)).child(ui::menu::header(theme, header_text));
+        let enabled = self.object_menu_enabled_now();
+        let mut menu = ui::menu::popup_with_width(theme, px(208.));
         for (item_ix, item) in object_menu_items().into_iter().enumerate() {
-            let shortcut = object_menu_item_shortcut(item);
-            let icon = Some(Icon::new(object_menu_item_icon(item)));
-            if item == ObjectMenuItem::Delete {
+            if matches!(
+                item,
+                ObjectMenuItem::CopyUrl | ObjectMenuItem::Rename | ObjectMenuItem::Delete
+            ) {
                 menu = menu.child(ui::menu::separator(theme));
-                menu = menu.child(
-                    ui::menu::danger_item_highlighted(
-                        theme,
-                        ("object-menu-item", item_ix),
-                        icon,
-                        object_menu_item_label(item),
-                        shortcut,
-                        true,
-                        self.menu_highlight == Some(item_ix),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.handle_object_menu_item(item, window, cx)
-                    })),
-                );
-            } else {
-                menu = menu.child(
-                    ui::menu::item_highlighted(
-                        theme,
-                        ("object-menu-item", item_ix),
-                        icon,
-                        object_menu_item_label(item),
-                        shortcut,
-                        true,
-                        self.menu_highlight == Some(item_ix),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.handle_object_menu_item(item, window, cx)
-                    })),
-                );
             }
+            let interactive = enabled.get(item_ix).copied().unwrap_or(false);
+            let highlighted = interactive && self.menu_highlight == Some(item_ix);
+            let icon = Some(object_menu_item_icon(item));
+            let row = if item == ObjectMenuItem::Delete {
+                ui::menu::danger_item_highlighted(
+                    theme,
+                    ("object-menu-item", item_ix),
+                    icon,
+                    object_menu_item_label(item),
+                    None,
+                    interactive,
+                    highlighted,
+                )
+            } else {
+                ui::menu::item_highlighted(
+                    theme,
+                    ("object-menu-item", item_ix),
+                    icon,
+                    object_menu_item_label(item),
+                    None,
+                    interactive,
+                    highlighted,
+                )
+            };
+            let row = row
+                .when(interactive, |row| {
+                    row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.set_menu_hover(item_ix, *hovered, cx);
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.handle_object_menu_item(item, window, cx)
+                    }))
+                })
+                // 禁用项仍要挡住点击冒泡，否则会顺手关掉菜单再落到下面的列表。
+                .when(!interactive, |row| {
+                    row.on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                });
+            menu = menu.child(row);
         }
         overlay::fade_in("object-context-menu", menu).into_any_element()
+    }
+
+    /// 当前右键菜单目标的可用性（渲染、`menu_enabled`、`Enter` 三处共用）。
+    pub(super) fn object_menu_enabled_now(&self) -> Vec<bool> {
+        object_menu_enabled(&self.object_menu_targets, &self.entries)
+    }
+
+    /// 鼠标悬停 → 键盘高亮的**单一**焦点来源（Apple HIG：任何时刻至多一行高亮）。
+    ///
+    /// 条目不挂自己的 `:hover` 底色，所以悬停与 `↑ / ↓` 不会同时亮两行。
+    pub(super) fn set_menu_hover(&mut self, item_ix: usize, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            if self.menu_highlight != Some(item_ix) {
+                self.menu_highlight = Some(item_ix);
+                cx.notify();
+            }
+        } else if self.menu_highlight == Some(item_ix) {
+            self.menu_highlight = None;
+            cx.notify();
+        }
     }
 
     /// 工具栏「更多 ▾」：新建目录… → 分隔 → 复制到…/移动到… → 分隔 → 删除（无选中禁用）。
@@ -628,7 +708,7 @@ impl WorkspaceView {
                 TopMoreMenuItem::MoveTo => Icon::new(IconName::Folder),
                 TopMoreMenuItem::Delete => Icon::new(IconName::Delete),
             };
-            let highlighted = self.menu_highlight == Some(item_ix);
+            let highlighted = !disabled && self.menu_highlight == Some(item_ix);
             let row = if item == TopMoreMenuItem::Delete {
                 ui::menu::danger_item_highlighted(
                     theme,
@@ -651,7 +731,10 @@ impl WorkspaceView {
                 )
             };
             menu = menu.child(row.when(!disabled, |row| {
-                row.on_click(cx.listener(move |this, _, window, cx| {
+                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.set_menu_hover(item_ix, *hovered, cx);
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.handle_top_more_menu_item(item, window, cx)
                 }))
             }));
@@ -850,5 +933,164 @@ mod tests {
         let items = object_menu_items();
         assert_eq!(items.len(), 7);
         assert_eq!(items.last(), Some(&ObjectMenuItem::Delete));
+    }
+}
+
+#[cfg(test)]
+mod object_menu_enabled_tests {
+    use super::*;
+    use object_storage_domain::{CloudObject, ListingEntry};
+
+    fn object(key: &str) -> ListingEntry {
+        ListingEntry::Object(CloudObject {
+            key: key.to_string(),
+            size: 1,
+            mime_type: None,
+            etag: None,
+            put_time_millis: 0,
+        })
+    }
+
+    fn by_item(enabled: &[bool]) -> Vec<(ObjectMenuItem, bool)> {
+        object_menu_items()
+            .into_iter()
+            .zip(enabled.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn single_file_enables_everything() {
+        let entries = vec![object("a/b.png")];
+        let enabled = by_item(&object_menu_enabled(&["a/b.png".into()], &entries));
+        assert!(
+            enabled.iter().all(|(_, on)| *on),
+            "单个文件时 7 项都应可用：{enabled:?}"
+        );
+    }
+
+    #[test]
+    fn multiple_selection_disables_single_target_items() {
+        let entries = vec![object("a/1.png"), object("a/2.png")];
+        let targets = vec!["a/1.png".to_string(), "a/2.png".to_string()];
+        let enabled = by_item(&object_menu_enabled(&targets, &entries));
+        for (item, on) in enabled {
+            // 多选含文件：批量下载合法（`start_batch_download`），详情/地址/重命名仍禁用。
+            let expected = matches!(
+                item,
+                ObjectMenuItem::Download
+                    | ObjectMenuItem::CopyTo
+                    | ObjectMenuItem::MoveTo
+                    | ObjectMenuItem::Delete
+            );
+            assert_eq!(on, expected, "{item:?} 在多选时的可用性不符");
+        }
+    }
+
+    #[test]
+    fn directory_disables_file_only_items() {
+        // commonPrefix 形态的目录（条目里没有对象）。
+        let entries = vec![ListingEntry::CommonPrefix("photos/".into())];
+        let enabled = by_item(&object_menu_enabled(&["photos/".into()], &entries));
+        for (item, on) in enabled {
+            let expected = matches!(
+                item,
+                ObjectMenuItem::CopyTo | ObjectMenuItem::MoveTo | ObjectMenuItem::Delete
+            );
+            assert_eq!(on, expected, "{item:?} 在目录目标上的可用性不符");
+        }
+
+        // 以 `/` 结尾但条目缺失（列表刚刷新）也必须按目录处理。
+        let enabled = by_item(&object_menu_enabled(&["logs/".into()], &[]));
+        assert_eq!(
+            enabled
+                .iter()
+                .find(|(item, _)| *item == ObjectMenuItem::Download)
+                .map(|(_, on)| *on),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn batch_download_stays_available_for_multiple_files() {
+        let entries = vec![object("a/1.png"), object("a/2.png")];
+        let targets = vec!["a/1.png".to_string(), "a/2.png".to_string()];
+        let enabled = by_item(&object_menu_enabled(&targets, &entries));
+        let on = |item: ObjectMenuItem| {
+            enabled
+                .iter()
+                .find(|(candidate, _)| *candidate == item)
+                .map(|(_, on)| *on)
+                .unwrap()
+        };
+        assert!(on(ObjectMenuItem::Download), "多选文件必须可批量下载");
+        assert!(!on(ObjectMenuItem::Details));
+        assert!(!on(ObjectMenuItem::CopyUrl));
+        assert!(!on(ObjectMenuItem::Rename));
+
+        // 纯目录：没有可下载的对象。
+        let dirs = vec!["a/".into(), "b/".into()];
+        let directory_enabled = by_item(&object_menu_enabled(&dirs, &[]));
+        let dir_download = directory_enabled
+            .iter()
+            .find(|(candidate, _)| *candidate == ObjectMenuItem::Download)
+            .map(|(_, on)| *on);
+        assert_eq!(dir_download, Some(false), "纯目录目标不允许「下载…」");
+    }
+
+    #[test]
+    fn no_target_disables_everything() {
+        let enabled = object_menu_enabled(&[], &[]);
+        assert_eq!(enabled.len(), object_menu_items().len());
+        assert!(enabled.iter().all(|on| !on));
+    }
+
+    #[test]
+    fn disabled_items_are_skipped_by_keyboard_navigation() {
+        // 多选：高亮只能在「下载… / 复制到… / 移动到… / 删除…」之间循环。
+        // （`seen` 里出现 0 就说明「详情」在禁用态被抓进了高亮）
+        let entries = vec![object("a/1.png"), object("a/2.png")];
+        let targets = vec!["a/1.png".to_string(), "a/2.png".to_string()];
+        let enabled = object_menu_enabled(&targets, &entries);
+        let mut highlight = None;
+        let mut seen = Vec::new();
+        for _ in 0..enabled.len() {
+            highlight = next_highlight(highlight, enabled.len(), true, &enabled);
+            seen.push(highlight.expect("至少要有一个可用项"));
+        }
+        assert!(
+            seen.iter().all(|ix| enabled[*ix]),
+            "高亮落在禁用项上：{seen:?}"
+        );
+        assert!(!seen.contains(&0), "「详情」在禁用时不允许被高亮选中");
+    }
+
+    #[test]
+    fn labels_follow_the_ellipsis_rule() {
+        // 需要输入/二次确认的动作带 …；「详情」「获取地址」立即执行，不带。
+        assert_eq!(object_menu_item_label(ObjectMenuItem::Details), "详情");
+        assert_eq!(object_menu_item_label(ObjectMenuItem::CopyUrl), "获取地址");
+        for item in [
+            ObjectMenuItem::Download,
+            ObjectMenuItem::Rename,
+            ObjectMenuItem::CopyTo,
+            ObjectMenuItem::MoveTo,
+            ObjectMenuItem::Delete,
+        ] {
+            assert!(
+                object_menu_item_label(item).ends_with('…'),
+                "{item:?} 缺少省略号"
+            );
+        }
+        for item in [
+            TopMoreMenuItem::CreateFolder,
+            TopMoreMenuItem::CopyTo,
+            TopMoreMenuItem::MoveTo,
+            TopMoreMenuItem::Delete,
+        ] {
+            assert!(
+                top_more_menu_item_label(item).ends_with('…'),
+                "{item:?} 缺少省略号"
+            );
+        }
     }
 }
