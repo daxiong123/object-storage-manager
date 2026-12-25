@@ -449,7 +449,9 @@
     border-color: var(--border-control);
     box-shadow: var(--ctrl-shadow);
   }
+  .btn.secondary .ic { color: var(--fg-2); }
   .btn.secondary:hover, .btn.secondary.is-hover { background: var(--ctrl-hover); }
+  .btn.secondary:hover .ic, .btn.secondary.is-hover .ic { color: var(--fg); }
 
   .btn.ghost { color: var(--fg-2); }
   .btn.ghost:hover, .btn.ghost.is-hover { background: var(--hover); color: var(--fg); }
@@ -1246,6 +1248,7 @@
     align-items: center;
     gap: 8px;
     font-size: 13px;
+    font-weight: 400;
     color: var(--fg);
     cursor: pointer;
     text-align: left;
@@ -1254,19 +1257,12 @@
   .menu-item .ic { color: var(--fg-2); }
   .menu-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .menu-item .sc { font-size: 11px; color: var(--fg-3); margin-left: auto; }
-  .menu-item:hover, .menu-item.is-hover { background: var(--hover); }
+  .menu-item:hover, .menu-item.is-hover { background: var(--sidebar-sel); }
   .menu-item.danger { color: var(--danger); }
   .menu-item.danger .ic { color: var(--danger); }
   .menu-item.danger:hover { background: var(--danger-soft); }
   .menu-item.is-disabled { color: var(--fg-3); pointer-events: none; }
   .menu-sep { height: 1px; background: var(--border); margin: 4px 4px; }
-  .menu-ft {
-    padding: 5px 8px 3px;
-    margin-top: 3px;
-    border-top: 1px solid var(--border);
-    font-size: 11px;
-    color: var(--fg-3);
-  }
 
   /* Modal & Sheet */
   .modal {
@@ -1824,6 +1820,86 @@
   .sw-hex { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: var(--fg-2); margin-top: 2px; }
   .sw-desc { font-size: 11px; color: var(--fg-3); margin-top: 3px; }
 
+  /* Icon System Specimen */
+  .icon-tiers {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .icon-tier {
+    background: var(--page-elevated);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .icon-tier-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .icon-tier-name { font-size: 13px; font-weight: 500; color: var(--fg); }
+  .icon-tier-px {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    color: var(--fg-2);
+    background: var(--surface-inset);
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+  .icon-tier-sample {
+    height: 44px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--fg-2);
+  }
+  .icon-tier-desc { font-size: 11px; color: var(--fg-2); line-height: 18px; }
+
+  .icon-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .icon-cell {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    padding: 12px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    text-align: center;
+  }
+  .icon-cell .glyph {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg-2);
+  }
+  .icon-cell .glyph.folder { color: var(--folder); }
+  .icon-cell .glyph.danger { color: var(--danger); }
+  .icon-cell .nm { font-size: 12px; font-weight: 500; color: var(--fg); }
+  .icon-cell .tok {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 10px;
+    color: var(--fg-3);
+  }
+
   /* Demo rows */
   .demo-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .demo-col { display: flex; flex-direction: column; gap: 12px; }
@@ -1875,6 +1951,7 @@
     <nav class="doc-links">
       <a href="#main-window" class="active">主界面</a>
       <a href="#palette">色彩与材质</a>
+      <a href="#icons">图标体系</a>
       <a href="#controls">基础控件</a>
       <a href="#navigation">面包屑与侧栏</a>
       <a href="#overlays">浮层与确认</a>
@@ -1910,7 +1987,7 @@
           <div class="side-chrome">
             <div class="traffic"><i class="r"></i><i class="y"></i><i class="g"></i></div>
             <button class="icon-btn sm" id="btn-toggle-side" title="折叠边栏 ⌘⌥S">
-              <span class="ic" data-icon="panel-left" data-size="16"></span>
+              <span class="ic" data-icon="panel-left" data-size="14"></span>
             </button>
           </div>
           <div class="side-scroll">
@@ -2008,7 +2085,6 @@
                   <div class="menu-hd">折叠的上级目录</div>
                   <button class="menu-item"><span class="ic ic-folder" data-icon="folder" data-size="14"></span><span class="grow">q4</span></button>
                   <button class="menu-item"><span class="ic ic-folder" data-icon="folder" data-size="14"></span><span class="grow">design</span></button>
-                  <div class="menu-ft">点击跳转到对应目录</div>
                 </div>
               </span>
               <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
@@ -2101,7 +2177,7 @@
                 <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
                 <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到…</span></button>
                 <div class="menu-sep"></div>
-                <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+                <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除…</span><span class="sc">⌘⌫</span></button>
               </div>
             </div>
 
@@ -2185,17 +2261,18 @@
             </div>
           </div>
 
-          <!-- Floating Object Right-Click Context Menu inside Main Window -->
-          <div class="menu hidden" id="demo-context-menu" style="position:absolute;top:248px;left:246px;z-index:35;min-width:200px">
-            <div class="menu-hd" id="demo-ctx-title">1796604211662020548.jpg</div>
-            <button class="menu-item"><span class="ic" data-icon="info" data-size="14"></span><span class="grow">详情</span></button>
-            <button class="menu-item"><span class="ic" data-icon="link" data-size="14"></span><span class="grow">获取地址</span></button>
-            <button class="menu-item"><span class="ic" data-icon="download" data-size="14"></span><span class="grow">下载</span></button>
-            <button class="menu-item"><span class="ic" data-icon="pencil" data-size="14"></span><span class="grow">重命名</span><span class="sc">↵</span></button>
-            <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到</span></button>
-            <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到</span></button>
+          <!-- Floating Object Right-Click Context Menu inside Main Window (Apple HIG Menus) -->
+          <div class="menu hidden" id="demo-context-menu" style="position:absolute;top:248px;left:246px;z-index:35;min-width:192px">
+            <button class="menu-item" data-single-only="1"><span class="ic" data-icon="info" data-size="14"></span><span class="grow">详情</span></button>
             <div class="menu-sep"></div>
-            <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+            <button class="menu-item" data-single-only="1"><span class="ic" data-icon="link" data-size="14"></span><span class="grow">获取地址</span></button>
+            <button class="menu-item"><span class="ic" data-icon="download" data-size="14"></span><span class="grow">下载…</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" data-single-only="1"><span class="ic" data-icon="pencil" data-size="14"></span><span class="grow">重命名…</span></button>
+            <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
+            <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到…</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除…</span></button>
           </div>
 
           <!-- Status Bar -->
@@ -2206,7 +2283,7 @@
               <span class="sel-txt" id="status-sel-text">已选 1 项</span>
               <button class="btn text-link" id="btn-clear-sel">清除</button>
             </span>
-            <button class="page-btn tabular">100 条/页 <span class="ic" data-icon="chevron-down" data-size="12"></span></button>
+            <button class="page-btn tabular">100 条/页 <span class="ic" data-icon="chevrons-up-down" data-size="12"></span></button>
           </div>
         </div>
       </div>
@@ -2312,6 +2389,89 @@
           <div class="sw-desc">克制翠绿，以 6px 圆点或文案呈现</div>
         </div>
       </div>
+    </div>
+  </section>
+
+  <!-- ================= 02.5 图标体系 ================= -->
+  <section class="sec" id="icons">
+    <div class="sec-hd">
+      <h2>图标体系（单一 Lucide · 统一线宽与尺寸）</h2>
+      <span class="sub">Lucide 24×24 · stroke-width 2 · 4 档整数像素 · GPUI 必须用 .size() 而非 .text_size()</span>
+    </div>
+
+    <div class="icon-tiers">
+      <div class="icon-tier">
+        <div class="icon-tier-hd"><span class="icon-tier-name">微型辅助</span><span class="icon-tier-px">12px</span></div>
+        <div class="icon-tier-sample">
+          <span class="ic" data-icon="chevron-right" data-size="12"></span>
+          <span class="ic" data-icon="chevron-down" data-size="12"></span>
+          <span class="ic" data-icon="chevrons-up-down" data-size="12"></span>
+          <span class="ic" data-icon="alert-triangle" data-size="12" style="color:var(--danger)"></span>
+        </div>
+        <div class="icon-tier-desc">面包屑分隔 <code>›</code>、按钮下拉 <code>▾</code>、Pop-up 双箭头 <code>↕</code>、校验小提示。</div>
+      </div>
+
+      <div class="icon-tier">
+        <div class="icon-tier-hd"><span class="icon-tier-name">标准界面（唯一主力）</span><span class="icon-tier-px">14px</span></div>
+        <div class="icon-tier-sample">
+          <span class="ic" data-icon="panel-left" data-size="14"></span>
+          <span class="ic" data-icon="upload" data-size="14"></span>
+          <span class="ic" data-icon="folder-plus" data-size="14"></span>
+          <span class="ic" data-icon="download" data-size="14"></span>
+          <span class="ic" data-icon="search" data-size="14"></span>
+          <span class="ic" data-icon="refresh" data-size="14"></span>
+        </div>
+        <div class="icon-tier-desc">顶栏、侧栏、工具栏、5 类菜单、设置导航、预览工具条与关闭按钮全部锁定 14px，物理线宽完全一致。</div>
+      </div>
+
+      <div class="icon-tier">
+        <div class="icon-tier-hd"><span class="icon-tier-name">列表对象</span><span class="icon-tier-px">16px</span></div>
+        <div class="icon-tier-sample">
+          <span class="ic ic-folder" data-icon="folder" data-size="16"></span>
+          <span class="ic ic-file" data-icon="image" data-size="16"></span>
+          <span class="ic ic-file" data-icon="file-code" data-size="16"></span>
+          <span class="ic ic-file" data-icon="file-text" data-size="16"></span>
+          <span class="ic ic-file" data-icon="archive" data-size="16"></span>
+        </div>
+        <div class="icon-tier-desc">对象列表行内目录（唯一蓝）与所有文件类型（统一石板灰），靠字形区分类型。</div>
+      </div>
+
+      <div class="icon-tier">
+        <div class="icon-tier-hd"><span class="icon-tier-name">空态与兜底</span><span class="icon-tier-px">28px</span></div>
+        <div class="icon-tier-sample">
+          <span class="ic" data-icon="eye" data-size="28" style="color:var(--fg-3)"></span>
+          <span class="ic" data-icon="alert-triangle" data-size="28" style="color:var(--danger)"></span>
+        </div>
+        <div class="icon-tier-desc">空目录、加载失败与不支持预览兜底居中大图标（对应 <code>tokens::icon_sm()</code>）。</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <span class="panel-title">全应用同义动作唯一字形表</span>
+        <span class="panel-meta">禁止混用非 Lucide（如 window-close 1px）· Secondary 与 Ghost 默认统一 muted_foreground 墨色</span>
+      </div>
+      <div class="icon-grid">
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="upload" data-size="14"></span></span><span class="nm">上传文件</span><span class="tok">upload</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="folder-plus" data-size="14"></span></span><span class="nm">新建目录/传夹</span><span class="tok">folder-plus</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="download" data-size="14"></span></span><span class="nm">下载</span><span class="tok">download</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="arrow-up-down" data-size="14"></span></span><span class="nm">传输队列</span><span class="tok">arrow-up-down</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="refresh" data-size="14"></span></span><span class="nm">刷新/重试</span><span class="tok">refresh-cw</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="link" data-size="14"></span></span><span class="nm">获取地址</span><span class="tok">link</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="pencil" data-size="14"></span></span><span class="nm">重命名</span><span class="tok">pencil</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="copy" data-size="14"></span></span><span class="nm">复制/复制到</span><span class="tok">copy</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="arrow-right" data-size="14"></span></span><span class="nm">移动到</span><span class="tok">arrow-right</span></div>
+        <div class="icon-cell"><span class="glyph danger"><span class="ic" data-icon="trash" data-size="14"></span></span><span class="nm">删除</span><span class="tok">trash-2</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="info" data-size="14"></span></span><span class="nm">对象详情</span><span class="tok">info</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="x" data-size="14"></span></span><span class="nm">关闭</span><span class="tok">x (Close)</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="database" data-size="14"></span></span><span class="nm">存储空间</span><span class="tok">database</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="panel-left" data-size="14"></span></span><span class="nm">折叠边栏</span><span class="tok">panel-left-*</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="align-left" data-size="14"></span></span><span class="nm">格式化代码</span><span class="tok">align-left</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="minimize-2" data-size="14"></span></span><span class="nm">单行压缩</span><span class="tok">minimize-2</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="wrap-text" data-size="14"></span></span><span class="nm">自动换行</span><span class="tok">wrap-text</span></div>
+        <div class="icon-cell"><span class="glyph"><span class="ic" data-icon="grid" data-size="14"></span></span><span class="nm">透明棋盘格</span><span class="tok">grid-2x2</span></div>
+      </div>
+      <div class="panel-note"><b>GPUI 图标一致铁律：</b>1）全部 SVG 锁定 <code>viewBox="0 0 24 24"</code> 与 <code>stroke-width="2"</code>（单测把守）；2）<code>gpui-component</code> <code>Icon</code> 必须用 <code>.size(px)</code> 而非 <code>.text_size(px)</code>，避免尺寸随父级字号漂移导致线宽不一；3）工具栏 Secondary（如「新建目录」）与 Ghost 图标默认共用 <code>muted_foreground</code>（悬停升 <code>foreground</code>），彻底消除“黑粗灰细”视觉差。</div>
     </div>
   </section>
 
@@ -2552,19 +2712,20 @@
             <span class="c-sz">3.1 KB</span>
           </div>
 
-          <div class="menu" style="position:absolute;top:64px;left:196px;min-width:206px;z-index:5">
-            <div class="menu-hd">1796604211662020548.jpg</div>
+          <div class="menu" style="position:absolute;top:56px;left:196px;min-width:192px;z-index:5">
             <button class="menu-item"><span class="ic" data-icon="info" data-size="14"></span><span class="grow">详情</span></button>
-            <button class="menu-item is-hover"><span class="ic" data-icon="link" data-size="14"></span><span class="grow">获取地址</span></button>
-            <button class="menu-item"><span class="ic" data-icon="download" data-size="14"></span><span class="grow">下载</span></button>
-            <button class="menu-item"><span class="ic" data-icon="pencil" data-size="14"></span><span class="grow">重命名</span><span class="sc">↵</span></button>
-            <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到</span></button>
-            <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到</span></button>
             <div class="menu-sep"></div>
-            <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+            <button class="menu-item is-hover"><span class="ic" data-icon="link" data-size="14"></span><span class="grow">获取地址</span></button>
+            <button class="menu-item"><span class="ic" data-icon="download" data-size="14"></span><span class="grow">下载…</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item"><span class="ic" data-icon="pencil" data-size="14"></span><span class="grow">重命名…</span></button>
+            <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
+            <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到…</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除…</span></button>
           </div>
         </div>
-        <div class="panel-note"><b>Finder 选择语义：</b>右键未选中行时先收敛到该行再弹出；右键已多选集合内的行则保持多选批量操作；再右键同一行直接收起。菜单由触发点窗口坐标锚定，自动边缘夹紧。</div>
+        <div class="panel-note"><b>Apple HIG 上下文菜单规范：</b>无冗余对象标题行、无右侧快捷键列，按「信息 / 获取与下载 / 修改与搬运 / 破坏性」语义分组，需输入或确认的动作统一带 <code>…</code>；多选对象时「详情 / 获取地址 / 重命名…」自动置灰禁用。</div>
       </div>
 
       <!-- Toolbar & Page-Size Popover Menus -->
@@ -2597,18 +2758,18 @@
               <button class="menu-item"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
               <button class="menu-item"><span class="ic" data-icon="arrow-right" data-size="14"></span><span class="grow">移动到…</span></button>
               <div class="menu-sep"></div>
-              <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span><span class="sc">⌘⌫</span></button>
+              <button class="menu-item danger"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除…</span><span class="sc">⌘⌫</span></button>
             </div>
             <div class="menu" style="min-width:184px">
               <div class="menu-hd">更多（未选中对象）</div>
               <button class="menu-item"><span class="ic" data-icon="folder-plus" data-size="14"></span><span class="grow">新建目录…</span></button>
               <div class="menu-sep"></div>
               <button class="menu-item is-disabled"><span class="ic" data-icon="copy" data-size="14"></span><span class="grow">复制到…</span></button>
-              <button class="menu-item is-disabled"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除</span></button>
+              <button class="menu-item is-disabled"><span class="ic" data-icon="trash" data-size="14"></span><span class="grow">删除…</span></button>
             </div>
           </div>
         </div>
-        <div class="panel-note"><b>统一形状：</b>全部弹出菜单共用 <code>ui::menu::popup / item / separator</code>（圆角 9px、条高 27px、阴影抬升 + 顶边微光），同一时刻只展开一个菜单。</div>
+        <div class="panel-note"><b>Apple HIG 菜单对齐：</b>全部弹出菜单正文用 Regular(400)、单焦点高亮（hover 与 ↑↓ 联动）；每页条数 Pop-up 按钮用 <code>↕</code> 双箭头，未选中项保留 <code>14px</code> 对勾占位槽对齐基线；面包屑折叠菜单去底部教学条。</div>
       </div>
     </div>
 
@@ -3170,7 +3331,8 @@
     'eye': '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
     'grid': '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
     'minimize-2': '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/>',
-    'wrap-text': '<line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/>'
+    'wrap-text': '<line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/>',
+    'chevrons-up-down': '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>'
   };
 
   function injectIcons(root = document) {
@@ -3204,7 +3366,6 @@
   const transferDrawer = document.getElementById('demo-transfer-drawer');
   const topTransferBtn = document.getElementById('top-transfer-btn');
   const demoCtxMenu = document.getElementById('demo-context-menu');
-  const demoCtxTitle = document.getElementById('demo-ctx-title');
 
   function setWinMode(mode) {
     winMode.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
@@ -3216,7 +3377,7 @@
     if (mode === 'context') {
       demoCtxMenu.style.top = '232px';
       demoCtxMenu.style.left = '246px';
-      demoCtxTitle.textContent = '1796604211662020548.jpg';
+      demoCtxMenu.querySelectorAll('[data-single-only]').forEach(el => el.classList.remove('is-disabled'));
       demoCtxMenu.classList.remove('hidden');
     } else {
       demoCtxMenu.classList.add('hidden');
@@ -3304,8 +3465,8 @@
     const appMain = document.querySelector('.app-main');
     const rect = appMain.getBoundingClientRect();
     const selectedRows = [...document.querySelectorAll('#obj-list .obj-row.selected')];
-    const rowName = row.querySelector('.c-nm span:last-child')?.textContent || '对象操作';
-    demoCtxTitle.textContent = selectedRows.length > 1 ? `已选 ${selectedRows.length} 个对象` : rowName;
+    const isMulti = selectedRows.length > 1;
+    demoCtxMenu.querySelectorAll('[data-single-only]').forEach(el => el.classList.toggle('is-disabled', isMulti));
     const left = Math.min(Math.max(e.clientX - rect.left, 12), rect.width - 216);
     const top = Math.min(Math.max(e.clientY - rect.top, 48), rect.height - 268);
     demoCtxMenu.style.left = `${left}px`;

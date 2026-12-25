@@ -1,6 +1,6 @@
 # CloudStorage 设计规范
 
-> **版本**：2026-12（v2.1 · Refined macOS Native · 全整数与 GPUI 组件库对齐）
+> **版本**：2026-12（v2.2 · Refined macOS Native · 全整数、GPUI 与 Apple HIG Menus 对齐）
 > **平台**：macOS 14+ / Apple Silicon（`aarch64-apple-darwin`）
 > **技术栈**：Rust 2024 · gpui 0.3.0 · gpui_platform 0.3.0 · gpui-component 1.1.0 · gpui-kit-assets 1.1.0
 > **规范地位**：本文件是界面设计的**唯一事实来源**；可视化定稿对照见 [`docs/design/components.html`](docs/design/components.html)（含浅/深双模切换与全组件交互预览，不是第二套标准）。
@@ -150,11 +150,40 @@
   - 交互过渡：`80–150ms`；手风琴展开/收起切换 `chevron-right` / `chevron-down` 图标（GPUI `Div` 不支持 CSS `transform: rotate`）；复制成功反馈保持 `1300ms` 复原。
   - 传输进度按 `100ms` 节流回写，事件驱动无轮询；严格尊重 `App::reduce_motion()`。
 
-### 2.5 图标
+### 2.5 图标体系（单一 Lucide · 统一线宽与尺寸）
 
-- **唯一图标库**：Lucide（`gpui-kit-assets` 默认集 + `crates/ui/assets/icons/lucide-*.svg` 内嵌），`stroke-width = 2`（整数，匹配 `gpui-kit-assets` 原生线宽）、圆头、`currentColor`。
-- **禁用装饰图标**：**禁止**使用星星/魔法棒（`sparkles`）表示代码格式化（统一用 `align-left`）；**禁止**在 ConfirmSheet 标题旁放 36px 彩色方块图标；**禁止**在 Segmented Control 选中态加对勾图标。
-- **尺寸（全偶数整数，跟随 `tokens::text`）**：`10px`（勾选勾）、`12px`（面包屑箭头、紧凑按钮）、`14px`（搜索前缀、菜单项、工具栏、复制、侧栏）、`16px`（对象行、标题栏导航）、`24–28px`（兜底/空态图标）。
+- **唯一图标体系**：全部统一使用 **Lucide 24×24、`stroke-width = 2`（整数）、圆头圆角（`round`）、`currentColor`**（来源：`gpui-kit-assets` 默认 Lucide 集 + `crates/ui/assets/icons/lucide-*.svg` 内嵌，单测锁死所有内嵌 SVG 均为 `viewBox="0 0 24 24"` 与 `stroke-width="2"`）。
+- **严禁混入非 Lucide / 异线宽图标**：**禁止**使用 `IconName::WindowClose`（`stroke-width="1"` 非 Lucide 细线，关闭统一用 `IconName::Close`）；**禁止** `1.85` 等小数线宽；**禁止**使用星星/魔法棒（`sparkles`）表示代码格式化（统一用 `align-left`）；**禁止** ConfirmSheet 36px 彩色方块图标；**禁止** Segmented Control 对勾图标。
+- **GPUI 尺寸铁律**：`gpui-component` `Icon::into_svg` **不读取 `.text_size(...)`**（仅认 `.size(...)` 或 `.with_size(Size::Size(...))`）。所有图标必须显式调用 `.size(...)` / `.with_size(...)`，禁止对 `Icon` 使用 `.text_size(...)`（否则尺寸回落到父级 `font_size`，造成同一套图标被缩放到不同物理粗细）。
+- **严格 4 档整数尺寸**（跟随 `tokens::text` 缩放）：
+
+| 档位 | 基准尺寸 | 用途 |
+|---|---|---|
+| **微型辅助** | `12px`（勾选勾 `10px`） | 面包屑分隔 `›`、每页条数 `↕`、按钮下拉 `▾`、字段小错误图标 |
+| **标准界面** | `14px`（`Size::Small`） | **全应用常规交互图标唯一档**：顶栏导航/面包屑 `database` 与 `link`、侧栏折叠/`+`/展开箭头/底栏传输与设置、工具栏上传/新建目录/下载/刷新/搜索前缀、5 类弹出菜单、设置左导航、预览工具条、弹层关闭按钮 |
+| **列表对象** | `16px` | 对象列表行内的目录图标与文件类型图标 |
+| **空态兜底** | `28px`（`tokens::icon_sm()`） | 空态、加载失败、不支持预览兜底居中大图标 |
+
+- **全应用同义动作唯一字形映射**（同一动作在工具栏 / 菜单 / 侧栏 / 设置中必须共用同一 Lucide 字形）：
+
+| 语义动作 | 唯一 Lucide 图标 | 禁止混用 |
+|---|---|---|
+| 上传文件 | `upload` | — |
+| 新建目录 / 上传文件夹 | `folder-plus` | `folder` |
+| 下载 | `download`（带托盘） | `arrow-down`（光秃箭头） |
+| 传输 / 传输与下载 | `arrow-up-down` | `chevrons-up-down`、`arrow-down` |
+| 刷新 / 重试 | `refresh-cw` | `rotate-cw` |
+| 获取地址 / 复制路径 | `link` | `external-link` |
+| 重命名 | `pencil` | `replace` |
+| 移动到 | `arrow-right` | `folder` |
+| 复制 / 复制到 | `copy` | — |
+| 删除 | `trash-2`（`IconName::Delete`） | — |
+| 关闭 | `x`（`IconName::Close`） | `window-close`（1px 非 Lucide） |
+| 折叠/展开侧栏 | `panel-left-close` / `panel-left-open` | — |
+| Pop-up 选择器（每页条数） | `chevrons-up-down` | `chevron-down` |
+| 格式化 / 压缩 / 换行 / 棋盘格 | `align-left` / `minimize-2` / `wrap-text` / `grid-2x2` | `sparkles` |
+
+- **图标墨色平衡**：为消除高反差导致的“黑图标显粗、灰图标显细”视觉差，Secondary 按钮（如「新建目录」）与 Ghost 图标默认统一使用温和的 `muted_foreground`（悬停/按下升至 `foreground`）；仅 Primary 反色主按钮（「上传」白/黑）与激活态/语义色图标（目录蓝、危险红、成功绿）使用全对比色。
 
 ### 2.6 可访问性与键盘
 
@@ -208,7 +237,7 @@
 - **Select**：高 `28px`、宽 `240px`，右侧 `chevron-down`，点击展开锚定菜单。
 
 ### 3.3 Checkbox / Radio / Segmented / 外观模式缩略图选择器
-- **Checkbox**（对齐 `gpui-component Checkbox`）：`16×16px`、圆角 `3px`（`radius / 2`）、`1px` 边框，勾选为纯平 `accent` 蓝底 + 白勾；勾选集仅由复选框、`⌘Click`、`⇧Click`、`⌘A` 改变。
+- **Checkbox**（对齐 `gpui-component Checkbox`）：`16×16px`、圆角 `3px`（`radius / 2`）、`1px` 边框，勾选为纯平 `accent` 蓝底 + 白勾。**行高亮与复选框严格 1:1 绑定（单一选择真源）**：普通单击整行替换选择为 `[该行]`（同步高亮并勾选），点击复选框或 `⌘Click` 增量切换，⇧Click 范围选中，`⌘A` 全选；右键未选中行先收敛选择为 `[该行]`，右键已多选行保持多选集合。
 - **Radio**（对齐 `gpui-component Radio`）：`16×16px` 圆环、`1px` 边框，选中为 `accent` 填充 + `6×6px` 内白圆点。
 - **Segmented Control（macOS 抬起滑块）**：容器 `surface_inset` + `1px border` + 圆角 `8px` + 内距 `2px`；选中项为抬起纯色滑块 `thumb_bg` + `thumb_shadow` + `500` 字重；**禁止蓝底、禁止对勾图标**。用于账号弹层「服务商选择」三等分。
 - **外观模式视觉缩略图选择器（Settings → 外观）**：替代纯文字单选/分段——横向并排三张 `84×56px`（圆角 `9px`，`1px` 默认描边）迷你 CloudStorage 窗口缩略图：
@@ -223,15 +252,25 @@
 - **计数胶囊（侧栏底栏传输计数）**：`min 16×16px`、圆角 `8px`、`surface_inset` + `1px border`、`11px` `tabular-nums`，仅活跃数 > 0 时显示。
 - **格式语言微标（预览控制条）**：等宽 `11px`（`JSON` / `PNG` / `PDF` 等），`surface_inset` + `1px border` + 圆角 `4px`。
 
-### 3.5 右键菜单与下拉浮层（Menu / Popover / Tooltip）
-- **统一形状**（`ui::menu::popup / item / separator`）：`popover` 底、圆角 `9px`、内距 `4px`、`shadow_pop`（深色带顶边微光）；组标题 `11px` `faint_foreground`；条目高 `27–28px`、圆角 `6px`、图标 `14px` + 文案 `13px` + 右侧快捷键 `11px faint`；危险项置底前置分隔线，`danger` 色 + hover `danger_soft`；禁用项 `faint_foreground` 不可点。
+### 3.5 右键菜单、下拉浮层与原生菜单栏（对齐 Apple HIG · Menus）
+- **统一形状**（`ui::menu::popup / item / separator`）：`popover` 底、圆角 `9px`、内距 `4px`、`shadow_pop`（深色带顶边微光）；组标题 `11px` `500` `faint_foreground`；条目高 `27–28px`、圆角 `6px`、图标槽 `14px` + 文案 `13px` **Regular `400`**（仅每页条数当前勾选态与组标题用 `500`）；危险项置底前置分隔线，`danger` 色 + 高亮 `danger_soft`；禁用项 `faint_foreground` 不可点。**不设菜单底部教学提示条**（移除 `ui::menu::footer`）。
+- **Apple HIG 通用菜单规则**：
+  - **省略号（`…`）唯一准则**：凡需要用户输入或二次确认才能完成的动作一律带 `…`（`下载…`、`重命名…`、`复制到…`、`移动到…`、`删除…`、`新建目录…`、`上传文件…`、`上传文件夹…`、`添加账号…`、`修改账号信息…`、`设置…`、`命令面板…`、`跳转路径…`）；立即无弹窗执行的动作不带 `…`（`详情`、`获取地址`、`检查更新`、`关于 CloudStorage`、`刷新`、`隐藏/显示边栏`、`保存并上传`）。
+  - **对勾/图标基线对齐**：当菜单中任意项包含勾选标记（`✓`）或图标时，同级无图标项必须在左侧保留等宽 `14px` 空白占位槽，保证全部文案对齐在同一垂直基线上。
+  - **Pull-down vs Pop-up 触发图标**：动作下拉菜单（`上传 ▾`、`更多 ▾`）用单向下箭头 `chevron-down`；互斥状态选择菜单（状态条「每页条数」）用双向上下箭头 `chevrons-up-down`。
+  - **单焦点高亮联动**：同一时刻最多仅有一项高亮；鼠标移入（`on_hover`）同步更新键盘高亮索引 `menu_highlight` 并共用单一高亮底色，禁止鼠标悬停与键盘高亮同时亮两行。
 - **全应用 5 类弹出菜单**：
-  1. **对象右键菜单**（窗口坐标锚定，自动边缘夹紧）：顶部显示当前文件名或「已选 N 个对象」→ 固定 7 项：`详情`、`获取地址`、`下载`、`重命名 ↵`、`复制到`、`移动到` → 分隔线 → `删除 ⌘⌫`（danger）。遵循 Finder 右键语义：右键未选中行先收敛到该行；右键多选集合内行保持多选批量操作；再右键同行收起。
+  1. **对象右键菜单**（窗口坐标锚定，自动边缘夹紧；不显示顶部冗余对象名标题行、**不显示右侧键盘快捷键**）：按功能语义分组，固定 7 项：`详情` → 分隔线 → `获取地址`、`下载…` → 分隔线 → `重命名…`、`复制到…`、`移动到…` → 分隔线 → `删除…`（danger）。多选对象时「详情」「获取地址」「重命名…」置灰禁用；目录行禁用不适用项。遵循 Finder 右键语义：右键未选中行先收敛到该行；右键多选集合内行保持多选批量操作；再右键同行收起。
   2. **上传下拉菜单（`上传 ▾`）**：`上传文件… ⌘U`、`上传文件夹…`。
-  3. **工具栏更多菜单（`更多 ▾`）**：`新建目录…` → 分隔线 → `复制到…`、`移动到…` → 分隔线 → `删除 ⌘⌫`（danger）；无选中对象时对象类条目置灰禁用。
-  4. **每页条数菜单**：`50 / 100 / 200 / 500 条/页`，当前项左侧显示 `accent` 对勾并 `500` 加粗。
-  5. **面包屑折叠上级菜单（`…` 锚定）**：标题「折叠的上级目录」→ 被折叠祖先列表（`folder` 蓝图标 + 名称）→ 底部提示「点击跳转到对应目录」。
-- **行为**：同一时刻只展开一个菜单；点击外部或 `Esc` 关闭；键盘 `↑↓ / Enter / Space` 可操作。
+  3. **工具栏更多菜单（`更多 ▾`）**：`新建目录…` → 分隔线 → `复制到…`、`移动到…` → 分隔线 → `删除… ⌘⌫`（danger）；无选中对象时对象类条目置灰禁用。
+  4. **每页条数 Pop-up 菜单**（按钮配 `chevrons-up-down`）：`50 / 100 / 200 / 500 条/页`，当前项左侧显示 `accent` 对勾并 `500` 加粗，未选中项保留 `14px` 空白占位槽对齐文本。
+  5. **面包屑折叠上级菜单（`…` 锚定）**：标题「折叠的上级目录」→ 被折叠祖先列表（`folder` 蓝图标 + 名称），无底部教学文案。
+- **macOS 原生顶部菜单栏（`crates/desktop/src/main.rs`）**：
+  - **App 菜单**：`关于 CloudStorage`、`检查更新`（不带 `…`）→ 分隔线 → `设置…` → 分隔线 → 标准系统隐藏项（`隐藏 CloudStorage ⌘H`、`隐藏其他 ⌥⌘H`、`全部显示`，若 gpui 支持对应 OsAction/原生桥接则接入）→ 分隔线 → `退出 CloudStorage ⌘Q`。
+  - **显示菜单**：侧栏开关项随当前状态动态切换文案为 **「隐藏边栏」/「显示边栏」**（禁用静态「切换边栏」）。
+  - **传输菜单**：不与「对象」「显示」重复列上传/刷新；仅放置传输队列专属动作（动态切换「显示传输面板 / 隐藏传输面板」、以及「暂停全部传输」「继续全部传输」）。
+  - **窗口菜单**：包含标准 macOS 窗口命令（`最小化 ⌘M`、`缩放`、`前置全部窗口`），不再仅孤立重复「关闭窗口」。
+- **行为**：同一时刻只展开一个菜单；点击外部或 `Esc` 关闭并归还工作区焦点；键盘 `↑↓` 自动跳过禁用项、`Enter / Space` 触发高亮项。
 
 ### 3.6 Modal（通用弹层）
 - **骨架**：`overlay::mask` → `overlay::surface`（`popover` 底、圆角 `10px`、`shadow_modal`、阻断鼠标冒泡）→ Header（`p 16 18 10`，标题 `15px` `600` + 右侧 `24×24` 关闭）→ Body（`p 4 18 18`，gap `14px`）→ Footer（`surface_subtle` 底、顶 1px 发丝线、`p 11 18`，左状态/辅助信息，右动作按钮「取消在左、主动作在右」）。
