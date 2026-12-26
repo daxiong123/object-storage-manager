@@ -1,6 +1,6 @@
 cask "stratum" do
-  version "0.6.0"
-  sha256 :no_check
+  version "1.0.0"
+  sha256 "705404652cf22d144d526420c094a14e4cb3758da6f5df9cef006aca96f774eb"
 
   url "https://github.com/daxiong123/object-storage-manager/releases/download/v#{version}/Stratum-v#{version}-macos-arm64.zip"
   name "Stratum"
