@@ -328,7 +328,7 @@ impl WorkspaceView {
         let generation = self.preview_gen;
         let name = display_name(&key).to_string();
         let mut path = std::env::temp_dir();
-        path.push("CloudStorage");
+        path.push("Stratum");
         path.push("preview");
         path.push(format!(
             "{}-{}",
@@ -459,7 +459,7 @@ impl WorkspaceView {
         };
         let name = display_name(&key).to_string();
         let mut path = std::env::temp_dir();
-        path.push("CloudStorage");
+        path.push("Stratum");
         path.push("preview");
         path.push(format!(
             "{}-{}",

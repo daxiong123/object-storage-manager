@@ -78,7 +78,7 @@ impl TencentProvider {
         let test_mode = service_base.host_str() == Some("127.0.0.1")
             || service_base.host_str() == Some("localhost");
         let http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .http1_only()
@@ -89,7 +89,7 @@ impl TencentProvider {
         // 半开连接；上传由 body 进展看门狗负责（给上传设 read_timeout 会
         // 把超过 60 秒的大文件上传误判为超时）。
         let download_http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
             .http1_only()
@@ -97,7 +97,7 @@ impl TencentProvider {
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         let upload_http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .http1_only()
             .use_rustls_tls()

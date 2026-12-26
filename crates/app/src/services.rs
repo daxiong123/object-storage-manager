@@ -79,7 +79,7 @@ pub struct AppServices {
 }
 
 impl AppServices {
-    /// 打开默认位置（`~/Library/Application Support/CloudStorage/database.sqlite`）
+    /// 打开默认位置（`~/Library/Application Support/Stratum/database.sqlite`）
     /// 的数据库并创建 tokio 运行时。失败即报错（Fail Fast），由调用方决定退出。
     pub fn open() -> Result<Self, AppServicesError> {
         Self::open_at(default_db_path().map_err(AccountError::from)?)
@@ -88,7 +88,7 @@ impl AppServices {
     /// 指定数据库路径打开（测试与自定义数据目录用）。
     pub fn open_at(db_path: impl AsRef<Path>) -> Result<Self, AppServicesError> {
         let update_client = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| AppServicesError::UpdateClient(e.to_string()))?;

@@ -45,7 +45,7 @@ impl AliyunProvider {
         let test_mode = service_base.host_str() == Some("127.0.0.1")
             || service_base.host_str() == Some("localhost");
         let http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .http1_only()
@@ -56,7 +56,7 @@ impl AliyunProvider {
         // 上传的停滞由进展看门狗（with_stall_timeout）负责——不能给上传客户端
         // 设 read_timeout，否则超过 60 秒的大文件上传会被误杀。
         let download_http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
             .http1_only()
@@ -64,7 +64,7 @@ impl AliyunProvider {
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         let upload_http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .http1_only()
             .use_rustls_tls()

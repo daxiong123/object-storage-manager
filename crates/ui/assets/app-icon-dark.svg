@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <filter id="iconShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.44"/>
+    </filter>
+    <filter id="softShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+    <filter id="causticBlur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="28"/>
+    </filter>
+    <filter id="topHalo" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+
+    <clipPath id="clipSquircle"><path d="M 330.72,100.00 L 693.28,100.00 C 792.16,100.00 841.60,100.00 882.80,141.20 C 924.00,182.40 924.00,231.84 924.00,330.72 L 924.00,693.28 C 924.00,792.16 924.00,841.60 882.80,882.80 C 841.60,924.00 792.16,924.00 693.28,924.00 L 330.72,924.00 C 231.84,924.00 182.40,924.00 141.20,882.80 C 100.00,841.60 100.00,792.16 100.00,693.28 L 100.00,330.72 C 100.00,231.84 100.00,182.40 141.20,141.20 C 182.40,100.00 231.84,100.00 330.72,100.00 Z"/></clipPath>
+    <clipPath id="clipBot"><path d="M 480.27,516.36 Q 512.00,500.00 543.73,516.36 L 746.24,620.78 Q 768.00,632.00 746.24,643.22 L 543.73,747.64 Q 512.00,764.00 480.27,747.64 L 277.76,643.22 Q 256.00,632.00 277.76,620.78 Z"/></clipPath>
+    <clipPath id="clipMid"><path d="M 480.27,388.36 Q 512.00,372.00 543.73,388.36 L 746.24,492.78 Q 768.00,504.00 746.24,515.22 L 543.73,619.64 Q 512.00,636.00 480.27,619.64 L 277.76,515.22 Q 256.00,504.00 277.76,492.78 Z"/></clipPath>
+    <clipPath id="clipTop"><path d="M 480.27,260.36 Q 512.00,244.00 543.73,260.36 L 746.24,364.78 Q 768.00,376.00 746.24,387.22 L 543.73,491.64 Q 512.00,508.00 480.27,491.64 L 277.76,387.22 Q 256.00,376.00 277.76,364.78 Z"/></clipPath>
+
+    <!-- Dark macOS anodized space-graphite tile (aligned with design.md #1A1A1D / #232327) -->
+    <linearGradient id="bgDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#282931"/>
+      <stop offset="52%" stop-color="#1A1B20"/>
+      <stop offset="100%" stop-color="#101115"/>
+    </linearGradient>
+    <radialGradient id="topSheen" cx="50%" cy="12%" r="64%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blueAmbient" cx="50%" cy="44%" r="46%">
+      <stop offset="0%" stop-color="#4D90F0" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#186FE8" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#186FE8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="darkRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+
+    <!-- LAYER 1: Bottom Deep Carbon-Titanium Anchor (crisp gunmetal bevel so it stands out cleanly on dark tile) -->
+    <linearGradient id="botFace" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#3E414F"/>
+      <stop offset="55%" stop-color="#282A34"/>
+      <stop offset="100%" stop-color="#1C1E26"/>
+    </linearGradient>
+    <linearGradient id="botSide" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1B1D25"/>
+      <stop offset="46%" stop-color="#464A5B"/>
+      <stop offset="54%" stop-color="#333745"/>
+      <stop offset="100%" stop-color="#14151B"/>
+    </linearGradient>
+    <linearGradient id="botRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="60%" stop-color="#B0B8CE" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+    </linearGradient>
+
+    <!-- LAYER 2: Middle Frosted Titanium-Silver Glass (preserves Concept 2's iconic bright mid-layer contrast!) -->
+    <linearGradient id="midFace" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#F2F6FF" stop-opacity="0.46"/>
+      <stop offset="52%" stop-color="#C6D4EC" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#8FA4C8" stop-opacity="0.26"/>
+    </linearGradient>
+    <linearGradient id="midSide" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7688A8" stop-opacity="0.72"/>
+      <stop offset="46%" stop-color="#F0F5FF" stop-opacity="0.92"/>
+      <stop offset="54%" stop-color="#C8D7F0" stop-opacity="0.84"/>
+      <stop offset="100%" stop-color="#5B6E90" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="midRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#D2E2FA" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#EBF3FF" stop-opacity="0.78"/>
+    </linearGradient>
+
+    <!-- LAYER 3: Top Sapphire Optical Glass (Dark-mode tuned luminous macOS Blue #4D90F0) -->
+    <linearGradient id="topFace" x1="0.12" y1="0" x2="0.88" y2="1">
+      <stop offset="0%" stop-color="#88C6FF" stop-opacity="0.94"/>
+      <stop offset="46%" stop-color="#3686F5" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#175CC9" stop-opacity="0.94"/>
+    </linearGradient>
+    <linearGradient id="topSpec" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.50"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.07"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#B0D8FF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="topSide" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1A60CE"/>
+      <stop offset="45%" stop-color="#8BCAFF"/>
+      <stop offset="50%" stop-color="#CBE6FF"/>
+      <stop offset="55%" stop-color="#5AA5FA"/>
+      <stop offset="100%" stop-color="#124AB0"/>
+    </linearGradient>
+    <linearGradient id="topRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="50%" stop-color="#BCE0FF" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#F2F8FF" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+
+  <g filter="url(#iconShadow)">
+    <path d="M 330.72,100.00 L 693.28,100.00 C 792.16,100.00 841.60,100.00 882.80,141.20 C 924.00,182.40 924.00,231.84 924.00,330.72 L 924.00,693.28 C 924.00,792.16 924.00,841.60 882.80,882.80 C 841.60,924.00 792.16,924.00 693.28,924.00 L 330.72,924.00 C 231.84,924.00 182.40,924.00 141.20,882.80 C 100.00,841.60 100.00,792.16 100.00,693.28 L 100.00,330.72 C 100.00,231.84 100.00,182.40 141.20,141.20 C 182.40,100.00 231.84,100.00 330.72,100.00 Z" fill="url(#bgDark)"/>
+  </g>
+
+  <g clip-path="url(#clipSquircle)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#topSheen)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#blueAmbient)"/>
+
+    <!-- Ground shadow -->
+    <ellipse cx="512" cy="726" rx="224" ry="68" fill="#000000" opacity="0.72" filter="url(#softShadow)"/>
+
+    <!-- LAYER 1: Bottom Carbon-Titanium Anchor -->
+    <g>
+      <path d="M 266.88,632.00 Q 266.88,637.61 277.76,643.22 L 480.27,747.64 Q 512.00,764.00 543.73,747.64 L 746.24,643.22 Q 757.12,637.61 757.12,632.00 L 757.12,656.00 Q 757.12,661.61 746.24,667.22 L 543.73,771.64 Q 512.00,788.00 480.27,771.64 L 277.76,667.22 Q 266.88,661.61 266.88,656.00 Z" fill="url(#botSide)"/>
+      <path d="M 480.27,516.36 Q 512.00,500.00 543.73,516.36 L 746.24,620.78 Q 768.00,632.00 746.24,643.22 L 543.73,747.64 Q 512.00,764.00 480.27,747.64 L 277.76,643.22 Q 256.00,632.00 277.76,620.78 Z" fill="url(#botFace)"/>
+      <g clip-path="url(#clipBot)">
+        <ellipse cx="512" cy="626" rx="178" ry="68" fill="#050609" opacity="0.54" filter="url(#softShadow)"/>
+      </g>
+      <path d="M 480.27,516.36 Q 512.00,500.00 543.73,516.36 L 746.24,620.78 Q 768.00,632.00 746.24,643.22 L 543.73,747.64 Q 512.00,764.00 480.27,747.64 L 277.76,643.22 Q 256.00,632.00 277.76,620.78 Z" fill="none" stroke="url(#botRim)" stroke-width="2.2"/>
+    </g>
+
+    <!-- LAYER 2: Middle Frosted Titanium-Silver Glass -->
+    <g>
+      <ellipse cx="512" cy="552" rx="194" ry="62" fill="#05070C" opacity="0.46" filter="url(#softShadow)"/>
+      <path d="M 266.88,504.00 Q 266.88,509.61 277.76,515.22 L 480.27,619.64 Q 512.00,636.00 543.73,619.64 L 746.24,515.22 Q 757.12,509.61 757.12,504.00 L 757.12,528.00 Q 757.12,533.61 746.24,539.22 L 543.73,643.64 Q 512.00,660.00 480.27,643.64 L 277.76,539.22 Q 266.88,533.61 266.88,528.00 Z" fill="url(#midSide)"/>
+      <path d="M 480.27,388.36 Q 512.00,372.00 543.73,388.36 L 746.24,492.78 Q 768.00,504.00 746.24,515.22 L 543.73,619.64 Q 512.00,636.00 480.27,619.64 L 277.76,515.22 Q 256.00,504.00 277.76,492.78 Z" fill="url(#midFace)"/>
+      <g clip-path="url(#clipMid)">
+        <line x1="448.0" y1="405.0" x2="704.0" y2="537.0" stroke="rgba(220,234,255,0.16)" stroke-width="1.3"/>
+    <line x1="576.0" y1="405.0" x2="320.0" y2="537.0" stroke="rgba(220,234,255,0.16)" stroke-width="1.3"/>
+    <line x1="384.0" y1="438.0" x2="640.0" y2="570.0" stroke="rgba(220,234,255,0.16)" stroke-width="1.3"/>
+    <line x1="640.0" y1="438.0" x2="384.0" y2="570.0" stroke="rgba(220,234,255,0.16)" stroke-width="1.3"/>
+    <line x1="320.0" y1="471.0" x2="576.0" y2="603.0" stroke="rgba(220,234,255,0.16)" stroke-width="1.3"/>
+    <line x1="704.0" y1="471.0" x2="448.0" y2="603.0" stroke="rgba(220,234,255,0.16)" stroke-width="1.3"/>
+        <!-- Sapphire blue caustic refraction from top plate -->
+        <ellipse cx="512" cy="502" rx="168" ry="64" fill="#4D90F0" opacity="0.34" filter="url(#causticBlur)"/>
+      </g>
+      <path d="M 480.27,388.36 Q 512.00,372.00 543.73,388.36 L 746.24,492.78 Q 768.00,504.00 746.24,515.22 L 543.73,619.64 Q 512.00,636.00 480.27,619.64 L 277.76,515.22 Q 256.00,504.00 277.76,492.78 Z" fill="none" stroke="url(#midRim)" stroke-width="2.4"/>
+    </g>
+
+    <!-- LAYER 3: Top Sapphire Optical Glass -->
+    <g>
+      <path d="M 266.88,376.00 Q 266.88,370.39 277.76,364.78 L 480.27,260.36 Q 512.00,244.00 543.73,260.36 L 746.24,364.78 Q 757.12,370.39 757.12,376.00 L 757.12,400.00 Q 757.12,405.61 746.24,411.22 L 543.73,515.64 Q 512.00,532.00 480.27,515.64 L 277.76,411.22 Q 266.88,405.61 266.88,400.00 L 266.88,376.00 Z" fill="#4D90F0" opacity="0.24" filter="url(#topHalo)"/>
+      <ellipse cx="512" cy="424" rx="175" ry="54" fill="#0A1A36" opacity="0.36" filter="url(#softShadow)"/>
+      <path d="M 266.88,376.00 Q 266.88,381.61 277.76,387.22 L 480.27,491.64 Q 512.00,508.00 543.73,491.64 L 746.24,387.22 Q 757.12,381.61 757.12,376.00 L 757.12,400.00 Q 757.12,405.61 746.24,411.22 L 543.73,515.64 Q 512.00,532.00 480.27,515.64 L 277.76,411.22 Q 266.88,405.61 266.88,400.00 Z" fill="url(#topSide)"/>
+      <path d="M 480.27,260.36 Q 512.00,244.00 543.73,260.36 L 746.24,364.78 Q 768.00,376.00 746.24,387.22 L 543.73,491.64 Q 512.00,508.00 480.27,491.64 L 277.76,387.22 Q 256.00,376.00 277.76,364.78 Z" fill="url(#topFace)"/>
+      <g clip-path="url(#clipTop)">
+        <line x1="448.0" y1="277.0" x2="704.0" y2="409.0" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/>
+    <line x1="576.0" y1="277.0" x2="320.0" y2="409.0" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/>
+    <line x1="384.0" y1="310.0" x2="640.0" y2="442.0" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/>
+    <line x1="640.0" y1="310.0" x2="384.0" y2="442.0" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/>
+    <line x1="320.0" y1="343.0" x2="576.0" y2="475.0" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/>
+    <line x1="704.0" y1="343.0" x2="448.0" y2="475.0" stroke="rgba(255,255,255,0.24)" stroke-width="1.4"/>
+        <path d="M 480.27,260.36 Q 512.00,244.00 543.73,260.36 L 746.24,364.78 Q 768.00,376.00 746.24,387.22 L 543.73,491.64 Q 512.00,508.00 480.27,491.64 L 277.76,387.22 Q 256.00,376.00 277.76,364.78 Z" fill="url(#topSpec)"/>
+        <path d="M 485.86,265.45 Q 512.00,252.00 538.14,265.45 L 735.07,366.78 Q 753.00,376.00 735.07,385.22 L 538.14,486.55 Q 512.00,500.00 485.86,486.55 L 288.93,385.22 Q 271.00,376.00 288.93,366.78 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.2"/>
+      </g>
+      <path d="M 480.27,260.36 Q 512.00,244.00 543.73,260.36 L 746.24,364.78 Q 768.00,376.00 746.24,387.22 L 543.73,491.64 Q 512.00,508.00 480.27,491.64 L 277.76,387.22 Q 256.00,376.00 277.76,364.78 Z" fill="none" stroke="url(#topRim)" stroke-width="2.6"/>
+    </g>
+
+    <path d="M 331.60,102.00 L 692.40,102.00 C 790.80,102.00 840.00,102.00 881.00,143.00 C 922.00,184.00 922.00,233.20 922.00,331.60 L 922.00,692.40 C 922.00,790.80 922.00,840.00 881.00,881.00 C 840.00,922.00 790.80,922.00 692.40,922.00 L 331.60,922.00 C 233.20,922.00 184.00,922.00 143.00,881.00 C 102.00,840.00 102.00,790.80 102.00,692.40 L 102.00,331.60 C 102.00,233.20 102.00,184.00 143.00,143.00 C 184.00,102.00 233.20,102.00 331.60,102.00 Z" fill="none" stroke="url(#darkRim)" stroke-width="2.5"/>
+  </g>
+</svg>

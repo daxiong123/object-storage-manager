@@ -1,4 +1,4 @@
-# CloudStorage
+# Stratum
 
 **一款专为 macOS 打造的原生对象存储工作台** —— 一个窗口里管好七牛 Kodo、阿里云 OSS 与腾讯云 COS。
 
@@ -18,19 +18,19 @@
 ### Homebrew（推荐）
 
 ```bash
-brew install --cask daxiong123/tap/cloudstorage
+brew install --cask daxiong123/tap/stratum
 ```
 
 升级：
 
 ```bash
 brew update
-brew upgrade --cask daxiong123/tap/cloudstorage
+brew upgrade --cask daxiong123/tap/stratum
 ```
 
 ### 手动下载
 
-从 [GitHub Releases](https://github.com/daxiong123/object-storage-manager/releases) 下载 `CloudStorage-v<版本>-macos-arm64.zip`，解压后把 `CloudStorage.app` 拖进「应用程序」。
+从 [GitHub Releases](https://github.com/daxiong123/object-storage-manager/releases) 下载 `Stratum-v<版本>-macos-arm64.zip`，解压后把 `Stratum.app` 拖进「应用程序」。
 
 ### 首次启动被 Gatekeeper 拦下
 
@@ -40,7 +40,7 @@ brew upgrade --cask daxiong123/tap/cloudstorage
 - 只移除本应用的隔离属性：
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/CloudStorage.app"
+xattr -dr com.apple.quarantine "/Applications/Stratum.app"
 ```
 
 请只对通过上面两个渠道获取的安装包执行该命令。
@@ -48,11 +48,11 @@ xattr -dr com.apple.quarantine "/Applications/CloudStorage.app"
 ### 卸载
 
 ```bash
-brew uninstall --cask cloudstorage   # 只卸载应用
-brew zap cloudstorage                # 连配置与缓存一起清理
+brew uninstall --cask stratum   # 只卸载应用
+brew zap stratum                # 连配置与缓存一起清理
 ```
 
-应用数据默认保留在 `~/Library/Application Support/CloudStorage/`。
+应用数据默认保留在 `~/Library/Application Support/Stratum/`（首次从旧版 `CloudStorage` 升级会自动迁移账号库与设置）。
 
 ## 快速上手
 
@@ -125,7 +125,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 
 **上传大小上限**限制的是**本地文件上传**（⌘U 上传文件、上传文件夹、Finder 拖放、⌘S 保存编辑后的文本）：超过上限的文件不会被加入队列，状态条会点名是哪些文件。`0` 表示不限制（默认）。云端复制 / 移动 / 重命名不受此限制。可设置的最大值是 **5119 MB**——必须小于 5 GB，因为 5 GB 是腾讯云 COS 简单上传的硬性上限。
 
-设置写入 `~/Library/Application Support/CloudStorage/settings.json`；文件损坏会显式报错，不会静默重置。
+设置写入 `~/Library/Application Support/Stratum/settings.json`；文件损坏会显式报错，不会静默重置。
 
 ### 自动更新
 
@@ -169,7 +169,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 ## 已知边界
 
 - **签名与公证**：发布包目前是 ad-hoc 签名，尚未用 Developer ID 签名与公证
-- **Bundle ID 仍是占位值** `com.example.cloudstorage`（Keychain service 名同源，定稿后统一替换）
+- **已定稿 Bundle ID** `io.stratum.app`（Keychain service 名为 `io.stratum.app.credentials`，从旧版 `CloudStorage` 升级会自动兼容迁移）
 - 系统通知（UserNotifications）尚未接入；自动更新已接入并支持 ad-hoc 签名构建（不依赖 Developer ID / 公证），首次启动仍可能被 Gatekeeper 拦下（见上）
 - `crates/preview` 与 `crates/common` 目前是占位 crate，尚无实现
 - 七牛：**断点续传明确不做**；上传域名已按 Bucket 解析；拖出到 Finder 未做
@@ -180,7 +180,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 
 ```text
 crates/
-  desktop/          macOS App 入口（二进制名 CloudStorage，含菜单栏定义）
+  desktop/          macOS App 入口（二进制名 Stratum，含菜单栏定义）
   ui/               GPUI 视图、设计 token、主题、Action 与快捷键
   app/              Application Services：账号编排与 Provider 构建
   domain/           Domain Models（Account / Bucket / CloudObject / ListingEntry）
@@ -202,7 +202,7 @@ docs/
   notes/tencent-cos-api-notes.md 腾讯云 COS 签名 v5、端点、错误码与目录语义
 
 scripts/build-app.sh            构建 + 打包 .app + 生成 icns + 签名 + 出 zip
-Casks/cloudstorage.rb           Homebrew cask 定义
+Casks/stratum.rb                Homebrew cask 定义
 ```
 
 主 UI 用 GPUI 与 gpui-component；Keychain、Quick Look、`NSWorkspace`、系统事件等系统级能力直接调用 macOS 框架，不重复实现。上传下载全程流式，大文件不进 `Vec<u8>`。
@@ -250,15 +250,15 @@ OSM_PREVIEW_VIEW=search cargo run -p object-storage-desktop --example view_previ
 ./scripts/build-app.sh --no-build   # 用现有二进制重新打包
 ```
 
-脚本会组装 `dist/CloudStorage.app`（Info.plist + 由 `app-icon.png` 生成的 `.icns`）、做代码签名、打成 `dist/CloudStorage-v<版本>-macos-arm64.zip`，并生成自动更新清单 `dist/latest.json`（同时输出 sha256 供 cask 使用）。有证书时设置 `CODESIGN_IDENTITY` 与 `NOTARY_PROFILE` 走 Developer ID 签名 + 公证 + Staple；默认不设环境变量时仍为 ad-hoc 签名，但 zip 与 `latest.json` 照常产出，应用内自动更新可用（不要求 Developer ID；首次启动可能被 Gatekeeper 拦下，见上），cask 不声明 `auto_updates`。发布 GitHub Release 时上传 zip、`latest.json` 与 cask 所需资产。cask 定义在 [`Casks/cloudstorage.rb`](Casks/cloudstorage.rb)，通过 `daxiong123/homebrew-tap` 分发。
+脚本会组装 `dist/Stratum.app`（Info.plist + 由 `app-icon-light.png` / `app-icon-dark.png` 编译的浅/深双模 `Assets.car` 与 `AppIcon.icns`）、做代码签名、打成 `dist/Stratum-v<版本>-macos-arm64.zip`，并生成自动更新清单 `dist/latest.json`（同时输出 sha256 供 cask 使用）。有证书时设置 `CODESIGN_IDENTITY` 与 `NOTARY_PROFILE` 走 Developer ID 签名 + 公证 + Staple；默认不设环境变量时仍为 ad-hoc 签名，但 zip 与 `latest.json` 照常产出，应用内自动更新可用（不要求 Developer ID；首次启动可能被 Gatekeeper 拦下，见上），cask 不声明 `auto_updates`。发布 GitHub Release 时上传 zip、`latest.json` 与 cask 所需资产。cask 定义在 [`Casks/stratum.rb`](Casks/stratum.rb)，通过 `daxiong123/homebrew-tap` 分发。
 
 ## 数据与安全
 
 | 内容 | 位置 |
 |---|---|
-| 账号元数据、传输任务、`settings.json` | `~/Library/Application Support/CloudStorage/` |
-| 缩略图、预览与临时下载缓存 | `~/Library/Caches/<bundle-id>/` |
-| Secret Key | macOS Keychain（`service = com.example.cloudstorage.credentials`，`account = <账号 UUID>`） |
+| 账号元数据、传输任务、`settings.json` | `~/Library/Application Support/Stratum/` |
+| 缩略图、预览与临时下载缓存 | `~/Library/Caches/io.stratum.app/` |
+| Secret Key | macOS Keychain（`service = io.stratum.app.credentials`，`account = <账号 UUID>`） |
 
 - SQLite 表里**没有** Secret 列，并有回归测试把守；日志与错误信息不输出 Secret
 - Keychain 条目缺失时报错暴露，不静默降级

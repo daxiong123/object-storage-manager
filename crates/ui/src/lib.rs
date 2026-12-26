@@ -29,8 +29,19 @@ pub use settings_modal::SettingsModal;
 pub use theme::observe_appearance;
 pub use workspace::WorkspaceView;
 
-/// 应用图标（512px PNG，构建期嵌入）。「关于」弹层与 Dock/Finder 图标共用同一来源。
-pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon.png");
+/// 应用图标（1024px 浅色/深色双模 PNG，构建期嵌入）。
+/// 「关于」弹层与运行时 Dock 图标按当前外观模式共用同一来源。
+pub const APP_ICON_LIGHT_PNG: &[u8] = include_bytes!("../assets/app-icon-light.png");
+pub const APP_ICON_DARK_PNG: &[u8] = include_bytes!("../assets/app-icon-dark.png");
+
+/// 按当前外观模式返回对应应用图标 PNG 字节。
+pub fn app_icon_png(is_dark: bool) -> &'static [u8] {
+    if is_dark {
+        APP_ICON_DARK_PNG
+    } else {
+        APP_ICON_LIGHT_PNG
+    }
+}
 
 /// 应用初始化（在 gpui_component::init 之后调用）。
 pub fn init(cx: &mut gpui::App) {

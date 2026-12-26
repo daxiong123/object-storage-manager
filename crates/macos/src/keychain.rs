@@ -18,10 +18,13 @@ use security_framework::passwords::{
 use security_framework_sys::base::errSecItemNotFound;
 use thiserror::Error;
 
-/// Keychain service 名（spec §19 建议 `com.<company>.<app>.credentials`）。
+/// Keychain service 名（spec §19：`io.stratum.app.credentials`）。
 ///
-/// 集中在一处常量：Bundle ID 定稿后只改这里。
-pub const KEYCHAIN_SERVICE: &str = "com.example.cloudstorage.credentials";
+/// 集中在一处常量：与 Bundle ID 保持一致。
+pub const KEYCHAIN_SERVICE: &str = "io.stratum.app.credentials";
+
+/// 更名（CloudStorage → Stratum）前的旧 Keychain service 名，用于老账号平滑迁移。
+pub const LEGACY_KEYCHAIN_SERVICE: &str = "com.example.cloudstorage.credentials";
 
 #[derive(Debug, Error)]
 pub enum KeychainError {
@@ -54,20 +57,34 @@ pub enum KeychainError {
 #[derive(Debug, Clone)]
 pub struct KeychainCredentialStore {
     service: String,
+    legacy_service: Option<String>,
 }
 
 impl KeychainCredentialStore {
-    /// 生产实例：使用 `KEYCHAIN_SERVICE`
+    /// 生产实例：使用 `KEYCHAIN_SERVICE`，读不到时自动回退旧 service 并迁入新 service
     pub fn new() -> Self {
         Self {
             service: KEYCHAIN_SERVICE.to_string(),
+            legacy_service: Some(LEGACY_KEYCHAIN_SERVICE.to_string()),
         }
     }
 
-    /// 自定义 service（测试 / 多租户场景）
+    /// 自定义 service（测试 / 多租户场景，不做旧 service 回退）
     pub fn with_service(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),
+            legacy_service: None,
+        }
+    }
+
+    /// 自定义新/旧 service（测试迁移路径用）
+    pub fn with_legacy_service(
+        service: impl Into<String>,
+        legacy_service: impl Into<String>,
+    ) -> Self {
+        Self {
+            service: service.into(),
+            legacy_service: Some(legacy_service.into()),
         }
     }
 
@@ -82,7 +99,8 @@ impl KeychainCredentialStore {
         })
     }
 
-    /// 读取 Secret；`Ok(None)` = 条目不存在（errSecItemNotFound 归一化为正常分支）
+    /// 读取 Secret；`Ok(None)` = 条目不存在（errSecItemNotFound 归一化为正常分支）。
+    /// 若配置了 `legacy_service` 且新 service 未命中，会尝试从旧 service 读取并顺手写入新 service。
     pub fn load(&self, account: &str) -> Result<Option<String>, KeychainError> {
         match get_generic_password(&self.service, account) {
             Ok(bytes) => String::from_utf8(bytes)
@@ -91,7 +109,29 @@ impl KeychainCredentialStore {
                     service: self.service.clone(),
                     account: account.to_string(),
                 }),
-            Err(e) if e.code() == errSecItemNotFound => Ok(None),
+            Err(e) if e.code() == errSecItemNotFound => {
+                let Some(legacy) = &self.legacy_service else {
+                    return Ok(None);
+                };
+                match get_generic_password(legacy, account) {
+                    Ok(bytes) => {
+                        let secret =
+                            String::from_utf8(bytes).map_err(|_| KeychainError::Corrupt {
+                                service: legacy.clone(),
+                                account: account.to_string(),
+                            })?;
+                        // 尽力迁入新 service（不删除旧条目以保留回退安全；失败不阻断本次读取）
+                        let _ = set_generic_password(&self.service, account, secret.as_bytes());
+                        Ok(Some(secret))
+                    }
+                    Err(e) if e.code() == errSecItemNotFound => Ok(None),
+                    Err(source) => Err(KeychainError::Read {
+                        service: legacy.clone(),
+                        account: account.to_string(),
+                        source,
+                    }),
+                }
+            }
             Err(source) => Err(KeychainError::Read {
                 service: self.service.clone(),
                 account: account.to_string(),
@@ -100,17 +140,35 @@ impl KeychainCredentialStore {
         }
     }
 
-    /// 删除 Secret；`Ok(false)` = 条目本来就不存在（幂等）
+    /// 删除 Secret；`Ok(false)` = 条目本来就不存在（幂等）。
+    /// 若配置了 `legacy_service`，会一并清理旧 service 中的同名条目。
     pub fn delete(&self, account: &str) -> Result<bool, KeychainError> {
-        match delete_generic_password(&self.service, account) {
-            Ok(()) => Ok(true),
-            Err(e) if e.code() == errSecItemNotFound => Ok(false),
-            Err(source) => Err(KeychainError::Delete {
-                service: self.service.clone(),
-                account: account.to_string(),
-                source,
-            }),
-        }
+        let deleted_new = match delete_generic_password(&self.service, account) {
+            Ok(()) => true,
+            Err(e) if e.code() == errSecItemNotFound => false,
+            Err(source) => {
+                return Err(KeychainError::Delete {
+                    service: self.service.clone(),
+                    account: account.to_string(),
+                    source,
+                });
+            }
+        };
+        let deleted_legacy = match &self.legacy_service {
+            Some(legacy) => match delete_generic_password(legacy, account) {
+                Ok(()) => true,
+                Err(e) if e.code() == errSecItemNotFound => false,
+                Err(source) => {
+                    return Err(KeychainError::Delete {
+                        service: legacy.clone(),
+                        account: account.to_string(),
+                        source,
+                    });
+                }
+            },
+            None => false,
+        };
+        Ok(deleted_new || deleted_legacy)
     }
 }
 
@@ -174,5 +232,36 @@ mod tests {
         assert_eq!(store.load(&account).unwrap().as_deref(), Some(""));
 
         store.delete(&account).unwrap();
+    }
+
+    /// 旧 service（CloudStorage）已有条目时，新 service 读取应平滑回退并迁入，删除时双边清理。
+    #[test]
+    fn keychain_migrates_from_legacy_service_and_cleans_both_on_delete() {
+        let account = unique_account("migrate");
+        let legacy_svc = format!("io.stratum.test.legacy.{}", process::id());
+        let new_svc = format!("io.stratum.test.new.{}", process::id());
+
+        let legacy_only = KeychainCredentialStore::with_service(&legacy_svc);
+        let new_only = KeychainCredentialStore::with_service(&new_svc);
+        let store = KeychainCredentialStore::with_legacy_service(&new_svc, &legacy_svc);
+
+        legacy_only.save(&account, "legacy-secret").unwrap();
+        assert_eq!(new_only.load(&account).unwrap(), None);
+
+        // 读取时命中旧条目，并顺手写入新 service
+        assert_eq!(
+            store.load(&account).unwrap().as_deref(),
+            Some("legacy-secret")
+        );
+        assert_eq!(
+            new_only.load(&account).unwrap().as_deref(),
+            Some("legacy-secret")
+        );
+
+        // 删除时清理新旧两条
+        assert!(store.delete(&account).unwrap());
+        assert_eq!(new_only.load(&account).unwrap(), None);
+        assert_eq!(legacy_only.load(&account).unwrap(), None);
+        assert!(!store.delete(&account).unwrap());
     }
 }

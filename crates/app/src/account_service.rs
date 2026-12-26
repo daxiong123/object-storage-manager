@@ -37,7 +37,7 @@ pub enum AccountError {
     Clock(String),
     #[error(
         "添加账号失败：SQLite 写入失败（{sqlite}）；且 Keychain 补偿清理也失败（{cleanup}）。\
-         请手动删除 Keychain 中 service=com.example.cloudstorage.credentials account={account} 的条目"
+         请手动删除 Keychain 中 service=io.stratum.app.credentials account={account} 的条目"
     )]
     AddRollbackCompromised {
         account: String,
@@ -46,7 +46,7 @@ pub enum AccountError {
     },
     #[error(
         "修改账号失败：SQLite 写入失败（{sqlite}）；且 Keychain 回滚也失败（{rollback}）。\
-         请检查 service=com.example.cloudstorage.credentials account={account} 的条目"
+         请检查 service=io.stratum.app.credentials account={account} 的条目"
     )]
     UpdateRollbackCompromised {
         account: String,

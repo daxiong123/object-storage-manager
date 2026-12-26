@@ -58,7 +58,7 @@ unsafe fn ns_image_from_png(png: &[u8]) -> Result<*mut Object, String> {
 /// `NSAboutPanelOptionApplicationVersion` 与 `NSAboutPanelOptionVersion` 在两个位置上
 /// 各显示一份，这里都给同一个值，避免出现「版本号 X / 构建号空」的缺口。
 ///
-/// `icon_png` 是应用图标的 PNG 字节（一般传 `APP_ICON_PNG`）。**必须显式传**：
+/// `icon_png` 是应用图标的 PNG 字节（一般按当前主题传 `app_icon_png(is_dark)`）。**必须显式传**：
 /// 面板默认从 bundle 的 `Info.plist` 取图标，开发期（`cargo run`）是裸二进制、
 /// 没有 bundle，会显示系统通用图标——那正是「图标不是真实图标」的原因。
 pub fn show_about_panel(
@@ -92,8 +92,30 @@ pub fn show_about_panel(
             let icon = ns_image_from_png(png)?;
             let key = ns_string("ApplicationIcon")?;
             let _: () = msg_send![dict, setObject: icon forKey: key];
+            let _: () = msg_send![icon, release];
         }
         let _: () = msg_send![app, orderFrontStandardAboutPanelWithOptions: dict];
+        Ok(())
+    }
+}
+
+/// 更新运行中应用的 Dock 图标（`NSApplication.setApplicationIconImage:`）。
+///
+/// 用于跟随外观模式（浅色 / 深色 / 跟随系统）实时切换应用图标。
+/// 必须在主线程调用；非主线程或尚未初始化 `NSApplication` 时静默跳过。
+pub fn set_application_icon(icon_png: &[u8]) -> Result<(), String> {
+    unsafe {
+        let is_main: bool = msg_send![class!(NSThread), isMainThread];
+        if !is_main {
+            return Ok(());
+        }
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return Ok(());
+        }
+        let icon = ns_image_from_png(icon_png)?;
+        let _: () = msg_send![app, setApplicationIconImage: icon];
+        let _: () = msg_send![icon, release];
         Ok(())
     }
 }

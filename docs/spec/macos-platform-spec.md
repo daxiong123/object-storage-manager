@@ -765,14 +765,14 @@ com.<company>.<app>
 例如：
 
 ```text
-com.example.cloudstorage
+io.stratum.app
 ```
 
 Keychain Item：
 
 ```text
 service:
-com.example.cloudstorage.credentials
+io.stratum.app.credentials
 
 account:
 <account_uuid>
@@ -1137,7 +1137,7 @@ lipo
 必须构建：
 
 ```text
-CloudStorage.app
+Stratum.app
 ```
 
 标准 macOS App Bundle。
@@ -1279,7 +1279,7 @@ DMG
 用户打开：
 
 ```text
-CloudStorage
+Stratum
         ↓
 Applications
 ```

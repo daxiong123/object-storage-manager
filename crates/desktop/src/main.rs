@@ -21,7 +21,7 @@ fn main() {
     let services = match AppServices::open() {
         Ok(services) => Arc::new(services),
         Err(e) => {
-            eprintln!("CloudStorage 启动失败：{e}");
+            eprintln!("Stratum 启动失败：{e}");
             std::process::exit(1);
         }
     };

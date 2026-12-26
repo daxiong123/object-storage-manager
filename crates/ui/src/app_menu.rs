@@ -145,8 +145,8 @@ pub fn set_app_menus(cx: &mut gpui::App, state: AppMenuState, app_name: &str) {
     cx.set_menus(build_app_menus(state, app_name));
 }
 
-/// 应用名：取 bundle 名（`CloudStorage`），测试/预览下回退到同一常量。
-pub const APP_NAME: &str = "CloudStorage";
+/// 应用名：取 bundle 名（`Stratum`），测试/预览下回退到同一常量。
+pub const APP_NAME: &str = "Stratum";
 
 /// 传输抽屉/侧栏开关这类「纯 UI 状态」变化也需要重建菜单；
 /// 该函数把当前状态映射成菜单并写入，调用方负责判等去重。
@@ -207,14 +207,7 @@ mod tests {
         assert_eq!(
             got,
             [
-                "CloudStorage",
-                "文件",
-                "编辑",
-                "显示",
-                "对象",
-                "传输",
-                "窗口",
-                "帮助"
+                "Stratum", "文件", "编辑", "显示", "对象", "传输", "窗口", "帮助"
             ]
         );
     }
@@ -369,7 +362,7 @@ mod tests {
             ("对象", "上传文件…"),
             ("对象", "上传文件夹…"),
             ("对象", "删除…"),
-            ("CloudStorage", "设置…"),
+            ("Stratum", "设置…"),
         ] {
             assert!(
                 action_names(&menus, group).contains(&item.to_string()),
@@ -378,7 +371,7 @@ mod tests {
         }
         // 立即执行：不带 …（尤其「检查更新」）
         for (group, item) in [
-            ("CloudStorage", "检查更新"),
+            ("Stratum", "检查更新"),
             ("显示", "刷新"),
             ("对象", "保存并上传"),
         ] {
@@ -387,7 +380,7 @@ mod tests {
                 "「{group} / {item}」不应带省略号"
             );
         }
-        assert!(names(&menus[0]).contains(&"关于 CloudStorage".to_string()));
+        assert!(names(&menus[0]).contains(&"关于 Stratum".to_string()));
     }
 
     #[test]
@@ -396,16 +389,16 @@ mod tests {
         assert_eq!(
             names(&menus[0]),
             [
-                "关于 CloudStorage",
+                "关于 Stratum",
                 "检查更新",
                 "—",
                 "设置…",
                 "—",
-                "隐藏 CloudStorage",
+                "隐藏 Stratum",
                 "隐藏其他",
                 "全部显示",
                 "—",
-                "退出 CloudStorage",
+                "退出 Stratum",
             ]
         );
         assert_eq!(
