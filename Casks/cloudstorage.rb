@@ -1,6 +1,6 @@
 cask "cloudstorage" do
-  version "0.5.2"
-  sha256 "4a41d2143abb0707b97ce65fa934ab49846db9b0d4145319da1db78e61e156d1"
+  version "0.6.0"
+  sha256 "a92953658d6e09f2438294ff405768cb8cd2223296d32022b3aa6a0189dfc656"
 
   url "https://github.com/daxiong123/object-storage-manager/releases/download/v#{version}/CloudStorage-v#{version}-macos-arm64.zip"
   name "CloudStorage"
