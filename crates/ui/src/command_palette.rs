@@ -1,4 +1,4 @@
-//! 命令面板（⌘K，规范 §22）。
+//! 命令面板（⌘K，规范 §22，设计稿 §08）。
 //!
 //! 过滤、虚拟列表、键盘导航与无障碍语义由 GPUI Kit `Command` 提供；
 //! 本层只保留应用命令及动态 Bucket 跳转的编排。
@@ -7,21 +7,29 @@ use std::rc::Rc;
 
 use gpui::{
     Action, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    px,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString, Styled as _, Window,
+    deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, command::Command, command::CommandItem, command::CommandState, h_flex,
-    kbd::Kbd, v_flex,
+    ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, command::Command,
+    command::CommandGroup, command::CommandItem, command::CommandState, h_flex, kbd::Kbd, v_flex,
 };
 
 use crate::actions::{
-    AddAccount, CloseWindow, CopyObjectUrl, DeleteObject, DismissCommandPalette, DownloadObject,
-    FocusPath, NavigateBack, NavigateForward, OpenAbout, OpenObject, OpenSettings, PreviewObject,
-    Quit, Refresh, RenameObject, RevealInFinder, SaveTextObject, SelectObjectAll, ToggleSidebar,
-    UploadFiles, UploadFolder,
+    AddAccount, CheckForUpdates, CloseWindow, CopyObjectUrl, DeleteObject, DismissCommandPalette,
+    DownloadObject, EditAccount, FocusPath, NavigateBack, NavigateForward, OpenAbout, OpenObject,
+    OpenSettings, PreviewObject, Quit, Refresh, RenameObject, RevealInFinder, SaveTextObject,
+    SelectObjectAll, ToggleSidebar, UploadFiles, UploadFolder,
 };
+use crate::theme;
 use crate::tokens;
+
+/// 卡片宽度（设计稿 §08：580px）。
+const CARD_WIDTH: f32 = 580.;
+/// 窄窗口下卡片距窗口左右边缘的最小留白。
+const CARD_GUTTER: f32 = 24.;
+/// 行首图标尺寸（设计稿 15px）。
+const ROW_ICON: f32 = 15.;
 
 /// 自定义命令处理器（用于动态 Bucket 跳转，无键位提示）。
 pub type PaletteHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -36,6 +44,8 @@ pub struct PaletteCommand {
     pub title: SharedString,
     pub keywords: Vec<SharedString>,
     pub kind: CommandKind,
+    /// 行首语义图标（`None` 时该行无图标）。
+    icon: Option<Icon>,
 }
 
 impl PaletteCommand {
@@ -44,6 +54,7 @@ impl PaletteCommand {
             title: title.into(),
             keywords: Vec::new(),
             kind: CommandKind::Action(action),
+            icon: None,
         }
     }
 
@@ -55,6 +66,7 @@ impl PaletteCommand {
             title: title.into(),
             keywords: Vec::new(),
             kind: CommandKind::Handler(Rc::new(handler)),
+            icon: None,
         }
     }
 
@@ -62,24 +74,155 @@ impl PaletteCommand {
         self.keywords = keywords.iter().map(|keyword| (*keyword).into()).collect();
         self
     }
+
+    /// 行首图标；尺寸与颜色由行模板统一给（见 `command_row`）。
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
 }
 
 pub struct CommandPaletteView {
     state: Entity<CommandState>,
+    /// 前 `action_count` 项归「命令」组，其余为「空间」组（动态 Bucket 跳转）。
     commands: Vec<PaletteCommand>,
+    action_count: usize,
+    query: String,
     open: bool,
 }
 
+fn named_icon(name: IconName) -> Icon {
+    Icon::new(name)
+}
+
+/// 单行模板：图标（15px muted）+ 标题（13px）+ 右侧快捷键 `Kbd`
+/// （动态 Bucket 跳转无键位，改显 `Bucket` 提示）。
+fn command_row(
+    icon: Option<Icon>,
+    title: SharedString,
+    is_handler: bool,
+    binding: Option<Kbd>,
+    cx: &App,
+) -> gpui::Div {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let faint = crate::theme::faint_foreground(theme);
+    h_flex()
+        .w_full()
+        .h(px(31.))
+        .items_center()
+        .gap(px(9.))
+        .children(icon.map(|icon| icon.size(tokens::text(ROW_ICON)).text_color(muted)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(tokens::body())
+                .line_height(px(20.))
+                .child(title),
+        )
+        .when(is_handler, |row| {
+            row.child(
+                div()
+                    .text_size(tokens::caption())
+                    .text_color(faint)
+                    .child("Bucket"),
+            )
+        })
+        .children(binding.map(|kbd| kbd.outline().text_size(tokens::caption())))
+}
+
+fn empty_state(cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let faint = crate::theme::faint_foreground(theme);
+    v_flex()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .py(px(28.))
+        .child(
+            Icon::new(IconName::Search)
+                .size(tokens::text(14.))
+                .text_color(faint),
+        )
+        .child(
+            div()
+                .text_size(tokens::body())
+                .text_color(theme.muted_foreground)
+                .child("无匹配命令"),
+        )
+        .child(
+            div()
+                .text_size(tokens::label())
+                .text_color(faint)
+                .child("试试输入「上传」「空间」「设置」"),
+        )
+}
+
+fn footer(cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let c = crate::theme::app_colors(theme.mode);
+    h_flex()
+        .w_full()
+        .justify_end()
+        .items_center()
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(8.))
+        .bg(c.surface_subtle)
+        .border_t_1()
+        .border_color(c.border)
+        // 底圆角显式给（走查 P2-2）：否则底部提示条的两个直角会盖住卡片的 10px 圆角。
+        .rounded_bl(tokens::radius_lg())
+        .rounded_br(tokens::radius_lg())
+        .text_size(tokens::caption())
+        .text_color(c.faint_foreground)
+        .child("↑↓ 选择 · ↵ 执行 · Esc 关闭")
+}
+
+/// 命令面板条目在分组模型中的位置：section 0 =「命令」，section 1 =「空间」。
+fn flat_index(action_count: usize, total: usize, index: IndexPath) -> Option<usize> {
+    match index.section {
+        0 if index.row < action_count => Some(index.row),
+        1 if total > action_count && index.row < total - action_count => {
+            Some(action_count + index.row)
+        }
+        _ => None,
+    }
+}
+
+/// 非空查询时在分组标题后追加组内匹配数（与 `Command` 的标题/关键词匹配一致）。
+fn group_heading(label: &str, commands: &[PaletteCommand], query_lower: &str) -> String {
+    if query_lower.is_empty() {
+        return label.to_string();
+    }
+    let count = commands
+        .iter()
+        .filter(|command| command_matches(command, query_lower))
+        .count();
+    format!("{label} · {count} 项匹配")
+}
+
+fn command_matches(command: &PaletteCommand, query_lower: &str) -> bool {
+    command.title.to_lowercase().contains(query_lower)
+        || command
+            .keywords
+            .iter()
+            .any(|keyword| keyword.to_lowercase().contains(query_lower))
+}
+
 impl CommandPaletteView {
-    pub fn new(
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        mut extra: Vec<PaletteCommand>,
-    ) -> Self {
-        extra.extend(Self::default_commands());
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, extra: Vec<PaletteCommand>) -> Self {
+        let mut commands = Self::default_commands();
+        let action_count = commands.len();
+        commands.extend(extra);
         Self {
             state: cx.new(|cx| CommandState::new(window, cx)),
-            commands: extra,
+            commands,
+            action_count,
+            query: String::new(),
             open: true,
         }
     }
@@ -87,52 +230,74 @@ impl CommandPaletteView {
     fn default_commands() -> Vec<PaletteCommand> {
         vec![
             PaletteCommand::action("切换边栏", Box::new(ToggleSidebar))
-                .keywords(&["sidebar", "panel"]),
+                .keywords(&["sidebar", "panel"])
+                .icon(named_icon(IconName::PanelLeft)),
             PaletteCommand::action("关闭窗口", Box::new(CloseWindow))
-                .keywords(&["close", "window"]),
-            PaletteCommand::action("退出 CloudStorage", Box::new(Quit)).keywords(&["quit", "exit"]),
+                .keywords(&["close", "window"])
+                .icon(named_icon(IconName::Close)),
+            PaletteCommand::action("退出 CloudStorage", Box::new(Quit))
+                .keywords(&["quit", "exit"])
+                .icon(named_icon(IconName::ArrowRight)),
             PaletteCommand::action("添加账号", Box::new(AddAccount))
-                .keywords(&["account", "add", "qiniu", "aliyun", "tencent", "cos"]),
+                .keywords(&["account", "add", "qiniu", "aliyun", "tencent", "cos"])
+                .icon(named_icon(IconName::Plus)),
+            PaletteCommand::action("修改账号信息…", Box::new(EditAccount))
+                .keywords(&["account", "edit", "rename", "modify"])
+                .icon(crate::ui::pencil_icon()),
             PaletteCommand::action("关于 CloudStorage", Box::new(OpenAbout))
-                .keywords(&["about", "version", "license"]),
-            PaletteCommand::action("设置…", Box::new(OpenSettings)).keywords(&[
-                "settings",
-                "preferences",
-                "ttl",
-                "clipboard",
-            ]),
+                .keywords(&["about", "version", "license"])
+                .icon(named_icon(IconName::Info)),
+            PaletteCommand::action("检查更新", Box::new(CheckForUpdates))
+                .keywords(&["update", "upgrade", "version", "release"])
+                .icon(named_icon(IconName::RefreshCw)),
+            PaletteCommand::action("设置…", Box::new(OpenSettings))
+                .keywords(&["settings", "preferences", "ttl", "clipboard"])
+                .icon(named_icon(IconName::Settings)),
             PaletteCommand::action("下载对象…", Box::new(DownloadObject))
-                .keywords(&["download", "object"]),
+                .keywords(&["download", "object"])
+                .icon(crate::ui::download_icon()),
             PaletteCommand::action("用默认应用打开", Box::new(OpenObject))
-                .keywords(&["open", "with", "launch"]),
+                .keywords(&["open", "with", "launch"])
+                .icon(crate::ui::link_icon()),
             PaletteCommand::action("在 Finder 中显示", Box::new(RevealInFinder))
-                .keywords(&["finder", "show", "reveal", "folder"]),
+                .keywords(&["finder", "show", "reveal", "folder"])
+                .icon(named_icon(IconName::FolderOpen)),
             PaletteCommand::action("上传文件…", Box::new(UploadFiles))
-                .keywords(&["upload", "file"]),
-            PaletteCommand::action("上传文件夹…", Box::new(UploadFolder)).keywords(&[
-                "upload",
-                "folder",
-                "directory",
-            ]),
-            PaletteCommand::action("刷新", Box::new(Refresh)).keywords(&["refresh", "reload"]),
+                .keywords(&["upload", "file"])
+                .icon(crate::ui::upload_icon()),
+            PaletteCommand::action("上传文件夹…", Box::new(UploadFolder))
+                .keywords(&["upload", "folder", "directory"])
+                .icon(crate::ui::folder_plus_icon()),
+            PaletteCommand::action("刷新", Box::new(Refresh))
+                .keywords(&["refresh", "reload"])
+                .icon(named_icon(IconName::RefreshCw)),
             PaletteCommand::action("全选对象", Box::new(SelectObjectAll))
-                .keywords(&["select", "all", "objects"]),
+                .keywords(&["select", "all", "objects"])
+                .icon(named_icon(IconName::Check)),
             PaletteCommand::action("重命名…", Box::new(RenameObject))
-                .keywords(&["rename", "modify", "name"]),
+                .keywords(&["rename", "modify", "name"])
+                .icon(crate::ui::pencil_icon()),
             PaletteCommand::action("删除对象…", Box::new(DeleteObject))
-                .keywords(&["delete", "remove"]),
+                .keywords(&["delete", "remove"])
+                .icon(named_icon(IconName::Delete)),
             PaletteCommand::action("预览对象", Box::new(PreviewObject))
-                .keywords(&["preview", "quick look"]),
+                .keywords(&["preview", "quick look"])
+                .icon(named_icon(IconName::Eye)),
             PaletteCommand::action("复制对象链接", Box::new(CopyObjectUrl))
-                .keywords(&["copy", "url", "link", "share"]),
+                .keywords(&["copy", "url", "link", "share"])
+                .icon(named_icon(IconName::Copy)),
             PaletteCommand::action("保存并上传", Box::new(SaveTextObject))
-                .keywords(&["save", "upload", "edit"]),
+                .keywords(&["save", "upload", "edit"])
+                .icon(named_icon(IconName::CircleCheck)),
             PaletteCommand::action("导航：后退", Box::new(NavigateBack))
-                .keywords(&["back", "navigate", "history"]),
+                .keywords(&["back", "navigate", "history"])
+                .icon(named_icon(IconName::ArrowLeft)),
             PaletteCommand::action("导航：前进", Box::new(NavigateForward))
-                .keywords(&["forward", "navigate", "history"]),
+                .keywords(&["forward", "navigate", "history"])
+                .icon(named_icon(IconName::ArrowRight)),
             PaletteCommand::action("跳转路径…", Box::new(FocusPath))
-                .keywords(&["go", "path", "jump", "prefix"]),
+                .keywords(&["go", "path", "jump", "prefix"])
+                .icon(named_icon(IconName::ChevronRight)),
         ]
     }
 
@@ -149,7 +314,10 @@ impl CommandPaletteView {
         cx.notify();
     }
 
-    fn execute(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn execute(&mut self, index: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = flat_index(self.action_count, self.commands.len(), index) else {
+            return;
+        };
         let Some(command) = self.commands.get(index) else {
             return;
         };
@@ -165,25 +333,25 @@ impl CommandPaletteView {
         }
     }
 
-    fn command_items(&self) -> Vec<CommandItem> {
-        self.commands
+    fn command_items(&self, range: std::ops::Range<usize>) -> Vec<CommandItem> {
+        self.commands[range]
             .iter()
             .map(|command| {
                 let item = CommandItem::new()
                     .label(command.title.clone())
                     .keywords(command.keywords.clone());
-                let CommandKind::Action(action) = &command.kind else {
-                    return item;
+                let action = match &command.kind {
+                    CommandKind::Action(action) => Some(action.boxed_clone()),
+                    CommandKind::Handler(_) => None,
                 };
-                let action = action.boxed_clone();
+                let is_handler = action.is_none();
+                let icon = command.icon.clone();
                 let title = command.title.clone();
-                item.child(move |window, _| {
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap_3()
-                        .child(div().flex_1().child(title.clone()))
-                        .children(Kbd::binding_for_action(action.as_ref(), None, window))
+                item.child(move |window, cx| {
+                    let binding = action
+                        .as_ref()
+                        .and_then(|action| Kbd::binding_for_action(action.as_ref(), None, window));
+                    command_row(icon.clone(), title.clone(), is_handler, binding, cx)
                 })
             })
             .collect()
@@ -192,57 +360,84 @@ impl CommandPaletteView {
 
 impl Render for CommandPaletteView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let card_width = px(560.);
-        let left = (window.viewport_size().width - card_width) / 2.;
+        let viewport_width = window.viewport_size().width;
+        let card_width = px(CARD_WIDTH).min((viewport_width - px(CARD_GUTTER * 2.)).max(px(0.)));
+        let left = (viewport_width - card_width) / 2.;
         let confirm_owner = cx.weak_entity();
         let cancel_owner = cx.weak_entity();
 
-        let command = Command::new(&self.state)
-            .items(self.command_items())
+        let actions = self.command_items(0..self.action_count);
+        let spaces = self.command_items(self.action_count..self.commands.len());
+        let query_lower = self.query.trim().to_lowercase();
+        let mut command = Command::new(&self.state).group(
+            CommandGroup::new()
+                .label(group_heading(
+                    "命令",
+                    &self.commands[..self.action_count],
+                    &query_lower,
+                ))
+                .items(actions),
+        );
+        if !spaces.is_empty() {
+            command = command.group(
+                CommandGroup::new()
+                    .label(group_heading(
+                        "空间",
+                        &self.commands[self.action_count..],
+                        &query_lower,
+                    ))
+                    .items(spaces),
+            );
+        }
+        let query_owner = cx.weak_entity();
+        let command = command
+            .with_size(Size::Large)
             .placeholder("搜索命令…")
-            .max_h(px(340.))
-            .empty(|_, _, cx| {
-                div()
-                    .px_3()
-                    .py_4()
-                    .text_size(tokens::text(13.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("无匹配命令")
-            })
-            .footer(|_, _, cx| {
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .px_3()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_size(tokens::text(11.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("↑↓ 选择 · ↵ 执行 · Esc 关闭")
+            .max_h(px(320.))
+            .empty(|_, _, cx| empty_state(cx))
+            .footer(|_, _, cx| footer(cx))
+            .on_query(move |query, _window, cx| {
+                _ = query_owner.update(cx, |palette, cx| {
+                    if palette.query.as_str() == query {
+                        return;
+                    }
+                    palette.query = query.to_string();
+                    cx.notify();
+                });
             })
             .on_confirm(move |index, window, cx| {
                 _ = confirm_owner.update(cx, |palette, cx| {
-                    palette.execute(index.row, window, cx);
+                    palette.execute(index, window, cx);
                 });
             })
             .on_cancel(move |window, cx| {
                 _ = cancel_owner.update(cx, |palette, cx| palette.close(window, cx));
             });
 
+        let c = crate::theme::app_colors(cx.theme().mode);
         v_flex()
             .absolute()
             .left(left)
             .top(px(96.))
             .w(card_width)
-            .shadow_lg()
+            .rounded(tokens::radius_lg())
+            .shadow(theme::modal_shadow(cx.theme().mode))
+            .bg(c.popover)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(
                 cx.listener(|palette, _: &DismissCommandPalette, window, cx| {
                     palette.close(window, cx);
                 }),
             )
-            .child(command)
+            .child(
+                div().relative().w_full().child(command).child(deferred(
+                    div()
+                        .absolute()
+                        .top(px(14.))
+                        .right(px(14.))
+                        .child(Kbd::label("Esc").outline().text_size(tokens::caption())),
+                )),
+            )
     }
 }
 
@@ -292,6 +487,25 @@ mod tests {
 
         assert_eq!(confirmations.get(), 1);
         assert!(!palette.read_with(cx, |palette, _| palette.open()));
+    }
+
+    #[test]
+    fn grouped_headings_count_matches_and_index_follows_section() {
+        let action =
+            PaletteCommand::action("上传文件…", Box::new(UploadFiles)).keywords(&["upload"]);
+        let jump = PaletteCommand::handler("跳转：bucket", |_, _| {}).keywords(&["空间"]);
+        let actions = [action];
+        let spaces = [jump];
+
+        assert_eq!(group_heading("命令", &actions, ""), "命令");
+        assert_eq!(group_heading("命令", &actions, "up"), "命令 · 1 项匹配");
+        assert_eq!(group_heading("空间", &spaces, "空间"), "空间 · 1 项匹配");
+        assert_eq!(group_heading("空间", &spaces, "upload"), "空间 · 0 项匹配");
+
+        assert_eq!(flat_index(1, 2, IndexPath::new(0).section(0)), Some(0));
+        assert_eq!(flat_index(1, 2, IndexPath::new(0).section(1)), Some(1));
+        assert_eq!(flat_index(1, 2, IndexPath::new(1).section(1)), None);
+        assert_eq!(flat_index(1, 1, IndexPath::new(0).section(1)), None);
     }
 
     #[gpui::test]

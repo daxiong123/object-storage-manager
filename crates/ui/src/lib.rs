@@ -1,5 +1,6 @@
 pub mod account_modal;
 pub mod actions;
+pub mod app_menu;
 pub mod command_palette;
 pub mod file_type;
 pub mod settings_modal;
@@ -15,10 +16,14 @@ pub use ui::compact_search_field;
 // 同上：重命名弹层的外观（离屏预览用）。
 pub use workspace::{RenameDialogCallback, rename_dialog};
 
-use gpui::{Bounds, Pixels, WindowOptions};
-use gpui_component::TitleBar;
+use gpui::{Bounds, Pixels, TitlebarOptions, WindowOptions, point, px};
 
-pub use account_modal::AddAccountModal;
+/// 离屏预览用：默认设置值（避免 desktop 直接依赖 persistence crate）。
+pub fn preview_settings_default() -> object_storage_persistence::Settings {
+    object_storage_persistence::Settings::default()
+}
+
+pub use account_modal::AccountModal;
 pub use command_palette::{CommandKind, PaletteCommand, PaletteHandler};
 pub use settings_modal::SettingsModal;
 pub use theme::observe_appearance;
@@ -36,11 +41,17 @@ pub fn init(cx: &mut gpui::App) {
     theme::init(cx);
 }
 
-/// 主窗口配置：Unified Titlebar（Traffic Lights 与内容一体，agents.md §7）。
+/// 主窗口配置：Full-Height 贯通侧栏（透明标题栏 + FullSizeContentView，
+/// Traffic Lights 落在侧栏顶部 44px 区；窗口拖拽由 `ui::window_drag_area` 自管）。
 pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
-        titlebar: Some(TitleBar::title_bar_options()),
+        titlebar: Some(TitlebarOptions {
+            title: None,
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.), px(16.))),
+        }),
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        app_owns_titlebar_drag: true,
         ..Default::default()
     }
 }

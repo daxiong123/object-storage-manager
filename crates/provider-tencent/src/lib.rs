@@ -58,7 +58,7 @@ pub struct TencentProvider {
     cred: TencentCredential,
     service_base: reqwest::Url,
     /// bucket → 地域。UI 正常情况下每次都从空间列表带上地域，这里只兜底
-    /// 「手填 Bucket 名」那条路径，避免每次都去查 service 端点。
+    /// 「列表之外单独请求某个桶」那条路径，避免每次都去查 service 端点。
     region_cache: Mutex<HashMap<String, String>>,
     /// 测试：所有请求打到 service_base（path-style），跳过 bucket 名校验与地域查询
     test_mode: bool,
@@ -85,8 +85,18 @@ impl TencentProvider {
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
-        // 下载/上传共用一条长连接客户端：不设总超时（大对象传输耗时不可预估）
-        let long_http = reqwest::Client::builder()
+        // 下载不设总超时（大对象耗时不可预估），响应体用 read_timeout 检测
+        // 半开连接；上传由 body 进展看门狗负责（给上传设 read_timeout 会
+        // 把超过 60 秒的大文件上传误判为超时）。
+        let download_http = reqwest::Client::builder()
+            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60))
+            .http1_only()
+            .use_rustls_tls()
+            .build()
+            .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
+        let upload_http = reqwest::Client::builder()
             .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .http1_only()
@@ -95,8 +105,8 @@ impl TencentProvider {
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         Ok(Self {
             http,
-            download_http: long_http.clone(),
-            upload_http: long_http,
+            download_http,
+            upload_http,
             cred,
             service_base,
             region_cache: Mutex::new(HashMap::new()),
@@ -122,6 +132,12 @@ impl TencentProvider {
         if self.test_mode {
             return self.service_host();
         }
+        if let Some(message) = bucket_name_error(bucket) {
+            return Err(StorageError::InvalidInput(message));
+        }
+        if let Some(message) = cos_region_error(region) {
+            return Err(StorageError::InvalidInput(message));
+        }
         Ok(format!("{bucket}.cos.{region}.myqcloud.com"))
     }
 
@@ -135,7 +151,8 @@ impl TencentProvider {
         let mut url = if self.test_mode {
             self.service_base.clone()
         } else {
-            reqwest::Url::parse(&format!("https://{bucket}.cos.{region}.myqcloud.com"))
+            let host = self.bucket_host(bucket, region)?;
+            reqwest::Url::parse(&format!("https://{host}"))
                 .map_err(|e| StorageError::InvalidInput(format!("对象 URL 不合法: {e}")))?
         };
         let encoded = sign::percent_encode_path(key);
@@ -195,6 +212,9 @@ impl TencentProvider {
         provided: Option<&str>,
     ) -> Result<String, StorageError> {
         if let Some(region) = provided.filter(|s| !s.is_empty()) {
+            if let Some(message) = cos_region_error(region) {
+                return Err(StorageError::InvalidInput(message));
+            }
             self.cache_region(bucket, region);
             return Ok(region.to_string());
         }
@@ -202,6 +222,9 @@ impl TencentProvider {
             return Ok(TEST_REGION.to_string());
         }
         if let Some(cached) = self.cached_region(bucket) {
+            if let Some(message) = cos_region_error(&cached) {
+                return Err(StorageError::InvalidInput(message));
+            }
             return Ok(cached);
         }
         let found = self
@@ -212,13 +235,16 @@ impl TencentProvider {
             .and_then(|b| b.region.filter(|r| !r.is_empty()));
         match found {
             Some(region) => {
+                if let Some(message) = cos_region_error(&region) {
+                    return Err(StorageError::InvalidInput(message));
+                }
                 self.cache_region(bucket, &region);
                 Ok(region)
             }
             None => Err(StorageError::InvalidInput(format!(
-                "无法确定 Bucket `{bucket}` 的地域。请在侧栏重新加载空间列表后再试；\
-                 若账号无 cos:GetService 权限，可在「输入 Bucket 名称」时一并填写地域\
-                 （如 ap-beijing）。腾讯云 COS 的对象操作需要地域来构造访问域名。"
+                "无法确定 Bucket `{bucket}` 的地域。请先在侧栏重新加载空间列表（地域随列表\
+                 一起缓存）；若账号缺少 cos:GetService 权限、列表拿不到 `<Location>`，\
+                 则无法解析该空间的地域。腾讯云 COS 的对象操作需要地域来构造访问域名。"
             ))),
         }
     }
@@ -302,7 +328,7 @@ impl TencentProvider {
         if cos_code == "AccessDenied" || code == 403 {
             if context == "list_buckets" {
                 return Err(StorageError::InvalidInput(
-                    "无法自动列举空间（当前账号无 cos:GetService 权限）。请填写有权限的存储桶名称"
+                    "无法自动列举空间（当前账号无 cos:GetService 权限）。请为账号补上 cos:GetService 权限后重试"
                         .into(),
                 ));
             }
@@ -371,6 +397,16 @@ impl std::fmt::Debug for TencentProvider {
             .field("test_mode", &self.test_mode)
             .finish()
     }
+}
+
+/// COS 地域是主机名的一部分：只允许 `[a-z0-9-]+`，挡住点/斜杠/大写等主机注入。
+pub(crate) fn cos_region_error(region: &str) -> Option<String> {
+    let valid = !region.is_empty()
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    (!valid)
+        .then(|| format!("COS 地域 `{region}` 不合法：只允许小写字母、数字与中划线（[a-z0-9-]+）"))
 }
 
 /// COS 的桶标识是 `<BucketName>-<APPID>`（如 `examplebucket-1250000000`）。
@@ -476,6 +512,9 @@ impl StorageProvider for TencentProvider {
             params.push(("marker".into(), marker.clone()));
         }
         params.push(("max-keys".into(), request.limit.to_string()));
+        // 让服务端返回 URL 编码的 Key/Prefix/NextMarker：XML 1.0 非法控制字符
+        // 不再让整页列举失败；解析侧统一 percent-decode。
+        params.push(("encoding-type".into(), "url".into()));
         url.set_query(Some(&encode_query(&params)));
 
         let auth = self.sign_request("GET", &host, &Self::signing_path(""), &params, &[])?;
@@ -636,15 +675,30 @@ impl StorageProvider for TencentProvider {
                 }
             },
         );
-        let resp = self
-            .upload_http
-            .put(url)
-            .header(CONTENT_TYPE, content_type)
-            .header(AUTHORIZATION, auth)
-            .body(reqwest::Body::wrap_stream(stream))
-            .send()
-            .await
-            .map_err(|e| StorageError::Network(format!("upload_object: {e}")))?;
+        let tracker = object_storage_core::StallTracker::new();
+        let tracker_stream = tracker.clone();
+        let stream = stream.map(move |item| {
+            if item.is_ok() {
+                tracker_stream.touch();
+            }
+            item
+        });
+        let send = async {
+            self.upload_http
+                .put(url)
+                .header(CONTENT_TYPE, content_type)
+                .header(AUTHORIZATION, auth)
+                .body(reqwest::Body::wrap_stream(stream))
+                .send()
+                .await
+                .map_err(|e| StorageError::Network(format!("upload_object: {e}")))
+        };
+        let resp = object_storage_core::with_stall_timeout(
+            send,
+            &tracker,
+            object_storage_core::IO_STALL_TIMEOUT,
+        )
+        .await?;
         let _resp = self.check_status(resp, "upload_object").await?;
         Ok(file_len)
     }
@@ -763,15 +817,47 @@ fn xml_unescape(s: &str) -> String {
                 out.push_str(value);
                 rest = &rest[name.len()..];
             }
-            // 不认识的实体（或孤立 `&`）按字面保留，不做猜测
             None => {
-                out.push('&');
-                rest = &rest[1..];
+                if let Some(ch) = numeric_entity_at(rest) {
+                    out.push(ch);
+                    let semi = rest.find(';').expect("numeric_entity_at 已确认 ;");
+                    rest = &rest[semi + 1..];
+                } else {
+                    // 不认识的实体（或孤立 `&`）按字面保留，不做猜测
+                    out.push('&');
+                    rest = &rest[1..];
+                }
             }
         }
     }
     out.push_str(rest);
     out
+}
+
+/// 解析当前位置的 `&#NN;` / `&#xNN;` 数字字符引用（只解一次，不递归）。
+fn numeric_entity_at(s: &str) -> Option<char> {
+    let body = s.strip_prefix("&#")?;
+    let semi = body.find(';')?;
+    if semi == 0 || semi > 9 {
+        return None;
+    }
+    let digits = &body[..semi];
+    let code = if let Some(hex) = digits
+        .strip_prefix('x')
+        .or_else(|| digits.strip_prefix('X'))
+    {
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        digits.parse::<u32>().ok()?
+    };
+    char::from_u32(code)
+}
+
+/// `encoding-type=url` 响应字段的 percent-decode（`+` 保留为字面加号）。
+fn decode_list_field(value: String) -> String {
+    percent_encoding::percent_decode_str(&value)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 fn xml_first(hay: &str, tag: &str) -> Option<String> {
@@ -833,7 +919,7 @@ fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
     let truncated = xml_first(text, "IsTruncated").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let mut entries = Vec::new();
     for block in xml_blocks(text, "Contents") {
-        let Some(key) = xml_first(&block, "Key") else {
+        let Some(key) = xml_first(&block, "Key").map(decode_list_field) else {
             continue;
         };
         let size = xml_first(&block, "Size")
@@ -853,7 +939,7 @@ fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
         }));
     }
     for prefix in xml_blocks(text, "CommonPrefixes") {
-        if let Some(p) = xml_first(&prefix, "Prefix") {
+        if let Some(p) = xml_first(&prefix, "Prefix").map(decode_list_field) {
             entries.push(ListingEntry::CommonPrefix(p));
         }
     }
@@ -861,6 +947,7 @@ fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
         // COS 在截断时必定返回 NextMarker；万一缺失，从最后一项兜底合成
         xml_first(text, "NextMarker")
             .filter(|s| !s.is_empty())
+            .map(decode_list_field)
             .or_else(|| {
                 entries.last().map(|e| match e {
                     ListingEntry::Object(o) => o.key.clone(),
@@ -1056,9 +1143,10 @@ mod tests {
         assert!(line.contains("GET /b1?"), "line={line}");
         let auth = req.header("Authorization").unwrap();
         assert!(
-            auth.contains("q-url-param-list=delimiter;max-keys&"),
+            auth.contains("q-url-param-list=delimiter;encoding-type;max-keys&"),
             "{auth}"
         );
+        assert!(line.contains("encoding-type=url"), "line={line}");
     }
 
     /// 前缀与 marker 原样进签名：中文前缀要按 UTF-8 逐字节编码
@@ -1291,7 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn list_buckets_denied_suggests_manual_bucket() {
+    fn list_buckets_denied_names_the_missing_permission() {
         let body = r#"<Error><Code>AccessDenied</Code><Message>Access Denied.</Message></Error>"#;
         let (addr, _captured) = spawn_mock(403, body);
         let provider = test_provider(addr);
@@ -1417,6 +1505,56 @@ mod tests {
         assert_eq!(
             xml_unescape("stray &unknown; & tail"),
             "stray &unknown; & tail"
+        );
+        assert_eq!(xml_unescape("a&#13;b&#x0A;c"), "a\rb\nc");
+        assert_eq!(xml_unescape("&amp;#13;"), "&#13;");
+    }
+
+    #[test]
+    fn cos_region_whitelist_blocks_host_injection() {
+        assert!(cos_region_error("ap-beijing").is_none());
+        assert!(cos_region_error("ap-beijing.evil.com").is_some());
+        assert!(cos_region_error("AP-BEIJING").is_some());
+        let cred = TencentCredential::new("test-ak", "test-sk").unwrap();
+        let provider =
+            TencentProvider::with_endpoint(cred, "https://service.cos.myqcloud.com").unwrap();
+        assert!(provider.bucket_host("b1", "ap-beijing.evil.com").is_err());
+        assert!(provider.bucket_host("Bad_Bucket", "ap-beijing").is_err());
+        assert_eq!(
+            provider
+                .bucket_host("bucket-1250000000", "ap-beijing")
+                .unwrap(),
+            "bucket-1250000000.cos.ap-beijing.myqcloud.com"
+        );
+    }
+
+    #[test]
+    fn list_objects_requests_url_encoding_and_decodes_fields() {
+        let body = r#"<ListBucketResult>
+            <IsTruncated>true</IsTruncated>
+            <NextMarker>dir%2F%E4%B8%AD%20x%0D.txt</NextMarker>
+            <Contents><Key>dir%2F%E4%B8%AD%20x%0D.txt</Key><Size>1</Size></Contents>
+            <CommonPrefixes><Prefix>dir%2Fsub%2F</Prefix></CommonPrefixes>
+        </ListBucketResult>"#;
+        let (addr, captured) = spawn_mock(200, body);
+        let provider = test_provider(addr);
+        let page = tokio()
+            .block_on(provider.list_objects(object_request("b1")))
+            .unwrap();
+        match &page.entries[0] {
+            ListingEntry::Object(object) => assert_eq!(object.key, "dir/中 x\r.txt"),
+            other => panic!("期望对象，实际 {other:?}"),
+        }
+        assert!(matches!(
+            &page.entries[1],
+            ListingEntry::CommonPrefix(prefix) if prefix == "dir/sub/"
+        ));
+        assert_eq!(page.next_marker.as_deref(), Some("dir/中 x\r.txt"));
+        let captured = captured.lock().unwrap();
+        assert!(
+            captured[0].request_line.contains("encoding-type=url"),
+            "line={}",
+            captured[0].request_line
         );
     }
 

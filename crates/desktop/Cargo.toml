@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 object-storage-ui = { workspace = true }
 object-storage-app = { workspace = true }
+object-storage-domain = { workspace = true }
 gpui = { workspace = true }
 gpui-platform = { workspace = true }
 gpui-component = { workspace = true }

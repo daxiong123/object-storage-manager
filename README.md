@@ -7,9 +7,9 @@
 | | |
 |---|---|
 | 平台 | macOS 14 (Sonoma) 及以上，Apple Silicon (arm64) |
-| 当前版本 | 0.5.2 |
+| 当前版本 | 0.6.0 |
 | 支持的服务商 | 七牛 Kodo、阿里云 OSS、腾讯云 COS |
-| 技术栈 | Rust 2024 · GPUI (`gpui-pre`) · gpui-component · Tokio · reqwest + rustls · SQLite |
+| 技术栈 | Rust 2024（stable ≥ 1.100） · GPUI 0.3.0 (`gpui` + `gpui_platform`) · gpui-component 1.1.0 · gpui-kit-assets 1.1.0 · Tokio · reqwest + rustls · SQLite |
 
 > 项目仍在活跃开发中：账号、浏览、传输、预览、设置等主链路已可用；尚未完成的部分集中列在下面的[已知边界](#已知边界)。
 
@@ -69,6 +69,8 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 
 - 七牛 Kodo、阿里云 OSS 与腾讯云 COS 可混用多账号，侧栏一键切换
 - 账号元数据（含 Access Key）存 SQLite，Secret Key 只存 macOS Keychain
+- 修改账号信息：**双击账号行**（或文件菜单「修改账号信息…」/ 命令面板）打开编辑弹层；双击只编辑、不切换当前选中账号；单击在系统双击间隔后选中（键盘 Enter/Space 立即选中）；可改显示名、服务商、AccessKey，SecretKey 留空保持不变（填写则只更新 Keychain）
+- 删除账号：在「修改账号信息」弹层左下角「删除账号」→ 二次确认；删除 SQLite 元数据、Keychain Secret 与该账号的传输任务，云端资源不受影响（账号行右键菜单已移除）
 - 创建账号时先写 Keychain 再写 SQLite，写库失败会回滚 Keychain 条目；删除幂等
 - SK 在会话内缓存，钥匙串授权弹窗只在「选中账号后的第一次操作」出现
 - 子账号没有 `ListBuckets` 权限时，可手动输入空间名进入
@@ -93,6 +95,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 ### 对象操作
 
 - 上传文件（⌘U，可多选）、上传文件夹（递归入队）
+- 上传/拖放目标目录已有同名对象时自动改名为 `name (1).ext`（与复制/移动同一规则），不再静默覆盖
 - 从 Finder 拖入文件或目录直接上传（拖入时显示虚线框提示）
 - 下载：单选走「另存为」，多选先选目标目录再逐项入队
 - 重命名：Return 打开弹层，只改最后一段路径，校验即时反馈
@@ -103,6 +106,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 ### 传输
 
 - 流式上传下载，字节级进度；并发数可在设置里调整（1–8）
+- 读写停滞 60 秒超时（下载用 HTTP 读超时；上传用进展看门狗，不会误杀长上传）
 - 传输面板集中在标题栏与侧栏底部（带进行中数量角标），可取消、重试（暂停或失败的任务）、清除已完成
 - **睡眠或断网时挂起，恢复后继续**，不会误报失败
 - ⌘Q 时若仍有任务在跑，可选择「暂停并退出」——任务落盘，下次启动自动恢复
@@ -122,6 +126,15 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 **上传大小上限**限制的是**本地文件上传**（⌘U 上传文件、上传文件夹、Finder 拖放、⌘S 保存编辑后的文本）：超过上限的文件不会被加入队列，状态条会点名是哪些文件。`0` 表示不限制（默认）。云端复制 / 移动 / 重命名不受此限制。可设置的最大值是 **5119 MB**——必须小于 5 GB，因为 5 GB 是腾讯云 COS 简单上传的硬性上限。
 
 设置写入 `~/Library/Application Support/CloudStorage/settings.json`；文件损坏会显式报错，不会静默重置。
+
+### 自动更新
+
+- 打包成 `.app` 运行即启用（含 ad-hoc 签名、未公证构建，不要求 Developer ID）；开发期直接运行 `cargo run` 的二进制不在 bundle 内，自动检查关闭、手动检查提示不可用
+- 启动 5 秒后自动检查，之后每 30 分钟检查一次；应用菜单「检查更新…」或命令面板可手动检查
+- 更新源是 GitHub Releases 的 `latest.json`（`releases/latest/download/latest.json`），避开 GitHub API 限流
+- 后台流式下载更新包，校验大小、SHA-256、`codesign --verify`、Bundle ID 与版本号匹配；ad-hoc 签名可通过签名结构校验（与 FlClash 相同：信任来源是 GitHub Release HTTPS + 清单 SHA-256）
+- 校验通过后标题栏出现「更新到 x.y.z」；用户确认后，有活动传输会先暂停并持久化，再由独立 helper 在当前进程退出后原子替换 `.app` 并重启（`/Applications` 不可写或从 App Translocation 运行时拒绝安装）
+- 大小、SHA-256、Bundle ID、版本或签名结构任一不符都会拒绝安装（fail closed）；不会静默自动安装
 
 ### 原生集成
 
@@ -157,7 +170,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 
 - **签名与公证**：发布包目前是 ad-hoc 签名，尚未用 Developer ID 签名与公证
 - **Bundle ID 仍是占位值** `com.example.cloudstorage`（Keychain service 名同源，定稿后统一替换）
-- 系统通知（UserNotifications）与自动更新尚未接入；更新流程只预留了架构边界
+- 系统通知（UserNotifications）尚未接入；自动更新已接入并支持 ad-hoc 签名构建（不依赖 Developer ID / 公证），首次启动仍可能被 Gatekeeper 拦下（见上）
 - `crates/preview` 与 `crates/common` 目前是占位 crate，尚无实现
 - 七牛：**断点续传明确不做**；上传域名已按 Bucket 解析；拖出到 Finder 未做
 - 腾讯云 COS：**分块上传明确不做**，单个对象超过 5 GB（简单上传上限）会直接报错；暂不支持 STS 临时凭证
@@ -212,7 +225,7 @@ cargo test --workspace
 cargo build --release
 ```
 
-当前 `cargo test --workspace` 为 **255 passed / 2 ignored**——被忽略的两条是需要真实凭证的联网用例（七牛、腾讯云 COS），可这样单独跑：
+当前 `cargo test --workspace` 为 **275 passed / 2 ignored**——被忽略的两条是需要真实凭证的联网用例（七牛、腾讯云 COS），可这样单独跑：
 
 ```bash
 QINIU_ACCESS_KEY=xxx QINIU_SECRET_KEY=yyy \
@@ -237,7 +250,7 @@ OSM_PREVIEW_VIEW=search cargo run -p object-storage-desktop --example view_previ
 ./scripts/build-app.sh --no-build   # 用现有二进制重新打包
 ```
 
-脚本会组装 `dist/CloudStorage.app`（Info.plist + 由 `app-icon.png` 生成的 `.icns`）、做 ad-hoc 签名、打成 `dist/CloudStorage-v<版本>-macos-arm64.zip`，并输出 sha256 供 cask 使用。cask 定义在 [`Casks/cloudstorage.rb`](Casks/cloudstorage.rb)，通过 `daxiong123/homebrew-tap` 分发。
+脚本会组装 `dist/CloudStorage.app`（Info.plist + 由 `app-icon.png` 生成的 `.icns`）、做代码签名、打成 `dist/CloudStorage-v<版本>-macos-arm64.zip`，并生成自动更新清单 `dist/latest.json`（同时输出 sha256 供 cask 使用）。有证书时设置 `CODESIGN_IDENTITY` 与 `NOTARY_PROFILE` 走 Developer ID 签名 + 公证 + Staple；默认不设环境变量时仍为 ad-hoc 签名，但 zip 与 `latest.json` 照常产出，应用内自动更新可用（不要求 Developer ID；首次启动可能被 Gatekeeper 拦下，见上），cask 不声明 `auto_updates`。发布 GitHub Release 时上传 zip、`latest.json` 与 cask 所需资产。cask 定义在 [`Casks/cloudstorage.rb`](Casks/cloudstorage.rb)，通过 `daxiong123/homebrew-tap` 分发。
 
 ## 数据与安全
 
@@ -254,6 +267,8 @@ OSM_PREVIEW_VIEW=search cargo run -p object-storage-desktop --example view_previ
 ## 文档
 
 - [`agents.md`](agents.md)：项目操作契约——平台与技术约束、关键决策及其根因、UX 硬标准、工程纪律
+- [`design.md`](design.md)：界面设计规范——基础 token、组件与弹层规范、全部页面与状态的设计约定（唯一规范来源）
+- [`docs/design/components.html`](docs/design/components.html)：组件设计稿——design.md 的可视化对照（深/浅主题，完整基础 token 与全组件状态）
 - [`docs/spec/macos-platform-spec.md`](docs/spec/macos-platform-spec.md)：完整 macOS 平台规范（与契约冲突时以规范为准）
 - [`docs/notes/gpui-api-notes.md`](docs/notes/gpui-api-notes.md)：GPUI / gpui-component 已验证的 API 事实与踩坑记录
 - [`docs/notes/qiniu-api-notes.md`](docs/notes/qiniu-api-notes.md)、[`docs/notes/aliyun-api-notes.md`](docs/notes/aliyun-api-notes.md)、[`docs/notes/tencent-cos-api-notes.md`](docs/notes/tencent-cos-api-notes.md)：三家服务商的签名与接口行为

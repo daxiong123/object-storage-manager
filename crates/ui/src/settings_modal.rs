@@ -1,8 +1,8 @@
-//! 设置窗口（⌘,）。自建 overlay，OpenChamber 式两栏布局：
-//! 左侧分组导航（200px）+ 右侧分页内容（Section / FieldRow 语义）。
+//! 设置窗口（⌘,）。自建 overlay，设计稿 09：880px 卡片，左侧分组导航
+//! （196px）+ 右侧分页内容（FieldRow 两栏字段行：180px 标签列 + 控件）。
 //!
 //! 保存 = 校验 → 写 `settings.json`（`Settings::save`，Fail Fast）→
-//! 回调 WorkspaceView 应用到运行时字段。保存中禁止关闭（同 AddAccountModal）。
+//! 回调 WorkspaceView 应用到运行时字段。保存中禁止关闭（同 AccountModal）。
 //! 弹层规范（agents.md）：Esc / 遮罩 / 标题栏 ✕ 三路关闭，busy 中由 close 拒绝；
 //! 卡片阻断冒泡；footer「关闭在左、保存在右」。
 
@@ -16,10 +16,10 @@ use gpui::{
     div, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, button::Button,
-    button::ButtonVariants as _, h_flex, input::Input, input::InputState, input::NumberInput,
-    input::NumberInputEvent, input::StepAction, radio::Radio, select::Select, select::SelectEvent,
-    select::SelectState, v_flex,
+    ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, ThemeMode,
+    button::Button, button::ButtonVariants as _, h_flex, input::Input, input::InputState,
+    input::NumberInput, input::NumberInputEvent, input::StepAction, select::Select,
+    select::SelectEvent, select::SelectState, v_flex,
 };
 
 use object_storage_persistence::{
@@ -28,6 +28,7 @@ use object_storage_persistence::{
 
 use crate::actions::DismissModal;
 use crate::tokens;
+use crate::ui;
 use crate::ui::overlay;
 
 fn optional_text(value: String) -> Option<String> {
@@ -79,12 +80,13 @@ impl SettingsSection {
         }
     }
 
-    fn icon(self) -> IconName {
+    fn icon(self) -> Icon {
         match self {
-            Self::General => IconName::Settings,
-            Self::Appearance => IconName::Palette,
-            Self::CodeFont => IconName::ALargeSmall,
-            Self::Transfer => IconName::ArrowDown,
+            Self::General => Icon::new(IconName::Settings),
+            Self::Appearance => Icon::new(IconName::Palette),
+            Self::CodeFont => Icon::new(IconName::ALargeSmall),
+            // 传输统一用 Lucide `arrow-up-down`（与侧栏 / 顶栏胶囊同一字形）。
+            Self::Transfer => crate::ui::transfer_icon(),
         }
     }
 
@@ -298,6 +300,11 @@ impl SettingsModal {
         self.ttl.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    /// 离屏预览用：直接切到指定分组（不改变任何设置值）。
+    pub fn preview_section(&mut self, section: SettingsSection) {
+        self.active_section = section;
+    }
+
     /// 取出「已保存但尚未被 WorkspaceView 应用」的设置（观察者每次保存
     /// 后调用一次；弹窗保持打开，就地提示见 saved_note）。
     pub fn take_saved(&mut self) -> Option<(Settings, bool)> {
@@ -468,7 +475,7 @@ impl SettingsModal {
 
         let path = self.settings_path.clone();
         // settings.json 写入是微秒级本地 IO，直接在 UI 线程做即可
-        //（对比 AddAccountModal 的网络/钥匙串路径才需要后台线程）。
+        //（对比 AccountModal 的网络/钥匙串路径才需要后台线程）。
         let save_result = settings.save_at(path);
         self.saving = false;
         match save_result {
@@ -479,7 +486,7 @@ impl SettingsModal {
                 let changed = settings != self.initial;
                 self.initial = settings.clone();
                 self.pending_saved = Some((settings, changed));
-                self.saved_note = Some("已保存，设置已即时生效".into());
+                self.saved_note = Some("已保存，立即生效".into());
                 self.error = None;
             }
             Err(error) => {
@@ -501,38 +508,21 @@ impl Render for SettingsModal {
         overlay::surface(&theme)
             .key_context("SettingsModal")
             .w_full()
-            .max_w(px(800.))
-            .h(px(560.))
+            .max_w(tokens::text(880.))
+            .h(tokens::text(560.))
             .overflow_hidden()
             .on_action(cx.listener(Self::handle_dismiss))
             .child(
                 v_flex()
                     .size_full()
-                    // 标题栏
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .px_4()
-                            .py_3()
-                            .child(
-                                div()
-                                    .text_size(tokens::title())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("设置"),
-                            )
-                            .child(
-                                Button::new("settings-close")
-                                    // 不写死图标尺寸：Button 一律用自己的 size 覆盖
-                                    // 图标尺寸（button.rs 渲染时调 with_size(icon_size)），
-                                    // 这里写 .size_4() 是死代码。
-                                    .icon(Icon::new(IconName::Close))
-                                    .ghost()
-                                    .with_size(Size::Small)
-                                    .disabled(self.saving)
-                                    .on_click(cx.listener(Self::handle_cancel)),
-                            ),
-                    )
+                    // 标题栏：标题 15 semibold + 关闭图标按钮（统一 Modal 骨架）
+                    .child(ui::modal_header(
+                        &theme,
+                        "设置",
+                        ui::icon_button("settings-close", Icon::new(IconName::Close), "关闭")
+                            .disabled(self.saving)
+                            .on_click(cx.listener(Self::handle_cancel)),
+                    ))
                     // 中部：左导航 + 右内容。
                     // 注意：h_flex 默认 items_center，这里必须显式 items_stretch
                     //（gpui 无 items_stretch 方法，items_center 之外的默认即
@@ -562,31 +552,25 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.active_section;
+        let c = crate::theme::app_colors(theme.mode);
         v_flex()
-            .w(tokens::text(200.))
+            .w(tokens::text(NAV_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .bg(theme.sidebar)
+            .bg(c.sidebar)
             .border_r_1()
-            .border_color(theme.border)
+            .border_color(c.border)
             .justify_between()
             .child(
                 v_flex()
-                    .p_2()
-                    .gap_0p5()
+                    .p(px(8.))
+                    .gap(px(2.))
                     .children(SettingsSection::ALL.map(|section| {
                         let selected = active == section;
                         let (text_color, bg) = if selected {
-                            // 选中底用不透明的 sidebar_accent：本面板底色就是
-                            // theme.sidebar，语义属侧栏，与 workspace 侧栏
-                            // 选中行逐字段一致。**不要用 list_active**：
-                            // gpui-component 的 apply_config 把它的 alpha 压到
-                            // ≤0.2（schema.rs:637），源色太淡，叠加后与底色只差
-                            // 约 1%，整块选中底色等于不画（theme.rs 有回归测试
-                            // 钉死这一点）。
-                            (theme.sidebar_accent_foreground, theme.sidebar_accent)
+                            (c.foreground, c.sidebar_selection)
                         } else {
-                            (theme.foreground, gpui::transparent_black())
+                            (c.muted_foreground, gpui::transparent_black())
                         };
                         div()
                             .id(match section {
@@ -597,16 +581,15 @@ impl SettingsModal {
                             })
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .px_2()
-                            .h(tokens::text(32.))
+                            .gap(px(8.))
+                            .px(px(9.))
+                            .h(px(29.))
                             .rounded(tokens::radius())
                             .bg(bg)
                             .text_color(text_color)
                             .text_size(tokens::body())
-                            .when(!selected, |el| {
-                                el.hover(|el| el.bg(theme.list_hover).text_color(theme.foreground))
-                            })
+                            .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                            .when(!selected, |el| el.hover(|el| el.bg(c.hover)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -615,32 +598,40 @@ impl SettingsModal {
                                     cx.notify();
                                 }),
                             )
-                            // 不给图标写死尺寸：继承本行的 text_size（tokens::body()），
-                            // 随 0.85–1.40 字号缩放一起变。写 .size_4() 会在 140%
-                            // 档位下让图标（16px）比正文（18.2px）还小。
-                            .child(Icon::new(section.icon()).text_color(if selected {
-                                theme.sidebar_accent_foreground
+                            .child(section.icon().text_color(if selected {
+                                c.foreground
                             } else {
-                                theme.muted_foreground
+                                c.muted_foreground
                             }))
                             .child(section.title())
                     })),
             )
             .child(
-                // nav footer：打开配置文件（对齐 OpenChamber nav footer）
+                // nav footer：打开配置文件，钉在 nav 底部（12px muted 行，与导航项同形）
                 v_flex()
                     .border_t_1()
-                    .border_color(theme.border)
-                    .p_2()
+                    .border_color(c.border)
+                    .p(px(8.))
                     .child(
-                        Button::new("settings-open-file")
-                            .label("打开配置文件")
-                            .icon(Icon::new(IconName::FolderOpen))
-                            .ghost()
-                            .with_size(Size::Small)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.reveal_settings_file(window, cx);
-                            })),
+                        div()
+                            .id("settings-open-file")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(9.))
+                            .h(px(29.))
+                            .rounded(tokens::radius())
+                            .text_size(tokens::text(12.))
+                            .text_color(c.muted_foreground)
+                            .hover(|el| el.bg(c.hover).text_color(c.foreground))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.reveal_settings_file(window, cx);
+                                }),
+                            )
+                            .child(Icon::new(IconName::FolderOpen).text_color(c.muted_foreground))
+                            .child("打开配置文件"),
                     ),
             )
     }
@@ -658,17 +649,18 @@ impl SettingsModal {
             .min_h_0()
             .h_full()
             .items_start()
+            .px_6()
             .overflow_y_scroll()
             .child(
                 // 页头：标题 + 描述
                 v_flex()
-                    .px_5()
-                    .pt_4()
+                    .w_full()
+                    .pt_7()
                     .pb_3()
-                    .gap_1()
+                    .gap_0p5()
                     .child(
                         div()
-                            .text_size(tokens::heading())
+                            .text_size(tokens::title())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(section.title()),
                     )
@@ -720,59 +712,12 @@ impl SettingsModal {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
-        let mode = self.appearance_mode;
-        let radio = |section_id: &'static str,
-                     mode_value: AppearanceMode,
-                     label: &'static str,
-                     theme: &gpui_component::Theme| {
-            h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Radio::new(section_id)
-                        .checked(mode == mode_value)
-                        .on_click({
-                            let theme = theme.clone();
-                            cx.listener(move |this, checked: &bool, _, cx| {
-                                if *checked {
-                                    this.set_appearance_mode(mode_value, cx);
-                                }
-                                let _ = &theme;
-                            })
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(tokens::body())
-                        .text_color(theme.foreground)
-                        .child(label),
-                )
-        };
         vec![
             section_divider(theme)
                 .child(field_row(
                     "外观模式",
                     Some("跟随系统时自动响应系统浅色/深色切换。"),
-                    v_flex()
-                        .gap_2()
-                        .child(radio(
-                            "appearance-system",
-                            AppearanceMode::System,
-                            "跟随系统",
-                            theme,
-                        ))
-                        .child(radio(
-                            "appearance-light",
-                            AppearanceMode::Light,
-                            "浅色",
-                            theme,
-                        ))
-                        .child(radio(
-                            "appearance-dark",
-                            AppearanceMode::Dark,
-                            "深色",
-                            theme,
-                        )),
+                    self.render_appearance_picker(theme, cx),
                     theme,
                 ))
                 .into_any_element(),
@@ -793,6 +738,88 @@ impl SettingsModal {
                 ))
                 .into_any_element(),
         ]
+    }
+
+    /// 外观模式三态迷你窗口缩略图选择器（84×56、圆角 9px；纯 GPUI `div()` 绘制，
+    /// 零外部图片资源；选中 = border accent + `2px` accent 外环 + 标签 500）。
+    fn render_appearance_picker(
+        &self,
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let c = crate::theme::app_colors(theme.mode);
+        let options = [
+            (AppearanceMode::System, "跟随系统", "appearance-system"),
+            (AppearanceMode::Light, "浅色", "appearance-light"),
+            (AppearanceMode::Dark, "深色", "appearance-dark"),
+        ];
+        h_flex()
+            .items_start()
+            .gap(px(12.))
+            .children(options.map(|(mode, label, id)| {
+                let selected = self.appearance_mode == mode;
+                let mut thumb = div()
+                    .id(id)
+                    .w(px(84.))
+                    .h(px(56.))
+                    .rounded(tokens::radius_menu())
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(if selected { c.accent } else { c.border_strong })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_appearance_mode(mode, cx);
+                        }),
+                    );
+                if selected {
+                    thumb = thumb.shadow(vec![
+                        gpui::BoxShadow::new(px(0.), px(0.), c.accent).spread_radius(px(2.)),
+                    ]);
+                }
+                thumb = match mode {
+                    // 左右半各自只圆外侧两个角（内侧拼缝必须是直角），
+                    // 否则 GPUI 只按包围盒裁切，四角会露出方形色块（走查 P2-1）。
+                    AppearanceMode::System => thumb.child(
+                        h_flex()
+                            .size_full()
+                            .child(system_half(
+                                theme,
+                                ThemeMode::Light,
+                                0.,
+                                [true, false, true, false],
+                            ))
+                            .child(system_half(
+                                theme,
+                                ThemeMode::Dark,
+                                -42.,
+                                [false, true, false, true],
+                            )),
+                    ),
+                    AppearanceMode::Light => thumb.child(mini_ui(
+                        theme,
+                        crate::theme::app_colors(ThemeMode::Light),
+                        ThemeMode::Light,
+                    )),
+                    AppearanceMode::Dark => thumb.child(mini_ui(
+                        theme,
+                        crate::theme::app_colors(ThemeMode::Dark),
+                        ThemeMode::Dark,
+                    )),
+                };
+                v_flex().items_center().gap(px(6.)).child(thumb).child(
+                    div()
+                        .text_size(tokens::label())
+                        .when(selected, |el| {
+                            el.text_color(c.foreground)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                        })
+                        .when(!selected, |el| el.text_color(c.muted_foreground))
+                        .child(label),
+                )
+            }))
+            .into_any_element()
     }
 
     fn render_code_font_section(
@@ -855,25 +882,31 @@ impl SettingsModal {
                     v_flex()
                         .gap_2()
                         .child(
-                            div()
+                            // 目录框：只读展示，宽度随页面（上限 400）
+                            h_flex()
                                 .w_full()
+                                .max_w(tokens::text(400.))
+                                .h(tokens::text(32.))
                                 .px_2p5()
-                                .py_1p5()
+                                .gap_2()
                                 .rounded(tokens::radius())
                                 .bg(theme.sidebar)
                                 .border_1()
                                 .border_color(theme.border)
                                 .text_size(tokens::label())
                                 .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(download_dir),
+                                .child(
+                                    Icon::new(IconName::Folder).text_color(theme.muted_foreground),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().child(download_dir)),
                         )
                         .child(
                             h_flex()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     Button::new("settings-pick-download-dir")
                                         .label("选择…")
+                                        .outline()
                                         .with_size(Size::Small)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.choose_default_download_dir(cx);
@@ -902,47 +935,33 @@ impl SettingsModal {
         theme: &gpui_component::Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        h_flex()
-            .items_center()
+        let c = crate::theme::app_colors(theme.mode);
+        // 底部状态提示：6px 状态圆点 + 文案（错误优先于成功）。
+        let note = match (&self.error, &self.saved_note) {
+            (Some(error), _) => Some((c.danger, error.clone())),
+            (None, Some(saved)) => Some((c.success, saved.clone())),
+            (None, None) => None,
+        };
+        ui::modal_footer(theme)
+            .min_h(px(52.))
             .justify_between()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(theme.border)
             .child(
-                // 状态区：错误优先于成功提示（占位保持高度稳定）
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(tokens::label())
-                    .text_color(if self.error.is_some() {
-                        theme.danger
-                    } else {
-                        theme.success
-                    })
-                    .child(
-                        self.error
-                            .clone()
-                            .or_else(|| self.saved_note.clone())
-                            .unwrap_or_default(),
-                    ),
+                    .children(note.map(|(color, text)| ui::status_dot_label(theme, color, text))),
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(px(8.))
                     .child(
-                        Button::new("settings-cancel")
-                            .label("关闭")
-                            .ghost()
-                            .with_size(Size::Small)
+                        // Modal Footer 的取消/关闭一律 Secondary 带描边微投影
+                        // （design.md §3.1 / §3.6；走查 P2-3）。
+                        ui::btn_secondary(cx, "settings-cancel", "关闭")
                             .on_click(cx.listener(Self::handle_cancel)),
                     )
                     .child(
-                        Button::new("settings-save")
-                            .label("保存")
-                            .primary()
-                            .with_size(Size::Small)
+                        ui::btn_primary(cx, "settings-save", "保存")
                             .disabled(self.saving)
                             .on_click(cx.listener(Self::handle_save)),
                     ),
@@ -950,7 +969,140 @@ impl SettingsModal {
     }
 }
 
+// ---- 外观缩略图（纯 div 绘制，零图片资源） ----
+
+/// 「跟随系统」左/右半：完整 84×56 迷你窗口分别按 `left = 0 / -42` 裁切，
+/// 拼合出与 `components.html` 一致的 50/50 左浅右深单一窗口缩略图。
+///
+/// `corners` = [左上, 右上, 左下, 右下] 是否圆角；内侧拼缝保持直角。
+fn system_half(
+    theme: &gpui_component::Theme,
+    mode: ThemeMode,
+    left_offset: f32,
+    corners: [bool; 4],
+) -> gpui::Div {
+    let c = crate::theme::app_colors(mode);
+    div()
+        .w(px(42.))
+        .h(px(56.))
+        .rounded(px(8.))
+        .when(corners[0], |el| el.rounded_tl(px(8.)))
+        .when(corners[1], |el| el.rounded_tr(px(8.)))
+        .when(corners[2], |el| el.rounded_bl(px(8.)))
+        .when(corners[3], |el| el.rounded_br(px(8.)))
+        .overflow_hidden()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(left_offset))
+                .w(px(84.))
+                .h(px(56.))
+                .child(mini_ui(theme, c, mode)),
+        )
+}
+
+/// 单模迷你窗口（浅/深）：`.mini-ui` + `.mini-win` + 侧栏 + 对象列表三行。
+fn mini_ui(
+    _theme: &gpui_component::Theme,
+    c: crate::theme::AppColors,
+    _mode: ThemeMode,
+) -> gpui::Div {
+    let bar = |w: f32| div().h(px(2.)).w(px(w)).rounded(px(2.)).bg(c.border_strong);
+    let row = |selected: bool, width: f32| {
+        let icon_color = if selected { c.accent } else { c.folder };
+        let line_color = if selected { c.accent } else { c.border_strong };
+        h_flex()
+            .w_full()
+            .h(px(6.))
+            .px(px(2.))
+            .gap(px(3.))
+            .items_center()
+            .rounded(px(2.))
+            .when(selected, |r| r.bg(c.selection))
+            .child(
+                div()
+                    .w(px(4.))
+                    .h(px(3.))
+                    .rounded(px(1.))
+                    .flex_shrink_0()
+                    .bg(icon_color),
+            )
+            .child(div().h(px(2.)).w(px(width)).rounded(px(2.)).bg(line_color))
+    };
+    // 外层 8px 与外框 9px 同心：GPUI 的 overflow_hidden 只按矩形包围盒裁切，
+    // 内层画布自己圆角才能让四角贴合（走查 P2-1）。
+    div()
+        .size_full()
+        .p(px(5.))
+        .rounded(px(8.))
+        .bg(c.surface_inset)
+        .child(
+            h_flex()
+                .size_full()
+                .rounded(px(5.))
+                .overflow_hidden()
+                .bg(c.background)
+                .border_1()
+                .border_color(c.border)
+                .child(
+                    v_flex()
+                        .w(px(21.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(c.sidebar)
+                        .border_r_1()
+                        .border_color(c.border)
+                        .p(px(4.))
+                        .gap(px(3.))
+                        .child(h_flex().gap(px(2.)).mb(px(2.)).children(
+                            (0..3).map(|_| div().size(px(2.)).rounded_full().bg(c.border_strong)),
+                        ))
+                        .child(bar(14.))
+                        .child(bar(11.))
+                        .child(bar(12.)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px(px(5.))
+                        .py(px(4.))
+                        .gap(px(3.))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .pb(px(2.))
+                                .border_b_1()
+                                .border_color(c.border)
+                                .child(
+                                    div()
+                                        .h(px(2.))
+                                        .w(px(24.))
+                                        .rounded(px(2.))
+                                        .bg(c.foreground.opacity(0.55)),
+                                )
+                                .child(div().h(px(4.)).w(px(9.)).rounded(px(2.)).bg(c.primary)),
+                        )
+                        .child(row(false, 24.))
+                        .child(row(true, 20.))
+                        .child(row(false, 22.)),
+                ),
+        )
+}
+
 // ---- 布局原语（Section / FieldRow，对齐 OpenChamber 语义） ----
+
+/// 设置左侧导航宽度。
+const NAV_WIDTH: f32 = 196.;
+/// 字段行标签列宽度。
+const LABEL_WIDTH: f32 = 180.;
+/// 控件宽度：输入/选择 240，短输入/步进器 140。
+const CONTROL_WIDTH: f32 = 240.;
+const CONTROL_SHORT_WIDTH: f32 = 140.;
 
 /// Section：顶部分隔线 + 纵向 padding；第一段分隔线由页头承担视觉起点。
 fn section_divider(theme: &gpui_component::Theme) -> gpui::Div {
@@ -958,9 +1110,7 @@ fn section_divider(theme: &gpui_component::Theme) -> gpui::Div {
         .w_full()
         .border_t_1()
         .border_color(theme.border)
-        .px_5()
-        .pt_4()
-        .pb_4()
+        .py_4()
 }
 
 /// FieldRow：左标签列（label + helper）+ 右控件簇，左右两栏顶对齐。
@@ -975,7 +1125,7 @@ fn field_row(
         .gap_4()
         .child(
             v_flex()
-                .w(tokens::text(180.))
+                .w(tokens::text(LABEL_WIDTH))
                 .flex_shrink_0()
                 .gap_0p5()
                 .child(
@@ -986,27 +1136,36 @@ fn field_row(
                 )
                 .children(helper.map(|text| {
                     div()
-                        .text_size(tokens::caption())
+                        .text_size(tokens::label())
                         .text_color(theme.muted_foreground)
                         .child(text)
                 })),
         )
-        .child(control.into_any_element())
+        .child(div().flex_1().min_w_0().child(control.into_any_element()))
 }
 
-/// 控件簇统一宽度上限（对齐 OpenChamber `max-w-[24rem]`）。
+/// 控件统一高度。
+const CONTROL_HEIGHT: f32 = 28.;
+
+/// 短输入（数字字段）：140px 宽、28px 高、13px 字。
+/// `Styled::h` 需全限定：Input 自身的 `h` 是多行高度，会挡住 Styled 的同名方法。
 fn field_input(input: Input) -> gpui::AnyElement {
     div()
-        .w(tokens::text(240.))
-        .child(input.small())
+        .w(tokens::text(CONTROL_SHORT_WIDTH))
+        .child(Styled::h(input.small(), tokens::text(CONTROL_HEIGHT)).text_size(tokens::body()))
         .into_any_element()
 }
 
-/// 数值输入（带 +/− 步进按钮；步进事件由 validate 兜底，范围校验在保存时）。
+/// 数值输入：输入框 + −/+（28px 高，输入区与步进按钮同高）。
+/// 步进事件写回由 new 时的订阅完成；范围校验在保存时。
 fn number_field_input(state: &Entity<InputState>) -> gpui::AnyElement {
     div()
-        .w(tokens::text(140.))
-        .child(NumberInput::new(state).with_size(Size::Small))
+        .w(tokens::text(CONTROL_SHORT_WIDTH))
+        .child(
+            NumberInput::new(state)
+                .small()
+                .h(tokens::text(CONTROL_HEIGHT)),
+        )
         .into_any_element()
 }
 
@@ -1017,8 +1176,13 @@ fn font_select(
     _cx: &mut Context<SettingsModal>,
 ) -> gpui::AnyElement {
     div()
-        .w(tokens::text(240.))
-        .child(Select::new(state).with_size(Size::Small))
+        .w(tokens::text(CONTROL_WIDTH))
+        .child(
+            Select::new(state)
+                .small()
+                .h(tokens::text(CONTROL_HEIGHT))
+                .text_size(tokens::body()),
+        )
         .into_any_element()
 }
 

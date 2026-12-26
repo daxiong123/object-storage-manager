@@ -161,7 +161,7 @@ Go SDK 的正则是 `^[a-z0-9-]+-[0-9]+$`。
 | COS | HTTP | 本项目映射 |
 |---|---|---|
 | `SignatureDoesNotMatch` / `InvalidAccessKeyId` | 403 | `Auth`（附 `RequestId`，这是排查 COS 签名问题时唯一能拿给服务端的凭据） |
-| `AccessDenied` | 403 | `Api`；`list_buckets` 场景改报「无 `cos:GetService` 权限，请手填桶名」 |
+| `AccessDenied` | 403 | `Api`；`list_buckets` 场景改报「当前账号无 `cos:GetService` 权限」 |
 | `NoSuchBucket` / `NoSuchKey` | 404 | `Api` + 可操作文案 |
 | `SlowDown` | **503** | `RateLimited` |
 
@@ -192,7 +192,7 @@ COS 没有真实目录。在控制台「新建文件夹」实际是**创建一�
 但**这个请求本身就需要桶域名，而桶域名需要地域**——所以它不能用来「反推」地域。
 
 本项目的地域来源是 ListBuckets 返回的 `<Location>`（全局入口一次就能拿到所有桶的地域），
-UI 把它随手填进 `ListObjectsRequest::region`。缺失时（只有「手填桶名」那条路径会缺）
+UI 把它随列表一起写进 `ListObjectsRequest::region`。缺失时（只有「不带列表、直接请求某个桶」那条路径会缺）
 回退查一次全局入口并缓存，仍拿不到才报错——**不蒙默认地域**：地域错了服务端只会回
 `SignatureDoesNotMatch`，用户完全无从判断。
 
@@ -211,3 +211,14 @@ key 里含独立成段的 `.` / `..`（如 `archive/../data`）时，reqwest 的
 （`crates/provider-tencent/src/lib.rs` 的 `dot_segment_error`，挂在
 `require_bucket_and_key`，下载/上传/删除/签名 URL 四条路径共用）；UI 的重命名
 校验本就拒绝 `.` / `..` 段，这里兜住控制台/API 侧创建的同类对象。
+
+## 8. ListObjects 编码与超时（issue #7）
+
+- `ListObjects` 请求固定带 `encoding-type=url`；响应 `Key` / `Prefix` /
+  `NextMarker` 是 percent-encoded，解析时先 `xml_unescape`（命名实体 + 数字引用
+  如 `&#13;`）再 percent-decode。否则 key 含 XML 1.0 非法控制字符时整页列举失败。
+- 地域 `region` 只允许 `[a-z0-9-]+`（`cos_region_error`）；它和 `<名称>-<APPID>`
+  桶名都会拼进主机名，必须白名单拦住点号/斜杠/大写等注入字符。
+- 下载客户端 `read_timeout=60s` 检测响应体读停滞；上传不设读总超时，用请求体
+  进展看门狗（`StallTracker` + `with_stall_timeout`）检测写停滞（reqwest 的
+  `read_timeout` 作用在上传请求头上，会给超过 60s 的大文件上传造成误超时）。

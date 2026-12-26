@@ -54,7 +54,7 @@ impl WorkspaceView {
             || self.create_folder_input.is_some()
             || self.creating_folder
             || self.palette.is_some()
-            || self.add_modal.is_some()
+            || self.account_modal.is_some()
         {
             return;
         }
@@ -77,11 +77,17 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(super) fn close_create_folder_overlay(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_create_folder_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.creating_folder {
             return;
         }
         if self.create_folder_input.take().is_some() {
+            // 输入框卸载后焦点没有任何元素接手（走查 P1-2）：显式还给工作区根。
+            self.restore_workspace_focus(window, cx);
             cx.notify();
         }
     }
@@ -212,24 +218,28 @@ impl WorkspaceView {
             .key_context("Renaming")
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.close_create_folder_overlay(cx);
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.close_create_folder_overlay(window, cx);
                 }),
             )
             .child(
                 overlay::surface(theme)
                     .w_full()
-                    .max_w(px(480.))
+                    .max_w(px(460.))
                     .overflow_hidden()
                     .child(
                         h_flex()
                             .w_full()
+                            .items_center()
                             .justify_between()
                             .gap_3()
-                            .px_4()
-                            .py_3()
+                            .px(px(20.))
+                            .pt(px(16.))
+                            .pb(px(10.))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(tokens::title())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child("新建目录"),
@@ -242,90 +252,87 @@ impl WorkspaceView {
                                 )
                                 .disabled(self.creating_folder)
                                 .on_click(cx.listener(
-                                    |this, _, _, cx| this.close_create_folder_overlay(cx),
+                                    |this, _, window, cx| {
+                                        this.close_create_folder_overlay(window, cx)
+                                    },
                                 )),
                             ),
                     )
                     .child(
                         v_flex()
-                            .px_4()
+                            .w_full()
+                            .px(px(20.))
+                            .pb(px(18.))
                             .gap_3()
                             .child(
-                                h_flex()
-                                    .gap_4()
-                                    .items_center()
+                                v_flex()
+                                    .gap_1()
+                                    .child(field_label(theme, "所在目录："))
                                     .child(
-                                        div()
-                                            .w(tokens::text(74.))
-                                            .flex_shrink_0()
+                                        h_flex()
+                                            .w_full()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .gap_1()
+                                            .items_center()
+                                            .rounded(tokens::radius())
+                                            .border_1()
+                                            .border_color(theme.border)
                                             .text_size(tokens::body())
-                                            .text_color(theme.foreground)
-                                            .child("所在目录："),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(tokens::body())
-                                            .child(parent),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_4()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(tokens::text(74.))
-                                            .flex_shrink_0()
-                                            .text_size(tokens::body())
-                                            .text_color(theme.foreground)
-                                            .child("目录名："),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().child(Input::new(editor).small()),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_4()
-                                    .child(div().w(tokens::text(74.)).flex_shrink_0())
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(tokens::label())
                                             .text_color(theme.muted_foreground)
-                                            .line_height(px(20.))
-                                            .child("对象存储目录会创建为以 / 结尾的占位对象。"),
+                                            .child(
+                                                Icon::new(IconName::Folder)
+                                                    .size(tokens::text(14.))
+                                                    .flex_shrink_0()
+                                                    .text_color(theme.muted_foreground),
+                                            )
+                                            .child(
+                                                div().flex_1().min_w_0().truncate().child(parent),
+                                            ),
                                     ),
                             )
-                            .children(visible_error.map(|message| {
-                                h_flex()
-                                    .gap_4()
-                                    .child(div().w(tokens::text(74.)).flex_shrink_0())
-                                    .child(
-                                        div()
-                                            .flex_1()
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(field_label(theme, "目录名："))
+                                    .child(gpui::Styled::h(
+                                        Input::new(editor).small().disabled(self.creating_folder),
+                                        px(28.),
+                                    ))
+                                    .children(visible_error.map(|message| {
+                                        h_flex()
+                                            .items_start()
+                                            .gap_1()
                                             .text_size(tokens::label())
                                             .text_color(theme.danger)
-                                            .line_height(px(20.))
-                                            .child(message),
-                                    )
-                            })),
+                                            .child(
+                                                Icon::new(IconName::TriangleAlert)
+                                                    .size(tokens::text(14.))
+                                                    .flex_shrink_0(),
+                                            )
+                                            .child(div().min_w_0().child(message))
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(tokens::label())
+                                    .text_color(theme.muted_foreground)
+                                    .child("对象存储目录会创建为以 / 结尾的占位对象。"),
+                            ),
                     )
                     .child(
-                        h_flex()
+                        ui::modal_footer(theme)
                             .justify_end()
-                            .gap_2()
-                            .px_4()
-                            .py_3()
+                            .gap(px(8.))
                             .child(
                                 Button::new("cancel-create-folder")
                                     .label("取消")
+                                    .outline()
+                                    .with_size(Size::Small)
+                                    .shadow(crate::theme::secondary_shadow(theme.mode))
                                     .disabled(self.creating_folder)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_create_folder_overlay(cx)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_create_folder_overlay(window, cx)
                                     })),
                             )
                             .child(
@@ -336,6 +343,8 @@ impl WorkspaceView {
                                         "创建"
                                     })
                                     .primary()
+                                    .loading(self.creating_folder)
+                                    .with_size(Size::Small)
                                     .disabled(!can_confirm)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.commit_create_folder(cx)),
@@ -345,4 +354,13 @@ impl WorkspaceView {
             );
         overlay::fade_in("create-folder-overlay", mask).into_any_element()
     }
+}
+
+/// 弹层字段标签：12px muted，位于字段上方。
+fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
+    div()
+        .text_size(tokens::label())
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(label)
 }

@@ -52,7 +52,18 @@ impl AliyunProvider {
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
-        let long_http = reqwest::Client::builder()
+        // 下载不设总超时（大文件耗时不可预估），但响应体必须有读停滞超时；
+        // 上传的停滞由进展看门狗（with_stall_timeout）负责——不能给上传客户端
+        // 设 read_timeout，否则超过 60 秒的大文件上传会被误杀。
+        let download_http = reqwest::Client::builder()
+            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60))
+            .http1_only()
+            .use_rustls_tls()
+            .build()
+            .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
+        let upload_http = reqwest::Client::builder()
             .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .http1_only()
@@ -61,8 +72,8 @@ impl AliyunProvider {
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         Ok(Self {
             http,
-            download_http: long_http.clone(),
-            upload_http: long_http,
+            download_http,
+            upload_http,
             cred,
             service_base,
             test_mode,
@@ -86,6 +97,7 @@ impl AliyunProvider {
     }
 
     async fn bucket_location(&self, bucket: &str) -> Result<String, StorageError> {
+        validate_bucket_name(bucket)?;
         if self.test_mode {
             return Ok(DEFAULT_LOCATION.to_string());
         }
@@ -114,13 +126,15 @@ impl AliyunProvider {
         let resp = self.check_status(resp, "bucket_location").await?;
         let text = text_or_invalid(resp, "bucket_location").await?;
         let loc = xml_first(&text, "LocationConstraint").unwrap_or_default();
-        if loc.is_empty() {
-            Ok(DEFAULT_LOCATION.to_string())
+        let location = if loc.is_empty() {
+            DEFAULT_LOCATION.to_string()
         } else if loc.starts_with("oss-") {
-            Ok(loc)
+            loc
         } else {
-            Ok(format!("oss-{loc}"))
-        }
+            format!("oss-{loc}")
+        };
+        validate_region_name(&location)?;
+        Ok(location)
     }
 
     fn object_url(
@@ -129,6 +143,13 @@ impl AliyunProvider {
         location: &str,
         key: &str,
     ) -> Result<reqwest::Url, StorageError> {
+        let location = if location.is_empty() {
+            DEFAULT_LOCATION
+        } else {
+            location
+        };
+        validate_bucket_name(bucket)?;
+        validate_region_name(location)?;
         if self.test_mode {
             let mut url = self.service_base.clone();
             let path = if key.is_empty() {
@@ -140,11 +161,6 @@ impl AliyunProvider {
             url.set_query(None);
             return Ok(url);
         }
-        let location = if location.is_empty() {
-            DEFAULT_LOCATION
-        } else {
-            location
-        };
         let host = format!("{bucket}.{location}.aliyuncs.com");
         let mut url = reqwest::Url::parse(&format!("https://{host}"))
             .map_err(|e| StorageError::InvalidInput(format!("对象 URL 不合法: {e}")))?;
@@ -193,7 +209,8 @@ impl AliyunProvider {
                 || xml_first(&body, "AuthAction").as_deref() == Some("oss:ListBuckets")
             {
                 return Err(StorageError::InvalidInput(
-                    "无法自动列举空间（RAM 无 oss:ListBuckets）。请填写有权限的 Bucket 名称".into(),
+                    "无法自动列举空间（当前账号缺少 oss:ListBuckets 权限）。请为 RAM 子账号补上该权限后重试"
+                        .into(),
                 ));
             }
             return Err(StorageError::Api {
@@ -318,6 +335,9 @@ impl StorageProvider for AliyunProvider {
             sub.push(("marker".into(), marker.clone()));
         }
         sub.push(("max-keys".into(), request.limit.to_string()));
+        // 让服务端 return 编码后的 Key/Prefix/NextMarker：XML 1.0 非法控制字符
+        // 不再让整页列举失败；解析侧统一 percent-decode（见 parse_list_bucket）。
+        sub.push(("encoding-type".into(), "url".into()));
         // ListObjects 的 prefix/delimiter/marker/max-keys 是普通查询参数，不属于 OSS V1
         // CanonicalizedResource 的 subresource；服务端 StringToSign 只使用 `/{bucket}/`。
         let resource = sign::canonicalized_resource(&request.bucket, None, &[]);
@@ -495,17 +515,32 @@ impl StorageProvider for AliyunProvider {
                 }
             },
         );
-        let resp = self
-            .upload_http
-            .put(url)
-            .header(DATE, date.clone())
-            .header(HeaderName::from_static("x-oss-date"), date.clone())
-            .header(CONTENT_TYPE, content_type)
-            .header(AUTHORIZATION, auth)
-            .body(reqwest::Body::wrap_stream(stream))
-            .send()
-            .await
-            .map_err(|e| StorageError::Network(format!("upload_object: {e}")))?;
+        let tracker = object_storage_core::StallTracker::new();
+        let tracker_stream = tracker.clone();
+        let stream = stream.map(move |item| {
+            if item.is_ok() {
+                tracker_stream.touch();
+            }
+            item
+        });
+        let send = async {
+            self.upload_http
+                .put(url)
+                .header(DATE, date.clone())
+                .header(HeaderName::from_static("x-oss-date"), date.clone())
+                .header(CONTENT_TYPE, content_type)
+                .header(AUTHORIZATION, auth)
+                .body(reqwest::Body::wrap_stream(stream))
+                .send()
+                .await
+                .map_err(|e| StorageError::Network(format!("upload_object: {e}")))
+        };
+        let resp = object_storage_core::with_stall_timeout(
+            send,
+            &tracker,
+            object_storage_core::IO_STALL_TIMEOUT,
+        )
+        .await?;
         let _resp = self.check_status(resp, "upload_object").await?;
         Ok(file_len)
     }
@@ -589,6 +624,37 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// OSS Bucket 名（主机标签）白名单：只允许 `[a-z0-9-]+`，拒绝点/斜杠/大写等
+/// 可改变主机名的字符；短于标准 3 字符也放行（测试与历史 mock 使用 b1）。
+fn validate_bucket_name(bucket: &str) -> Result<(), StorageError> {
+    if !bucket.is_empty()
+        && bucket
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        Ok(())
+    } else {
+        Err(StorageError::InvalidInput(format!(
+            "OSS Bucket 名 `{bucket}` 不合法：只允许小写字母、数字与中划线（[a-z0-9-]+）"
+        )))
+    }
+}
+
+/// 地域（Location/oss-xxx）同样是主机名的一部分：相同白名单挡住注入。
+fn validate_region_name(region: &str) -> Result<(), StorageError> {
+    if !region.is_empty()
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        Ok(())
+    } else {
+        Err(StorageError::InvalidInput(format!(
+            "OSS 地域 `{region}` 不合法：只允许小写字母、数字与中划线（[a-z0-9-]+）"
+        )))
+    }
+}
+
 /// 单遍 XML 实体解码：扫到 `&` 后**一次**匹配一个命名实体，`&amp;` 与其它
 /// 实体同轮竞争——`&amp;lt;` 解成字面 `&lt;`，不会先解 `&amp;` 再把结果
 /// 又当实体解一次（双重解码会让 UI 拿到错误的 key，后续操作打到别的对象上）。
@@ -610,15 +676,49 @@ fn xml_unescape(s: &str) -> String {
                 out.push_str(value);
                 rest = &rest[name.len()..];
             }
-            // 不认识的实体（或孤立 `&`）按字面保留，不做猜测
             None => {
-                out.push('&');
-                rest = &rest[1..];
+                if let Some(ch) = numeric_entity_at(rest) {
+                    out.push(ch);
+                    // `&#...;` 全是 ASCII，按字节推进即可
+                    let semi = rest.find(';').expect("numeric_entity_at 已确认 ;");
+                    rest = &rest[semi + 1..];
+                } else {
+                    // 不认识的实体（或孤立 `&`）按字面保留，不做猜测
+                    out.push('&');
+                    rest = &rest[1..];
+                }
             }
         }
     }
     out.push_str(rest);
     out
+}
+
+/// 解析当前位置的 `&#NN;` / `&#xNN;` 数字字符引用（只解一次，不递归）。
+fn numeric_entity_at(s: &str) -> Option<char> {
+    let body = s.strip_prefix("&#")?;
+    let semi = body.find(';')?;
+    if semi == 0 || semi > 9 {
+        return None;
+    }
+    let digits = &body[..semi];
+    let code = if let Some(hex) = digits
+        .strip_prefix('x')
+        .or_else(|| digits.strip_prefix('X'))
+    {
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        digits.parse::<u32>().ok()?
+    };
+    char::from_u32(code)
+}
+
+/// `encoding-type=url` 响应字段的 percent-decode（不把 `+` 当空格；`+` 在
+/// URL 路径/查询编码语义下是字面加号，只有表单编码才是空格）。
+fn decode_list_field(value: String) -> String {
+    percent_encoding::percent_decode_str(&value)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 fn xml_first(hay: &str, tag: &str) -> Option<String> {
@@ -675,10 +775,12 @@ fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
     let truncated = xml_first(text, "IsTruncated")
         .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    let next_marker = xml_first(text, "NextMarker").filter(|s| !s.is_empty());
+    let next_marker = xml_first(text, "NextMarker")
+        .filter(|s| !s.is_empty())
+        .map(decode_list_field);
     let mut entries = Vec::new();
     for block in xml_blocks(text, "Contents") {
-        let Some(key) = xml_first(&block, "Key") else {
+        let Some(key) = xml_first(&block, "Key").map(decode_list_field) else {
             continue;
         };
         let size = xml_first(&block, "Size")
@@ -697,7 +799,7 @@ fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
         }));
     }
     for prefix in xml_blocks(text, "CommonPrefixes") {
-        if let Some(p) = xml_first(&prefix, "Prefix") {
+        if let Some(p) = xml_first(&prefix, "Prefix").map(decode_list_field) {
             entries.push(ListingEntry::CommonPrefix(p));
         }
     }
@@ -728,6 +830,75 @@ mod tests {
         assert_eq!(
             xml_unescape("stray &unknown; & tail"),
             "stray &unknown; & tail"
+        );
+        assert_eq!(xml_unescape("a&#13;b&#x0A;c"), "a\rb\nc");
+        assert_eq!(xml_unescape("&amp;#13;"), "&#13;");
+    }
+
+    #[test]
+    fn bucket_and_region_whitelist_blocks_host_injection() {
+        assert!(validate_bucket_name("assets-prod").is_ok());
+        assert!(validate_bucket_name("bad.bucket").is_err());
+        assert!(validate_bucket_name("Bad_Bucket").is_err());
+        assert!(validate_region_name("oss-cn-shanghai").is_ok());
+        assert!(validate_region_name("oss-cn-shanghai.evil.com").is_err());
+        assert!(validate_region_name("OSS-CN-SHANGHAI").is_err());
+
+        let provider = test_provider("127.0.0.1:9".parse().unwrap());
+        let mut request = ListObjectsRequest {
+            bucket: "bad.bucket".into(),
+            prefix: None,
+            delimiter: None,
+            marker: None,
+            limit: 100,
+            region: None,
+        };
+        assert!(matches!(
+            tokio().block_on(provider.list_objects(request.clone())),
+            Err(StorageError::InvalidInput(_))
+        ));
+        request.bucket = "b1".into();
+        request.region = Some("cn-shanghai.evil.com".into());
+        assert!(matches!(
+            tokio().block_on(provider.list_objects(request)),
+            Err(StorageError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn list_objects_requests_url_encoding_and_decodes_fields() {
+        let body = r#"<ListBucketResult>
+            <IsTruncated>true</IsTruncated>
+            <NextMarker>dir%2F%E4%B8%AD%20x%0D.txt</NextMarker>
+            <Contents><Key>dir%2F%E4%B8%AD%20x%0D.txt</Key><Size>1</Size></Contents>
+            <CommonPrefixes><Prefix>dir%2Fsub%2F</Prefix></CommonPrefixes>
+        </ListBucketResult>"#;
+        let (addr, captured) = spawn_mock(200, body);
+        let provider = test_provider(addr);
+        let page = tokio()
+            .block_on(provider.list_objects(ListObjectsRequest {
+                bucket: "b1".into(),
+                prefix: None,
+                delimiter: Some("/".into()),
+                marker: None,
+                limit: 100,
+                region: None,
+            }))
+            .unwrap();
+        match &page.entries[0] {
+            ListingEntry::Object(object) => assert_eq!(object.key, "dir/中 x\r.txt"),
+            other => panic!("期望对象，实际 {other:?}"),
+        }
+        assert!(matches!(
+            &page.entries[1],
+            ListingEntry::CommonPrefix(prefix) if prefix == "dir/sub/"
+        ));
+        assert_eq!(page.next_marker.as_deref(), Some("dir/中 x\r.txt"));
+        let req = captured.lock().unwrap().take().unwrap();
+        assert!(
+            req.request_line.contains("encoding-type=url"),
+            "request_line={}",
+            req.request_line
         );
     }
 

@@ -1,32 +1,31 @@
-//! 预览与本地副本：应用内预览、文本编辑保存、Open With / Reveal、签名链接。
+//! 预览家族：固定 820px 宽弹层 + 316px 固定视口（design.md §3.12）。
+//!
+//! - 图片预览：格式微标 + 宽×高·体积·MIME，−/100%/+ / 适应（50%–200%），透明棋盘格开关
+//!   （透明 PNG 默认开启）；Footer 左 Key、右「复制链接」+「下载」。
+//! - 文本预览与代码格式化编辑器：语言微标 + 行数·体积·UTF-8，格式化 ⇧⌥F（`align-left`，
+//!   禁用星星）/ 压缩 / 自动换行 / 复制全文；解析失败在内联诊断条展示行列与原因，
+//!   不弹窗、不丢编辑内容；固定视口高度 0px 跳动。
+//! - 超大 / 不支持 Quick Look 兜底、加载/失败态共用同一 820×316 骨架。
 
-use super::*;
-// `upload` 不在父模块的 glob 列表里（它只含自由函数 + 方法，见 mod.rs 的模块说明），
-// 所以这里显式引入上传上限判据。
 use super::upload::{upload_cap_rejection_message, upload_exceeds_cap};
+use super::*;
 
-// 弹层「卡片阻断两相冒泡」这条规范原先是这里的纯函数判据（已删除）：现在由
-// `overlay::surface()` 统一提供，构造即合规，不再需要靠测试断言去守。
-
-/// 应用内编辑器的文本上限：超过就不把整个文件读进内存，浮层改为给「系统预览」入口。
+/// 应用内编辑器的文本上限：超过就不把整个文件读进内存，浮层改给「系统预览」入口。
 const TEXT_PREVIEW_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-pub(super) fn provider_url_scheme(provider: ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Aliyun => "oss",
-        ProviderKind::Qiniu => "kodo",
-        ProviderKind::Tencent => "cos",
-    }
-}
+/// 预览弹层宽度（design.md §2.3：图片与文本预览 820px）。
+const PREVIEW_CARD_WIDTH: f32 = 820.;
+/// 预览视口固定内部宽度（820 − 左右 16px 内边距）。
+const PREVIEW_STAGE_WIDTH: f32 = PREVIEW_CARD_WIDTH - 32.;
+/// 图片舞台内部高度（316 视口 − 38 控制条）。
+const PREVIEW_STAGE_HEIGHT: f32 = 316. - 38.;
 
 /// 本地副本的归属标记（账号 + 空间 + key）。
 pub(crate) fn preview_owner(account_id: &str, bucket: &str, key: &str) -> String {
     format!("{account_id}\0{bucket}\0{key}")
 }
 
-/// 判断本地缓存文件是否对应当前选中的对象（缓存复用判据）：
-/// 缓存文件名形如 `{nanos}-{display_name}`，只需后缀匹配 display_name。
-/// `None` path / 无 key 一律不复用（保守：多下载一次好过开错文件）。
+/// 判断本地缓存文件是否对应当前选中的对象（缓存复用判据）。
 pub(crate) fn cached_copy_matches(path: Option<&std::path::Path>, object_key: &str) -> bool {
     let Some(path) = path else {
         return false;
@@ -43,11 +42,7 @@ pub(crate) fn cached_copy_matches(path: Option<&std::path::Path>, object_key: &s
         .is_some_and(|n| n.ends_with(name) && n.len() > name.len())
 }
 
-/// 目录占位对象：key 以 `/` 结尾、size=0 的「假文件」。
-///
-/// 七牛的 mimeType 是 `application/qiniu-object-manager`；腾讯云 COS 在控制台新建
-/// 目录时同样创建一个键为 `<前缀>/` 的空对象。两家都无法下载/预览/签名（必 404），
-/// 目录语义的唯一载体是 `CommonPrefix`；交互上应与它一致：点击 = 下钻。
+/// 目录占位对象（key 以 `/` 结尾、size=0 的「假文件」）。
 pub(super) fn is_directory_object(key: &str) -> bool {
     key.ends_with('/')
 }
@@ -70,11 +65,8 @@ pub(super) fn is_image_object(key: &str) -> bool {
     Img::extensions().iter().any(|candidate| *candidate == ext)
 }
 
-/// 应用内文本预览的白名单：扩展名 → 语法高亮用的语言名。白名单与语言映射是同一张表，
-/// 不会出现「加了扩展名忘了配语言」两半各改一次；语言名在已启用的 grammar 集里找不到时，
-/// 高亮自动回落纯文本（`xml` 只有显示名，无 grammar）。
+/// 应用内文本预览的白名单：扩展名 → 语法高亮用的语言名。
 const TEXT_EXTENSIONS: &[(&str, &str)] = &[
-    // 有 grammar
     ("rs", "rust"),
     ("py", "python"),
     ("go", "go"),
@@ -100,6 +92,7 @@ const TEXT_EXTENSIONS: &[(&str, &str)] = &[
     ("tsx", "tsx"),
     ("html", "html"),
     ("htm", "html"),
+    ("svg", "xml"),
     ("css", "css"),
     ("md", "markdown"),
     ("yaml", "yaml"),
@@ -111,7 +104,6 @@ const TEXT_EXTENSIONS: &[(&str, &str)] = &[
     ("sql", "sql"),
     ("svelte", "svelte"),
     ("astro", "astro"),
-    // 无 grammar：应用内可看/可改/可 ⌘S 回传，但不高亮
     ("txt", "text"),
     ("csv", "text"),
     ("tsv", "text"),
@@ -124,8 +116,6 @@ const TEXT_EXTENSIONS: &[(&str, &str)] = &[
     ("xml", "xml"),
 ];
 
-/// 无扩展名（或点开头）的文件按名字识别，**点开头的名字要连点一起写**（`.env` 不是扩展名
-/// 为 `env` 的文件）。README 惯例是 Markdown，写成纯文本也会被正常当作段落显示。
 const TEXT_FILE_NAMES: &[(&str, &str)] = &[
     ("makefile", "make"),
     ("gnumakefile", "make"),
@@ -137,13 +127,10 @@ const TEXT_FILE_NAMES: &[(&str, &str)] = &[
     (".env", "text"),
 ];
 
-/// object key 的最后一段
 fn basename(key: &str) -> &str {
     key.rsplit('/').next().unwrap_or(key)
 }
 
-/// 小写扩展名。点开头的名字（`.env`、`.gitignore`）整名交给 `TEXT_FILE_NAMES`，
-/// 不把 `.` 后面的部分当扩展名。
 fn file_extension(key: &str) -> Option<String> {
     match basename(key).rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => Some(ext.to_ascii_lowercase()),
@@ -151,7 +138,6 @@ fn file_extension(key: &str) -> Option<String> {
     }
 }
 
-/// 文本预览的语言名；`None` = 不进应用内文本预览（图片走 `Img`，其余交系统）
 fn text_language(key: &str) -> Option<&'static str> {
     let name = basename(key).to_ascii_lowercase();
     if let Some((_, language)) = TEXT_FILE_NAMES.iter().find(|(file, _)| *file == name) {
@@ -170,6 +156,107 @@ pub(super) fn syntax_language(key: &str) -> &'static str {
 
 pub(super) fn is_text_object(key: &str) -> bool {
     text_language(key).is_some()
+}
+
+/// 预览控制条语言微标（JSON / XML / HTML / SVG / YAML / TOML / CSS / SQL / TEXT …）。
+pub(crate) fn lang_badge_label(language: &str) -> String {
+    match language {
+        "text" => "TEXT".into(),
+        "markdown" => "MD".into(),
+        "yaml" => "YAML".into(),
+        "toml" => "TOML".into(),
+        "json" => "JSON".into(),
+        "xml" => "XML".into(),
+        "html" => "HTML".into(),
+        "svg" => "SVG".into(),
+        "css" => "CSS".into(),
+        "sql" => "SQL".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// 图片格式微标（PNG / JPG / WEBP / GIF …）。
+pub(crate) fn image_badge_label(key: &str) -> String {
+    match file_extension(key).as_deref() {
+        Some("jpeg") => "JPG".into(),
+        Some(ext) => ext.to_ascii_uppercase(),
+        None => "IMG".into(),
+    }
+}
+
+/// 从图片文件头读取解码宽高（PNG / GIF / JPEG / WEBP）。未知格式返回 None。
+pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8 字节签名 + IHDR（宽高大端在 16..24）
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) && bytes.len() >= 24 {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // GIF: "GIF87a"/"GIF89a" + 宽高小端在 6..10
+    if (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) && bytes.len() >= 10 {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // JPEG：扫描 SOFn 标记（0xFFC0–0xFFCF 除 C4/C8/CC）
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2usize;
+        while i + 3 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                i += 2;
+                continue;
+            }
+            if i + 3 >= bytes.len() {
+                return None;
+            }
+            let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+            if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+                if i + 8 < bytes.len() {
+                    let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                    let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
+                    return (w > 0 && h > 0).then_some((w, h));
+                }
+                return None;
+            }
+            if len < 2 {
+                return None;
+            }
+            i += 2 + len;
+        }
+        return None;
+    }
+    // WEBP (RIFF....WEBP + VP8/VP8L/VP8X)
+    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8 " => {
+                if bytes.len() >= 30 && &bytes[23..26] == b"\x9d\x01\x2a" {
+                    let w = u16::from_le_bytes([bytes[26], bytes[27]]) as u32 & 0x3FFF;
+                    let h = u16::from_le_bytes([bytes[28], bytes[29]]) as u32 & 0x3FFF;
+                    return (w > 0 && h > 0).then_some((w, h));
+                }
+            }
+            b"VP8L" => {
+                if bytes.len() >= 25 && bytes[20] == 0x2f {
+                    let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                    let w = (bits & 0x3FFF) + 1;
+                    let h = ((bits >> 14) & 0x3FFF) + 1;
+                    return Some((w, h));
+                }
+            }
+            b"VP8X" if bytes.len() >= 30 => {
+                let w = 1 + (bytes[24] as u32 | (bytes[25] as u32) << 8 | (bytes[26] as u32) << 16);
+                let h = 1 + (bytes[27] as u32 | (bytes[28] as u32) << 8 | (bytes[29] as u32) << 16);
+                return Some((w, h));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 pub(super) fn preview_download_error_message(bucket: &str, key: &str, error: &str) -> String {
@@ -258,9 +345,18 @@ impl WorkspaceView {
         self.preview_text = None;
         self.preview_oversized = false;
         self.text_editor = None;
+        self.preview_zoom = 1.0;
+        // 透明 PNG 默认开启棋盘格（其余图片默认关闭）。
+        self.preview_checker = key.to_ascii_lowercase().ends_with(".png");
+        self.preview_wrap = true;
+        self.preview_copied = false;
+        self.preview_diagnostic = None;
+        self.preview_formatted = false;
+        self.preview_image_dims = None;
         self.download_message = None;
         cx.notify();
         let services = Arc::clone(&self.services);
+        let key_for_result = key.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -272,12 +368,11 @@ impl WorkspaceView {
                         .map_err(|e| {
                             preview_download_error_message(&bucket, &key, &e.to_string())
                         })?;
-                    let (text, oversized) = if is_text_object(&key) {
+                    let (text, oversized, dims) = if is_text_object(&key) {
                         let metadata = std::fs::metadata(&path)
                             .map_err(|e| format!("读取预览文件信息失败：{e}"))?;
                         if metadata.len() > TEXT_PREVIEW_MAX_BYTES {
-                            // 不报错：超限只是「不在应用内打开」，浮层据此给出系统应用入口
-                            (None, true)
+                            (None, true, None)
                         } else {
                             (
                                 Some(
@@ -285,12 +380,17 @@ impl WorkspaceView {
                                         .map_err(|e| format!("文本对象不是有效 UTF-8：{e}"))?,
                                 ),
                                 false,
+                                None,
                             )
                         }
+                    } else if is_image_object(&key) {
+                        let bytes =
+                            std::fs::read(&path).map_err(|e| format!("读取图片预览失败：{e}"))?;
+                        (None, false, image_dimensions(&bytes))
                     } else {
-                        (None, false)
+                        (None, false, None)
                     };
-                    Ok::<_, String>((path, text, oversized))
+                    Ok::<_, String>((path, text, oversized, dims))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -299,11 +399,16 @@ impl WorkspaceView {
                 }
                 this.previewing = false;
                 match result {
-                    Ok((path, text, oversized)) => {
+                    Ok((path, text, oversized, dims)) => {
+                        if this.preview_text != text {
+                            this.preview_formatted = false;
+                        }
                         this.preview_path = Some(path);
                         this.preview_path_owner = Some(owner);
                         this.preview_text = text;
                         this.preview_oversized = oversized;
+                        this.preview_image_dims = dims;
+                        let _ = key_for_result;
                     }
                     Err(error) => {
                         this.download_message = Some(DownloadMessage {
@@ -314,14 +419,11 @@ impl WorkspaceView {
                 }
                 cx.notify();
             })
-            .ok(); // 预览下载途中关窗口/退出：视图已不在，丢弃结果即可，不能 panic
+            .ok();
         })
         .detach();
     }
 
-    /// 确保选中对象有本地副本：`preview_path` 已有（同 key）→ 直接复用；
-    /// 否则下载到临时目录（与预览同一缓存位置）。返回 (本地路径, key)。
-    /// 异步；结果经 `then` 回调（在 UI 线程执行）。
     pub(super) fn ensure_local_copy(
         &mut self,
         then: impl FnOnce(&mut Self, PathBuf, String, &mut Context<Self>) + 'static,
@@ -333,7 +435,6 @@ impl WorkspaceView {
         else {
             return;
         };
-        // 已有本地副本且对应当前对象：直接用
         let current = self.selected_object_key.clone().unwrap_or_default();
         let owner = match (&self.selected_account_id, &self.selected_bucket) {
             (Some(account_id), Some(bucket)) => Some(preview_owner(account_id, bucket, &current)),
@@ -348,7 +449,7 @@ impl WorkspaceView {
             return;
         }
         if self.previewing {
-            return; // 已有下载在进行：防重入
+            return;
         }
         let Some(account_id) = self.selected_account_id.clone() else {
             return;
@@ -410,15 +511,17 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// ⌘O / 对象菜单「打开」：用默认应用打开选中对象的本地副本
-    /// （spec §14：下载到 Temporary Directory → NSWorkspace open）。
     pub(super) fn handle_open_object(
         &mut self,
         _: &OpenObject,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.add_modal.is_some() || self.settings_modal.is_some() {
+        if self.pending_prompt.is_some()
+            || self.palette.is_some()
+            || self.account_modal.is_some()
+            || self.settings_modal.is_some()
+        {
             return;
         }
         self.ensure_local_copy(
@@ -444,14 +547,17 @@ impl WorkspaceView {
         );
     }
 
-    /// 对象菜单「在 Finder 中显示」（spec §16）：gpui reveal_path。
     pub(super) fn handle_reveal_in_finder(
         &mut self,
         _: &RevealInFinder,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.add_modal.is_some() || self.settings_modal.is_some() {
+        if self.pending_prompt.is_some()
+            || self.palette.is_some()
+            || self.account_modal.is_some()
+            || self.settings_modal.is_some()
+        {
             return;
         }
         self.ensure_local_copy(
@@ -470,29 +576,34 @@ impl WorkspaceView {
         );
     }
 
-    pub(super) fn start_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = self.preview_text.clone() else {
-            return;
-        };
-        let language = self
-            .selected_cloud_object()
-            .map(|object| syntax_language(&object.key))
-            .unwrap_or("text");
+    fn build_text_editor(
+        &self,
+        text: String,
+        language: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        let wrap = self.preview_wrap;
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
+                .soft_wrap(wrap)
                 .scroll_beyond_last_line(Some(0))
                 .default_value(text)
         });
-        // 订阅 Change：按键即重渲染，保存按钮的 dirty 禁用态实时刷新
-        cx.subscribe_in(&editor, window, |_, _, event: &InputEvent, _, cx| {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this: &mut WorkspaceView, _, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    // 继续编辑后旧的格式化诊断不再适用（错误可能已被修好）。
+                    this.preview_diagnostic = None;
+                    cx.notify();
+                }
+            },
+        )
         .detach();
-        self.text_editor = Some(editor);
-        cx.notify();
+        editor
     }
 
     pub(super) fn ensure_preview_text_editor(
@@ -513,19 +624,112 @@ impl WorkspaceView {
             .selected_cloud_object()
             .map(|object| syntax_language(&object.key))
             .unwrap_or("text");
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(language)
-                .scroll_beyond_last_line(Some(0))
-                .default_value(text)
-        });
-        cx.subscribe_in(&editor, window, |_, _, event: &InputEvent, _, cx| {
-            if let InputEvent::Change = event {
+        self.text_editor = Some(self.build_text_editor(text, language, window, cx));
+    }
+
+    /// ⇧⌥F：格式化当前文本（不直接写云端；仅改本地缓冲并标记未保存）。
+    pub(super) fn handle_format_code(
+        &mut self,
+        _: &FormatCode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_format(false, window, cx);
+    }
+
+    /// 格式化 / 压缩（`minify = true`）：解析失败只展示内联诊断，不丢内容。
+    pub(super) fn preview_format(
+        &mut self,
+        minify: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.text_editor.clone() else {
+            return;
+        };
+        let Some(key) = self.selected_cloud_object().map(|o| o.key.clone()) else {
+            return;
+        };
+        let language = syntax_language(&key);
+        let Some(format) = CodeFormat::from_language(language) else {
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        let result = if minify {
+            format.minify(&text)
+        } else {
+            format.format(&text)
+        };
+        match result {
+            Ok(next) => {
+                editor.update(cx, |state, cx| state.set_value(next, window, cx));
+                self.preview_diagnostic = None;
+                self.preview_formatted = true;
+            }
+            Err(diag) => {
+                self.preview_diagnostic = Some(diag);
+                self.preview_formatted = false;
+            }
+        }
+        cx.notify();
+    }
+
+    /// 自动换行开关。
+    pub(super) fn preview_toggle_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_wrap = !self.preview_wrap;
+        let wrap = self.preview_wrap;
+        if let Some(editor) = self.text_editor.clone() {
+            editor.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// 复制全文（1.3s 内按钮变绿勾）。
+    pub(super) fn preview_copy_all(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.text_editor.clone() else {
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        match object_storage_macos::copy_to_clipboard(&text) {
+            Ok(()) => {
+                self.preview_copied = true;
+                self.preview_copy_gen = self.preview_copy_gen.wrapping_add(1);
+                let generation = self.preview_copy_gen;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1300))
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if this.preview_copy_gen == generation {
+                            this.preview_copied = false;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Err(error) => {
+                self.download_message = Some(DownloadMessage {
+                    is_error: true,
+                    text: format!("写入剪贴板失败：{error}"),
+                });
                 cx.notify();
             }
-        })
-        .detach();
-        self.text_editor = Some(editor);
+        }
+    }
+
+    /// 缩放步进（50%–200%，步长 ±25%：100 → 125 → 150 → 175 → 200 / 75 → 50）。
+    pub(super) fn preview_step_zoom(&mut self, percent: i32, cx: &mut Context<Self>) {
+        let next = (self.preview_zoom * 100.0).round() as i32 + percent;
+        self.preview_zoom = (next.clamp(50, 200) as f32) / 100.0;
+        cx.notify();
+    }
+
+    pub(super) fn preview_fit(&mut self, cx: &mut Context<Self>) {
+        self.preview_zoom = 1.0;
+        cx.notify();
     }
 
     pub(super) fn save_text_edit(&mut self, cx: &mut Context<Self>) {
@@ -540,9 +744,6 @@ impl WorkspaceView {
             return;
         };
         let text = editor.read(cx).value().to_string();
-        // 上传大小上限：**必须在 fs::write 之前判**。否则超限时本地预览缓存
-        // 已被改成新内容、preview_text 也被更新，而云端对象没变——磁盘缓存与
-        // 云端副本不一致，脏标记也跟着错乱。
         let cap_mb = self.settings.max_upload_size_mb;
         let size = text.len() as u64;
         if upload_exceeds_cap(size, cap_mb) {
@@ -563,6 +764,8 @@ impl WorkspaceView {
             return;
         }
         self.preview_text = Some(text.clone());
+        self.preview_diagnostic = None;
+        self.preview_formatted = false;
         self.engine.enqueue_upload(
             &account_id,
             &bucket,
@@ -585,14 +788,13 @@ impl WorkspaceView {
         if self.text_editor.is_none() {
             return;
         }
-        // 无改动不保存（与保存按钮禁用态同语义，⌘S 快捷键同此约束）
         if let (Some(editor), Some(original)) =
             (self.text_editor.as_ref(), self.preview_text.as_deref())
             && editor.read(cx).value().as_ref() == original
         {
             return;
         }
-        if self.palette.is_some() || self.add_modal.is_some() {
+        if self.palette.is_some() || self.account_modal.is_some() {
             return;
         }
         if self.save_prompt_open || self.delete_prompt_open || self.quit_prompt_open {
@@ -602,14 +804,34 @@ impl WorkspaceView {
             .selected_cloud_object()
             .map(|object| display_name(&object.key).to_string())
             .unwrap_or_else(|| "对象".into());
+        let full_key = self
+            .selected_cloud_object()
+            .map(|object| object.key.clone())
+            .or_else(|| {
+                self.selected_bucket.as_ref().map(|bucket| {
+                    format!(
+                        "{bucket}/{}",
+                        self.current_prefix.clone().unwrap_or_default()
+                    )
+                })
+            })
+            .unwrap_or_default();
         self.save_prompt_open = true;
         let message = format!("覆盖“{name}”？");
-        let rx = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            Some("编辑后的内容将上传并覆盖远端对象，无法撤销。"),
-            &[PromptButton::ok("保存并上传"), PromptButton::cancel("取消")],
+        let rx = self.prompt_sheet(
+            window,
             cx,
+            "save-text-overwrite-prompt",
+            PromptTone::Warning,
+            Icon::new(IconName::TriangleAlert),
+            message,
+            "编辑后的内容将上传并覆盖远端对象，无法撤销。",
+            Some(PromptNote::new(PromptNoteTone::Neutral, full_key)),
+            vec![
+                PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                PromptButtonSpec::new("保存并上传", PromptButtonStyle::Danger),
+            ],
+            0,
         );
         cx.spawn(async move |this, cx| {
             let answer = match rx.await {
@@ -622,7 +844,7 @@ impl WorkspaceView {
             };
             this.update(cx, |this, cx| {
                 this.save_prompt_open = false;
-                if answer == 0 {
+                if answer == 1 {
                     this.save_text_edit(cx);
                 }
             })
@@ -632,7 +854,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn copy_object_url(&mut self, cx: &mut Context<Self>) {
-        if self.palette.is_some() || self.add_modal.is_some() {
+        if self.palette.is_some() || self.account_modal.is_some() {
             return;
         }
         if self.copying_url {
@@ -745,11 +967,8 @@ impl WorkspaceView {
         }
     }
 
-    /// 预览弹层：打开聚焦弹层（Esc 经焦点链命中 Overlay context），
-    /// 关闭归还 Workspace 根。
     pub(super) fn open_preview_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.preview_overlay_open = true;
-        // 焦点延迟到渲染挂载后设置（见 preview_needs_focus 注释）
         self.preview_needs_focus = true;
         self.object_menu_open = None;
         self.details_overlay_open = false;
@@ -768,7 +987,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 规范 §44：Space 预览 / 再按 Space 关闭（toggle 语义；Esc 同效）
         if self.preview_overlay_open {
             self.close_preview_overlay(window, cx);
             return;
@@ -776,6 +994,20 @@ impl WorkspaceView {
         self.open_preview_overlay(window, cx);
     }
 
+    /// 预览内相邻对象切换（← / →）。
+    fn preview_step(&mut self, direction: ObjectNavDirection, cx: &mut Context<Self>) {
+        self.move_object_selection(direction, false, cx);
+    }
+
+    fn preview_position(&self, key: &str) -> (usize, usize) {
+        let keys = visible_object_keys(&self.entries, &self.display_order);
+        match keys.iter().position(|candidate| candidate == key) {
+            Some(ix) => (ix + 1, keys.len()),
+            None => (1, 1),
+        }
+    }
+
+    /// 预览弹层（§3.12）：820px 宽 + 316px 固定视口；图片 / 文本编辑器 / 兜底 / 状态共用骨架。
     pub(super) fn render_preview_overlay(
         &self,
         theme: &Theme,
@@ -784,220 +1016,415 @@ impl WorkspaceView {
         let Some(object) = self.selected_cloud_object() else {
             return div().into_any_element();
         };
+        let c = crate::theme::app_colors(theme.mode);
         let name = display_name(&object.key).to_string();
         let kind = preview_kind(&object.key);
-        let file_type = object.mime_type.clone().unwrap_or_else(|| match kind {
-            PreviewKind::Image => "image/*".into(),
-            PreviewKind::Text => match syntax_language(&object.key) {
-                // 语言名只是高亮用的标识，别拼成不存在的 `text/text`
-                "text" => "text/plain".into(),
-                language => format!("text/{language}"),
-            },
-            PreviewKind::System => "未知类型".into(),
-        });
         let error = self
             .download_message
             .as_ref()
             .filter(|message| message.is_error)
             .map(|message| message.text.clone());
+        let text_dirty = self
+            .text_editor
+            .as_ref()
+            .zip(self.preview_text.as_deref())
+            .is_some_and(|(editor, original)| editor.read(cx).value().as_ref() != original);
+        let can_open_system =
+            (kind == PreviewKind::System || self.preview_oversized) && self.preview_path.is_some();
+        let (position, total) = self.preview_position(&object.key);
+        let language = syntax_language(&object.key);
+        let format_supported = CodeFormat::from_language(language).is_some();
+        let can_minify =
+            format_supported && CodeFormat::from_language(language).is_some_and(|f| f.can_minify());
 
-        let preview_content = if self.previewing {
+        // ---- 公共 Header：文件图标 + 文件名 + 序号/未保存状态点 + ← → + 关闭 ----
+        let status_label = if self.preview_diagnostic.is_some() {
+            Some((c.danger, "语法错误 · 未保存"))
+        } else if self.preview_formatted && text_dirty {
+            Some((c.warning, "已格式化 · 未保存"))
+        } else if text_dirty {
+            Some((c.warning, "已修改"))
+        } else {
+            None
+        };
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .pt(px(14.))
+            .pb(px(10.))
+            .child(
+                crate::file_type::file_type_icon(&object.key, theme.mode)
+                    .flex_shrink_0()
+                    .size(tokens::text(16.)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(tokens::title())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .when_some(status_label, |row, (dot_color, text)| {
+                row.child(ui::status_dot_label(theme, dot_color, text))
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(tokens::label())
+                    .text_color(c.faint_foreground)
+                    .child(format!("{position} / {total}")),
+            )
+            .child(
+                ui::icon_button_sm(
+                    "preview-prev",
+                    Icon::new(IconName::ChevronLeft),
+                    "上一个对象 ←",
+                )
+                .disabled(position <= 1)
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.preview_step(ObjectNavDirection::Prev, cx)),
+                ),
+            )
+            .child(
+                ui::icon_button_sm(
+                    "preview-next",
+                    Icon::new(IconName::ChevronRight),
+                    "下一个对象 →",
+                )
+                .disabled(position >= total)
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.preview_step(ObjectNavDirection::Next, cx)),
+                ),
+            )
+            .child(ui::divider_v(theme, 14.))
+            .child(
+                ui::icon_button_sm("close-preview-overlay", Icon::new(IconName::Close), "关闭")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_preview_overlay(window, cx)),
+                    ),
+            );
+
+        // ---- 316px 固定视口内容 ----
+        let load_failed = self.text_editor.is_none() && self.preview_path.is_none();
+        let viewport = if self.previewing {
             v_flex()
                 .size_full()
-                .w_full()
                 .items_center()
                 .justify_center()
-                .gap_3()
+                .gap(px(8.))
+                .bg(c.code_bg)
                 .child(Spinner::new())
                 .child(
                     div()
-                        .text_size(tokens::body())
-                        .text_color(theme.muted_foreground)
+                        .text_size(tokens::label())
+                        .text_color(c.muted_foreground)
                         .child("正在准备预览…"),
                 )
                 .into_any_element()
-        } else if let Some(error) = error {
+        } else if let Some(error) = error.filter(|_| load_failed) {
             v_flex()
                 .size_full()
-                .w_full()
                 .items_center()
                 .justify_center()
-                .gap_3()
-                .p_6()
+                .gap(px(8.))
+                .p(px(24.))
+                .bg(c.code_bg)
                 .child(
                     Icon::new(IconName::TriangleAlert)
-                        .text_size(tokens::icon_sm())
-                        .text_color(theme.danger),
+                        .size(tokens::icon_sm())
+                        .text_color(c.danger),
                 )
                 .child(
                     div()
                         .text_size(tokens::heading())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child("预览失败"),
+                        .text_color(c.foreground)
+                        .child("预览加载失败"),
                 )
                 .child(
                     div()
-                        .max_w(tokens::text(520.))
-                        .text_size(tokens::label())
-                        .text_color(theme.muted_foreground)
+                        .max_w(px(460.))
+                        .text_size(tokens::text(12.))
+                        .text_color(c.muted_foreground)
                         .child(error),
+                )
+                .child(
+                    ui::btn_secondary_sm(cx, "preview-overlay-retry", "重试")
+                        .on_click(cx.listener(|this, _, _, cx| this.start_object_preview(cx))),
                 )
                 .into_any_element()
         } else if let Some(editor) = self.text_editor.clone() {
-            v_flex()
-                .size_full()
-                .w_full()
-                .gap_2()
+            // 文本 / 代码格式化编辑器：38px 控制条 + 编辑器 + 可选内联诊断条（总高 316 不变）
+            let text_value = editor.read(cx).value().to_string();
+            let line_count = if text_value.is_empty() {
+                1
+            } else {
+                text_value.matches('\n').count() + 1
+            };
+            let mut bar_right = h_flex().items_center().gap(px(4.)).flex_shrink_0();
+            if format_supported {
+                bar_right = bar_right.child(
+                    ui::btn_secondary_sm(cx, "preview-format", "格式化")
+                        .icon(ui::align_left_icon())
+                        .tooltip("格式化 ⇧⌥F")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.preview_format(false, window, cx)
+                        })),
+                );
+            }
+            if can_minify {
+                bar_right =
+                    bar_right.child(
+                        ui::btn_ghost_sm(cx, "preview-minify", "压缩")
+                            .icon(ui::minimize_icon())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.preview_format(true, window, cx)
+                            })),
+                    );
+            }
+            bar_right = bar_right
+                .child(ui::divider_v(theme, 14.))
                 .child(
-                    div()
-                        .text_size(tokens::caption())
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} · 可编辑文本", syntax_language(&object.key))),
+                    ui::icon_button_sm(
+                        "preview-toggle-wrap",
+                        ui::wrap_text_icon(),
+                        if self.preview_wrap {
+                            "关闭自动换行"
+                        } else {
+                            "开启自动换行"
+                        },
+                    )
+                    .when(self.preview_wrap, |b| b.bg(c.sidebar_selection))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.preview_toggle_wrap(window, cx)),
+                    ),
                 )
-                .child(Editor::new(&editor).flex_1().w_full())
-                .into_any_element()
-        } else if let Some(text) = self.preview_text.clone() {
-            v_flex()
-                .size_full()
+                .child(
+                    ui::icon_button_sm(
+                        "preview-copy-all",
+                        Icon::new(if self.preview_copied {
+                            IconName::Check
+                        } else {
+                            IconName::Copy
+                        }),
+                        if self.preview_copied {
+                            "已复制全文"
+                        } else {
+                            "复制全文"
+                        },
+                    )
+                    .when(self.preview_copied, |b| b.text_color(c.success))
+                    .on_click(cx.listener(|this, _, _, cx| this.preview_copy_all(cx))),
+                );
+            let bar = h_flex()
                 .w_full()
-                .gap_2()
+                .h(px(tokens::PREVIEW_BAR_HEIGHT))
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .px(px(12.))
+                .bg(c.surface_subtle)
+                .border_b_1()
+                .border_color(c.border)
                 .child(
-                    div()
-                        .text_size(tokens::caption())
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} · UTF-8", syntax_language(&object.key))),
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .child(ui::lang_tag(theme, lang_badge_label(language)))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(tokens::label())
+                                .text_color(c.muted_foreground)
+                                .child(format!(
+                                    "{line_count} 行 · {} · UTF-8",
+                                    format_size(object.size),
+                                )),
+                        ),
                 )
-                .child(
-                    v_flex()
-                        .flex_1()
+                .child(bar_right);
+
+            let mut body = v_flex().flex_1().min_h_0().w_full().child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(Editor::new(&editor).h_full().w_full()),
+            );
+            if let Some(diag) = &self.preview_diagnostic {
+                body = body.child(
+                    h_flex()
                         .w_full()
-                        .overflow_y_scrollbar()
-                        .rounded(tokens::radius_lg())
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.sidebar)
-                        .p_3()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(theme.mono_font_size)
-                        .child(text),
-                )
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(7.))
+                        .border_t_1()
+                        .border_color(c.danger_border)
+                        .bg(c.danger_soft)
+                        .text_size(tokens::label())
+                        .text_color(c.danger)
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .flex_shrink_0()
+                                .size(tokens::text(14.)),
+                        )
+                        .child(div().flex_1().min_w_0().child(format!(
+                            "第 {} 行第 {} 列：{}",
+                            diag.line, diag.column, diag.message
+                        ))),
+                );
+            }
+            v_flex()
+                .size_full()
+                .bg(c.code_bg)
+                .child(bar)
+                .child(body)
                 .into_any_element()
         } else if self.preview_oversized {
-            v_flex()
-                .size_full()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_6()
-                .child(
-                    Icon::new(IconName::Info)
-                        .text_size(tokens::icon_sm())
-                        .text_color(theme.muted_foreground),
+            // 超大文本 / 不支持预览兜底：在 316 固定视口内居中 + Quick Look 主按钮
+            let (title, desc) = if self.preview_oversized {
+                (
+                    format!(
+                        "文本对象超过 {} MiB",
+                        TEXT_PREVIEW_MAX_BYTES / (1024 * 1024)
+                    ),
+                    "超大文本不读进应用内编辑器，以免占满内存。可用「使用系统预览」查看，或先下载到本机。",
                 )
-                .child(
-                    div()
-                        .text_size(tokens::heading())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!(
-                            "文本对象超过 {} MiB",
-                            TEXT_PREVIEW_MAX_BYTES / (1024 * 1024)
-                        )),
+            } else {
+                (
+                    "暂不支持应用内直接预览".to_string(),
+                    "此文件可下载到本机后使用系统应用打开；PDF、Office、视频等格式建议使用系统 Quick Look。",
                 )
-                .child(
-                    div()
-                        .max_w(tokens::text(420.))
-                        .text_size(tokens::label())
-                        .text_color(theme.muted_foreground)
-                        .child("超大文本不读进应用内编辑器，以免占满内存。可用下方「系统预览」查看，或先下载到本机。"),
-                )
-                .into_any_element()
+            };
+            Self::preview_fallback(theme, &title, desc, can_open_system, cx)
         } else if kind == PreviewKind::Image {
             match self.preview_path.clone() {
-                Some(path) => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .child(
-                        // 不用 size_full：img 布局阶段的 aspect_ratio/自然尺寸推导
-                        // 会把元素撑出固定高容器、被 overflow 裁成"按宽裁切"。
-                        // max 约束让元素始终 ≤ 容器，paint 阶段 Contain 兜底等比。
-                        // 元素尺寸即图像显示尺寸（元素按固有比例定尺寸，
-                        // Contain 不会在元素内再留白），所以描边贴在图像边缘。
-                        // 不加圆角：媒体容器本身是直角，img 只是居中在其内部，
-                        // 给 img 加圆角没有同心依据（容器那条 theme.border 是
-                        // 面板框架，不是图片描边，保留）。
-                        img(path)
-                            .max_w_full()
-                            .max_h_full()
-                            .object_fit(ObjectFit::Contain)
-                            .border_1()
-                            .border_color(crate::theme::image_outline(theme.mode))
-                            .into_any_element(),
-                    )
-                    .into_any_element(),
-                None => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        crate::file_type::file_type_icon(&object.key, theme.mode)
-                            .text_size(tokens::icon_lg()),
-                    )
-                    .into_any_element(),
+                Some(path) => {
+                    let dims = self
+                        .preview_image_dims
+                        .map(|(w, h)| format!("{w} × {h}"))
+                        .unwrap_or_else(|| "—".into());
+                    let mime = object.mime_type.clone().unwrap_or_else(|| {
+                        format!(
+                            "image/{}",
+                            file_extension(&object.key).unwrap_or_else(|| "png".into())
+                        )
+                    });
+                    self.render_image_viewport(theme, &object.key, &path, &dims, &mime, cx)
+                }
+                None => Self::preview_fallback(
+                    theme,
+                    "图片尚未就绪",
+                    "正在下载图片到本地缓存，稍候即可预览。",
+                    false,
+                    cx,
+                ),
             }
         } else {
-            v_flex()
-                .size_full()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_6()
-                .child(
-                    Icon::new(IconName::Eye)
-                        .text_size(tokens::icon_sm())
-                        .text_color(theme.muted_foreground),
+            let (title, desc) = if self.preview_oversized {
+                (
+                    format!(
+                        "文本对象超过 {} MiB",
+                        TEXT_PREVIEW_MAX_BYTES / (1024 * 1024)
+                    ),
+                    "超大文本不读进应用内编辑器，以免占满内存。可用「使用系统预览」查看，或先下载到本机。",
                 )
-                .child(
-                    div()
-                        .text_size(tokens::heading())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("暂不支持应用内直接预览"),
+            } else {
+                (
+                    "暂不支持应用内直接预览".to_string(),
+                    "此文件可下载到本机后使用系统应用打开；PDF、Office、视频等格式建议使用系统 Quick Look。",
                 )
-                .child(
-                    div()
-                        .max_w(tokens::text(420.))
-                        .text_size(tokens::label())
-                        .text_color(theme.muted_foreground)
-                        .child("此文件可下载到本机后使用系统应用打开；PDF、Office、视频等格式建议使用系统 Quick Look。"),
-                )
-                .into_any_element()
+            };
+            Self::preview_fallback(theme, &title, desc, can_open_system, cx)
         };
 
-        // 超限文本也走系统预览：缓存文件已下好，等于零成本兜底
-        let can_open_system =
-            (kind == PreviewKind::System || self.preview_oversized) && self.preview_path.is_some();
-        let meta_label = |label: &'static str| {
-            div()
-                .w(tokens::text(110.))
-                .flex_shrink_0()
-                .text_size(tokens::label())
-                .text_color(theme.muted_foreground)
-                .child(label)
-        };
-        let meta_value = |value: String| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(tokens::label())
-                .child(value)
-        };
+        // ---- Footer：左 Key，右动作（文本：下载 Ghost + 复制链接 Ghost + 保存并上传 Primary；
+        //      图片 / 兜底：复制链接 Ghost + 下载 Secondary） ----
+        let mut footer = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(c.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(tokens::label())
+                    .text_color(c.muted_foreground)
+                    .child(object.key.clone()),
+            );
+        if self.text_editor.is_some() {
+            footer = footer
+                .child(
+                    ui::btn_ghost_sm(cx, "preview-overlay-download", "下载")
+                        .disabled(self.downloading)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.start_object_download(window, cx)
+                        })),
+                )
+                .child(
+                    ui::btn_ghost_sm(cx, "preview-overlay-copy-url", "复制链接")
+                        .disabled(self.copying_url)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_object_url(cx))),
+                )
+                .child(
+                    ui::btn_primary(cx, "preview-overlay-save-text", "保存并上传")
+                        .disabled(!text_dirty)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.confirm_and_save_text_edit(window, cx)
+                        })),
+                );
+        } else {
+            footer = footer
+                .child(
+                    ui::btn_ghost_sm(cx, "preview-overlay-copy-url", "复制链接")
+                        .disabled(self.copying_url)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_object_url(cx))),
+                )
+                .child(
+                    ui::btn_secondary_sm(cx, "preview-overlay-download", "下载")
+                        .disabled(self.downloading)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.start_object_download(window, cx)
+                        })),
+                );
+        }
+
+        let inner = v_flex()
+            .size_full()
+            .min_h_0()
+            .child(header)
+            .child(
+                div().w_full().px(px(16.)).child(
+                    div()
+                        .w_full()
+                        // 固定视口：min-height === max-height === 316（0px 跳动）
+                        .h(px(tokens::PREVIEW_VIEWPORT_HEIGHT))
+                        .min_h(px(tokens::PREVIEW_VIEWPORT_HEIGHT))
+                        .max_h(px(tokens::PREVIEW_VIEWPORT_HEIGHT))
+                        .overflow_hidden()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(c.code_bg)
+                        .child(viewport),
+                ),
+            )
+            .child(footer);
+
         let mask = overlay::mask(theme)
             .occlude()
             .key_context("Overlay ObjectPreview")
@@ -1005,6 +1432,11 @@ impl WorkspaceView {
             .on_action(cx.listener(|this, _: &UnifiedDismiss, window, cx| {
                 this.close_preview_overlay(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::FormatCode, window, cx| {
+                    this.preview_format(false, window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &gpui_component::input::SelectAll, window, cx| {
                     if let Some(editor) = &this.text_editor {
@@ -1024,157 +1456,260 @@ impl WorkspaceView {
                 }),
             )
             .child(
+                // 外层弹层卡片沿用 `overlay::surface` 默认外圆角 `radius_lg()`(10)；
+                // 8px 只属于内层 316px 视口盒（`.code-box` / `.img-pv-box`）。
                 overlay::surface(theme)
                     .w_full()
-                    .max_w(px(800.))
+                    .max_w(px(PREVIEW_CARD_WIDTH))
                     .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .gap_3()
-                            .px_4()
-                            .pt_4()
-                            .pb_3()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(tokens::title())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(name.clone()),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    "close-preview-overlay",
-                                    Icon::new(IconName::Close),
-                                    "关闭",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| this.close_preview_overlay(window, cx),
-                                )),
-                            ),
-                    )
-                    .child(
-                        div().w_full().px_4().child(
-                            div()
-                                .h(px(350.))
-                                .w_full()
-                                .overflow_hidden()
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.sidebar)
-                                .child(preview_content),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .mx_4()
-                            .px_4()
-                            .py_3()
-                            .gap_5()
-                            .border_l_1()
-                            .border_r_1()
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(meta_label("文件大小"))
-                                    .child(meta_value(format!(
-                                        "{} ({} B)",
-                                        format_size(object.size),
-                                        format_integer_grouped(object.size)
-                                    ))),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(meta_label("文件类型"))
-                                    .child(meta_value(file_type)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .mx_4()
-                            .my_3()
-                            .px_1()
-                            .gap_3()
-                            .child(meta_label("对象 Key"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(tokens::label())
-                                    .child(object.key.clone()),
-                            )
-                            .when(self.preview_text.is_some(), |row| {
-                                if self.text_editor.is_some() {
-                                    // 内容与原文一致（无改动）时禁用保存：
-                                    // 未编辑不产生覆盖上传，避免误触远端覆盖
-                                    let text_dirty = self
-                                        .text_editor
-                                        .as_ref()
-                                        .zip(self.preview_text.as_deref())
-                                        .is_some_and(|(editor, original)| {
-                                            editor.read(cx).value().as_ref() != original
-                                        });
-                                    row.child(
-                                        Button::new("preview-overlay-save-text")
-                                            .label("保存并上传")
-                                            .primary()
-                                            .with_size(Size::Small)
-                                            .disabled(!text_dirty)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.confirm_and_save_text_edit(window, cx)
-                                            })),
-                                    )
-                                } else {
-                                    row.child(
-                                        Button::new("preview-overlay-edit-text")
-                                            .label("编辑")
-                                            .with_size(Size::Small)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.start_text_edit(window, cx)
-                                            })),
-                                    )
-                                }
-                            })
-                            .when(can_open_system, |row| {
-                                row.child(
-                                    Button::new("preview-overlay-quicklook")
-                                        .label("系统预览")
-                                        .with_size(Size::Small)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_system_preview(cx)
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("preview-overlay-download")
-                                    .label("下载")
-                                    .ghost()
-                                    .with_size(Size::Small)
-                                    .disabled(self.downloading)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.start_object_download(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("preview-overlay-copy-url")
-                                    .label("复制链接")
-                                    .ghost()
-                                    .with_size(Size::Small)
-                                    .disabled(self.copying_url)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.copy_object_url(cx)),
-                                    ),
-                            ),
-                    ),
+                    .child(inner),
             );
         overlay::fade_in("preview-overlay", mask).into_any_element()
+    }
+
+    /// 316px 兜底视图：`eye` 图标 + 标题 + 说明 +（可选）Primary「使用系统预览（Quick Look）」。
+    fn preview_fallback(
+        theme: &Theme,
+        title: &str,
+        desc: &str,
+        can_open_system: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = crate::theme::app_colors(theme.mode);
+        v_flex()
+            .size_full()
+            .bg(c.code_bg)
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .p(px(24.))
+            .child(
+                Icon::new(IconName::Eye)
+                    .size(tokens::icon_sm())
+                    .text_color(c.muted_foreground),
+            )
+            .child(
+                div()
+                    .text_size(tokens::heading())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c.foreground)
+                    .child(title.to_string()),
+            )
+            .child(
+                div()
+                    .max_w(px(380.))
+                    .text_size(tokens::text(12.))
+                    .line_height(gpui::DefiniteLength::Fraction(1.6))
+                    .text_color(c.muted_foreground)
+                    .child(desc.to_string()),
+            )
+            .when(can_open_system, |col| {
+                col.child(
+                    ui::btn_primary(
+                        cx,
+                        "preview-overlay-quicklook",
+                        "使用系统预览（Quick Look）",
+                    )
+                    .icon(Icon::new(IconName::Eye))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_system_preview(cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 图片视口：38px 控制条（格式微标 + 尺寸/体积/MIME；− 100% + 适应 | 棋盘格）
+    /// + 可缩放舞台（50%–200%）。无冗余「系统预览」按钮。
+    fn render_image_viewport(
+        &self,
+        theme: &Theme,
+        key: &str,
+        path: &std::path::Path,
+        dims: &str,
+        mime: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = crate::theme::app_colors(theme.mode);
+        let size = self
+            .selected_cloud_object()
+            .map(|o| format_size(o.size))
+            .unwrap_or_default();
+        let bar = h_flex()
+            .w_full()
+            .h(px(tokens::PREVIEW_BAR_HEIGHT))
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .px(px(12.))
+            .bg(c.surface_subtle)
+            .border_b_1()
+            .border_color(c.border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .child(ui::lang_tag(theme, image_badge_label(key)))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(tokens::label())
+                            .text_color(c.muted_foreground)
+                            .child(format!("{dims} · {size} · {mime}")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_shrink_0()
+                    .child(
+                        ui::icon_button_sm("preview-zoom-out", Icon::new(IconName::Minus), "缩小")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.preview_step_zoom(-25, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(40.))
+                            .text_center()
+                            .text_size(tokens::label())
+                            .text_color(c.muted_foreground)
+                            .child(format!("{}%", (self.preview_zoom * 100.).round() as i32)),
+                    )
+                    .child(
+                        ui::icon_button_sm("preview-zoom-in", Icon::new(IconName::Plus), "放大")
+                            .on_click(cx.listener(|this, _, _, cx| this.preview_step_zoom(25, cx))),
+                    )
+                    .child(
+                        ui::btn_ghost_sm(cx, "preview-zoom-fit", "适应")
+                            .on_click(cx.listener(|this, _, _, cx| this.preview_fit(cx))),
+                    )
+                    .child(ui::divider_v(theme, 14.))
+                    .child(
+                        // 只给开启态加中性底；不再叠加按钮自带的描边（无多余外框）。
+                        ui::icon_button_plain(
+                            cx,
+                            "preview-toggle-checker",
+                            ui::checkerboard_icon(),
+                            if self.preview_checker {
+                                "关闭透明棋盘格"
+                            } else {
+                                "开启透明棋盘格"
+                            },
+                        )
+                        .when(self.preview_checker, |b| b.bg(c.sidebar_selection))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preview_checker = !this.preview_checker;
+                            cx.notify();
+                        })),
+                    ),
+            );
+
+        // 棋盘格：16px 方格交替（覆盖 788×278 视口）。
+        let checkerboard = if self.preview_checker {
+            let cols = (PREVIEW_STAGE_WIDTH / 16.0).ceil() as usize;
+            let rows = (PREVIEW_STAGE_HEIGHT / 16.0).ceil() as usize;
+            let mut cells = Vec::with_capacity(cols * rows);
+            for y in 0..rows {
+                for x in 0..cols {
+                    let dark = (x + y) % 2 == 0;
+                    cells.push(
+                        div()
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .when(dark, |cell| cell.bg(c.surface_inset))
+                            .into_any_element(),
+                    );
+                }
+            }
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_wrap()
+                .children(cells)
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        // 舞台 18px 内边距（design.md .img-stage padding: 18px）；100% = 完整适应。
+        // 不给满宽舞台盒画边框，避免透明 PNG 在棋盘格上被无关大矩形框包围。
+        let base_w = PREVIEW_STAGE_WIDTH - 36.;
+        let base_h = PREVIEW_STAGE_HEIGHT - 36.;
+        let zoom = self.preview_zoom;
+        let frame = div()
+            .w(px(base_w * zoom))
+            .h(px(base_h * zoom))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(path)
+                    .max_w_full()
+                    .max_h_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+
+        v_flex()
+            .size_full()
+            .child(bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(c.code_bg)
+                    .child(checkerboard)
+                    .child(frame),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_dimensions_reads_png_gif_and_jpeg_headers() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+        png.extend_from_slice(&800u32.to_be_bytes());
+        png.extend_from_slice(&600u32.to_be_bytes());
+        assert_eq!(image_dimensions(&png), Some((800, 600)));
+
+        let gif = [b'G', b'I', b'F', b'8', b'9', b'a', 0x40, 0x01, 0xF0, 0x00];
+        assert_eq!(image_dimensions(&gif), Some((320, 240)));
+
+        // SOI + SOF0 (0xFFC0, len 8, precision 8, h=300, w=400)
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x08, 0x08, 0x01, 0x2C, 0x01, 0x90,
+        ];
+        assert_eq!(image_dimensions(&jpeg), Some((400, 300)));
+        assert_eq!(image_dimensions(b"not an image"), None);
+    }
+
+    #[test]
+    fn image_badge_and_language_badges() {
+        assert_eq!(image_badge_label("a/b/photo.JPEG"), "JPG");
+        assert_eq!(image_badge_label("x.png"), "PNG");
+        assert_eq!(lang_badge_label("json"), "JSON");
+        assert_eq!(lang_badge_label("xml"), "XML");
+        assert_eq!(lang_badge_label("text"), "TEXT");
+        assert_eq!(lang_badge_label("yaml"), "YAML");
+    }
+
+    #[test]
+    fn svg_is_editable_xml_text() {
+        assert!(is_text_object("logo.svg"));
+        assert_eq!(syntax_language("logo.svg"), "xml");
+        assert_eq!(CodeFormat::from_language("xml"), Some(CodeFormat::Xml));
     }
 }

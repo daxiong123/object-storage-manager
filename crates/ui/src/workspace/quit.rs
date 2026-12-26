@@ -9,7 +9,7 @@ use super::*;
 
 impl WorkspaceView {
     pub(super) fn handle_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quit_prompt_open {
+        if self.pending_prompt.is_some() || self.quit_prompt_open || self.update_prompt_open {
             return;
         }
         let active: Vec<TransferTask> = self
@@ -25,16 +25,29 @@ impl WorkspaceView {
         self.quit_prompt_open = true;
         let n = active.len();
         let message = format!("有 {n} 个传输任务尚未完成。");
-        let rx = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            Some("暂停并退出会保存队列，下次启动后继续；立即退出会丢弃未完成任务。"),
-            &[
-                PromptButton::ok("暂停并退出"),
-                PromptButton::cancel("取消"),
-                PromptButton::new("立即退出"),
-            ],
+        let mut lines: Vec<String> = active
+            .iter()
+            .take(3)
+            .map(|task| format!("{} · {}", task.display_name, task.state.label()))
+            .collect();
+        if n > 3 {
+            lines.push(format!("… 等 {n} 项"));
+        }
+        let rx = self.prompt_sheet(
+            window,
             cx,
+            "quit-prompt",
+            PromptTone::Warning,
+            Icon::new(IconName::TriangleAlert),
+            message,
+            "暂停并退出会保存队列，下次启动后继续；立即退出会丢弃未完成任务。",
+            Some(PromptNote::new(PromptNoteTone::Neutral, lines.join("\n"))),
+            vec![
+                PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                PromptButtonSpec::new("立即退出", PromptButtonStyle::DangerGhost),
+                PromptButtonSpec::new("暂停并退出", PromptButtonStyle::Primary),
+            ],
+            0,
         );
         let engine = Arc::clone(&self.engine);
         let services = Arc::clone(&self.services);
@@ -48,7 +61,7 @@ impl WorkspaceView {
                 }
             };
             match answer {
-                0 => {
+                2 => {
                     engine.suspend_all();
                     let services_for_regions = Arc::clone(&services);
                     let items =
@@ -77,7 +90,7 @@ impl WorkspaceView {
                         }
                     }
                 }
-                2 => {
+                1 => {
                     let services = Arc::clone(&services);
                     let result = cx
                         .background_executor()
@@ -115,7 +128,10 @@ impl WorkspaceView {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
-        // 关闭窗口（macOS 15 上的绕行方案，升级 gpui-pre 0.3.4 后仍保留；
+        if self.pending_prompt.is_some() {
+            return;
+        }
+        // 关闭窗口（macOS 15 上的绕行方案，升级 gpui 0.3.0 后仍保留；
         // 实测记录见 docs/notes/gpui-api-notes.md）：
         //
         // 根因：macOS 15 上 NSWindow close 默认带窗口动画，而 gpui 的 MacWindow::drop 会在

@@ -6,8 +6,15 @@
 mod account_service;
 mod provider;
 mod services;
+pub mod updater;
 
-pub use account_service::{AccountError, AccountService};
+pub use account_service::{AccountError, AccountService, AccountUpdate};
 pub use object_storage_persistence::PersistedTransfer;
 pub use provider::BuiltProvider;
 pub use services::{AppServices, AppServicesError};
+pub use updater::{
+    PreparedUpdate, UpdateCheck, UpdateError, UpdateManifest, update_unavailable_reason,
+};
+
+/// 应用版本（单一来源：`Cargo.toml` 的 `[workspace.package] version`）。
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

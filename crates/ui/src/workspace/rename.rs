@@ -68,7 +68,7 @@ impl WorkspaceView {
     ) {
         // 已有别的浮层时不开：弹层叠弹层会让 Esc 与遮罩点击的归属无法推理。
         if self.palette.is_some()
-            || self.add_modal.is_some()
+            || self.account_modal.is_some()
             || self.settings_modal.is_some()
             || self.preview_overlay_open
             || self.details_overlay_open
@@ -143,9 +143,9 @@ impl WorkspaceView {
                 // 清了列表的选择（列表容器的空白点击语义）。
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.cancel_rename(cx);
+                        this.cancel_rename(window, cx);
                     }),
                 )
                 .child(rename_dialog(
@@ -155,7 +155,9 @@ impl WorkspaceView {
                     message,
                     self.renaming_busy,
                     can_confirm,
-                    std::rc::Rc::new(cx.listener(|this, _, _, cx| this.cancel_rename(cx))),
+                    std::rc::Rc::new(
+                        cx.listener(|this, _, window, cx| this.cancel_rename(window, cx)),
+                    ),
                     std::rc::Rc::new(cx.listener(|this, _, _, cx| this.commit_rename(cx))),
                 )),
         )
@@ -185,17 +187,21 @@ pub fn rename_dialog(
 ) -> impl IntoElement {
     overlay::surface(theme)
         .w_full()
-        .max_w(px(440.))
-        .p_4()
-        .gap_3()
+        .max_w(px(460.))
+        .overflow_hidden()
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
                 .gap_3()
+                .px(px(20.))
+                .pt(px(16.))
+                .pb(px(10.))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(tokens::title())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("重命名"),
@@ -206,51 +212,84 @@ pub fn rename_dialog(
                         .on_click(forward(on_cancel.clone())),
                 ),
         )
-        .child(rename_field(
-            theme,
-            "原路径：",
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(tokens::body())
-                .child(original_name.to_string()),
-        ))
         .child(
             v_flex()
-                .gap_1()
-                .child(rename_field(
-                    theme,
-                    "重命名：",
-                    Input::new(editor).disabled(busy),
-                ))
-                .children(message.map(|message| {
-                    h_flex()
-                        .gap_2()
-                        .text_size(tokens::label())
-                        .text_color(theme.danger)
-                        .child(Icon::new(IconName::TriangleAlert))
-                        .child(div().min_w_0().child(message))
-                })),
-        )
-        .child(
-            div()
-                .text_size(tokens::label())
-                .text_color(theme.muted_foreground)
-                .child("请注意，若您针对目录重命名则该目录下所有路径名称将一并修改"),
-        )
-        .child(
-            h_flex()
                 .w_full()
+                .px(px(20.))
+                .pb(px(18.))
+                .gap(px(12.))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(field_label(theme, "原路径："))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h(px(28.))
+                                .px_2()
+                                .gap_1()
+                                .items_center()
+                                .rounded(tokens::radius())
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_size(tokens::body())
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size(tokens::text(14.))
+                                        .flex_shrink_0()
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(original_name.to_string()),
+                                ),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(field_label(theme, "重命名："))
+                        .child(gpui::Styled::h(
+                            Input::new(editor).small().disabled(busy),
+                            px(28.),
+                        ))
+                        .children(message.map(|message| {
+                            h_flex()
+                                .items_start()
+                                .gap_1()
+                                .text_size(tokens::label())
+                                .text_color(theme.danger)
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(tokens::text(14.))
+                                        .flex_shrink_0(),
+                                )
+                                .child(div().min_w_0().child(message))
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(tokens::label())
+                        .text_color(theme.muted_foreground)
+                        .child("请注意，若针对目录重命名则该目录下所有路径名称将一并修改"),
+                ),
+        )
+        .child(
+            // 页脚统一走 `ui::modal_footer`（`surface_subtle` 底 + 顶 1px 发丝线 +
+            // 底圆角 10），与设置/账号弹层同一形状（走查 P2-3）。
+            ui::modal_footer(theme)
                 .justify_end()
-                .gap_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .pt_3()
+                .gap(px(8.))
                 .child(
                     Button::new("rename-cancel")
                         .label("取消")
-                        .ghost()
+                        .outline()
                         .with_size(Size::Small)
+                        .shadow(crate::theme::secondary_shadow(theme.mode))
                         .disabled(busy)
                         .on_click(forward(on_cancel.clone())),
                 )
@@ -275,21 +314,13 @@ fn forward(handler: RenameDialogCallback) -> impl Fn(&ClickEvent, &mut Window, &
     move |event, window, cx| handler(event, window, cx)
 }
 
-/// 弹层里的「标签 + 值」一行：标签列宽走 `tokens::text`（随字号缩放），
-/// 值列占满剩余宽度。
-fn rename_field(theme: &Theme, label: &'static str, value: impl IntoElement) -> impl IntoElement {
-    h_flex()
-        .items_start()
-        .gap_3()
-        .child(
-            div()
-                .w(tokens::text(56.))
-                .flex_shrink_0()
-                .text_size(tokens::body())
-                .text_color(theme.foreground)
-                .child(label),
-        )
-        .child(div().flex_1().min_w_0().child(value))
+/// 弹层字段标签：12px muted，位于字段上方。
+fn field_label(theme: &Theme, label: &'static str) -> impl IntoElement {
+    div()
+        .text_size(tokens::label())
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(label)
 }
 
 impl WorkspaceView {
@@ -370,30 +401,33 @@ impl WorkspaceView {
     pub(super) fn handle_dismiss_rename(
         &mut self,
         _: &DismissRename,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.create_folder_input.is_some() {
-            self.close_create_folder_overlay(cx);
+            self.close_create_folder_overlay(window, cx);
             return;
         }
         if self.copy_move.is_some() {
-            self.close_copy_move_overlay(cx);
+            self.close_copy_move_overlay(window, cx);
             return;
         }
-        self.cancel_rename(cx);
+        self.cancel_rename(window, cx);
     }
 
     /// 取消重命名（取消按钮 / 遮罩点击 / Esc 共用）。
     ///
     /// 进行中一律拒绝：后台任务完成时要回写这个弹层，关掉就丢了回写目标——
     /// 与「添加账号」保存中不许关闭同一条规矩。
-    pub(super) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.renaming_busy {
             return;
         }
         let closed = self.renaming.take().is_some();
         let cleared_error = self.rename_error.take().is_some();
+        if closed {
+            self.restore_workspace_focus(window, cx);
+        }
         if closed || cleared_error {
             cx.notify();
         }

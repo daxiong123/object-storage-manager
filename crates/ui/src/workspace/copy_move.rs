@@ -64,6 +64,31 @@ pub(super) fn conflict_rename_candidate(name: &str, n: u32) -> String {
     }
 }
 
+/// 在一个目标目录内为单个文件名找不冲突的最终 key；`assigned` 是本批已分配
+/// 的名字（跨目录也安全，因为 key 含目录）。复制/移动与上传共用同一套
+/// `name (N).ext` 规则。
+pub(super) fn resolve_conflict_in_dir(
+    dir: &str,
+    name: &str,
+    existing: &std::collections::BTreeSet<String>,
+    assigned: &mut std::collections::HashSet<String>,
+) -> (String, bool) {
+    let target = format!("{dir}{name}");
+    if !existing.contains(&target) && !assigned.contains(&target) {
+        assigned.insert(target.clone());
+        return (target, false);
+    }
+    let mut n = 1u32;
+    loop {
+        let candidate = format!("{dir}{}", conflict_rename_candidate(name, n));
+        if !existing.contains(&candidate) && !assigned.contains(&candidate) {
+            assigned.insert(candidate.clone());
+            return (candidate, true);
+        }
+        n += 1;
+    }
+}
+
 /// 目标目录里已有同名对象时自动改名：`name (1).ext`、`name (2).ext` …，
 /// 同时避开本次批量内已分配出去的名字。返回（最终目标，改名个数）。
 /// 源对象若在目标目录内，必然被 `collect_existing_target_keys` 收进 existing，
@@ -76,25 +101,37 @@ pub(super) fn resolve_copy_move_name_conflicts(
     let mut renamed = 0usize;
     let mut resolved = Vec::with_capacity(targets.len());
     for (source, target) in targets {
-        let mut final_target = target.clone();
-        if existing.contains(&target) || assigned.contains(&target) {
+        let name = display_name(&target);
+        let dir = &target[..target.len() - name.len()];
+        let (final_target, did_rename) =
+            resolve_conflict_in_dir(dir, name, existing, &mut assigned);
+        if did_rename {
             renamed += 1;
-            let name = display_name(&target);
-            let dir = &target[..target.len() - name.len()];
-            let mut n = 1u32;
-            loop {
-                let candidate = format!("{dir}{}", conflict_rename_candidate(name, n));
-                if !existing.contains(&candidate) && !assigned.contains(&candidate) {
-                    final_target = candidate;
-                    break;
-                }
-                n += 1;
-            }
         }
-        assigned.insert(final_target.clone());
         resolved.push((source, final_target));
     }
     (resolved, renamed)
+}
+
+/// 移动到当前目录时目标 key == 源 key：这是原位 no-op，绝不能交给改名器
+/// （否则会被源对象自身挤成 `name (1)`），更不能执行同 key 的移动。
+pub(super) fn skip_self_move_targets(
+    mode: CopyMoveMode,
+    targets: Vec<(String, String)>,
+) -> (Vec<(String, String)>, usize) {
+    if mode != CopyMoveMode::Move {
+        return (targets, 0);
+    }
+    let mut kept = Vec::with_capacity(targets.len());
+    let mut skipped = 0usize;
+    for (source, target) in targets {
+        if source == target {
+            skipped += 1;
+        } else {
+            kept.push((source, target));
+        }
+    }
+    (kept, skipped)
 }
 
 /// 收集目标目录下与「目标名主干」相关的已存在 key：对每个主干按
@@ -197,7 +234,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if self.palette.is_some()
-            || self.add_modal.is_some()
+            || self.account_modal.is_some()
             || self.copy_move_busy
             || self.selected_bucket.is_none()
         {
@@ -314,11 +351,12 @@ impl WorkspaceView {
         .detach();
     }
 
-    pub(super) fn close_copy_move_overlay(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_copy_move_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.copy_move_busy {
             return;
         }
         if self.copy_move.take().is_some() {
+            self.restore_workspace_focus(window, cx);
             cx.notify();
         }
     }
@@ -448,6 +486,8 @@ impl WorkspaceView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    // 移动到当前目录：目标 == 源，原位 no-op，不能按同名冲突改名
+                    let (targets, self_moves) = skip_self_move_targets(mode, targets);
                     // 先查目标目录同名对象（查不到就 Fail Fast，绝不静默覆盖），
                     // 再解析自动改名，最后逐项执行。
                     let stems: std::collections::BTreeSet<String> = targets
@@ -470,7 +510,7 @@ impl WorkspaceView {
                         }
                     };
                     let (targets, renamed) = resolve_copy_move_name_conflicts(targets, &existing);
-                    let mut success = 0usize;
+                    let mut success = self_moves;
                     let mut failures = Vec::new();
                     for (source, target) in targets {
                         let result = match mode {
@@ -521,9 +561,6 @@ impl WorkspaceView {
         let Some(bucket) = self.selected_bucket.as_ref() else {
             return div().into_any_element();
         };
-        let Some(provider) = self.selected_provider_kind() else {
-            return div().into_any_element();
-        };
         let title = match state.mode {
             CopyMoveMode::Copy => "复制到",
             CopyMoveMode::Move => "移动到",
@@ -534,6 +571,7 @@ impl WorkspaceView {
         };
         let query = state.filter.read(cx).value().to_string();
         let validation_message = self.copy_move_validation_message(cx);
+        let has_validation_error = validation_message.is_some();
         let is_loading_dirs = state.state == AsyncState::Loading;
         let can_confirm = can_commit_copy_move(
             self.copy_move_busy,
@@ -543,16 +581,8 @@ impl WorkspaceView {
         let target_prefix = self
             .copy_move_target_prefix(cx)
             .unwrap_or_else(|_| state.target_prefix.clone());
-        let location = format!(
-            "{}:// {} / {}",
-            provider_url_scheme(provider),
-            bucket,
-            if target_prefix.is_empty() {
-                String::new()
-            } else {
-                target_prefix.clone()
-            }
-        );
+        let prefix_display = target_prefix.trim_end_matches('/').to_string();
+        let bucket_name = bucket.clone();
         let query_lower = query.trim().to_lowercase();
         let directories: Vec<String> = state
             .entries
@@ -570,61 +600,103 @@ impl WorkspaceView {
             })
             .collect();
 
+        let has_up = !state.target_prefix.is_empty();
         let mut list = v_flex()
             .id("copy-move-dir-list")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
+        if has_up {
+            list = list.child(
+                h_flex()
+                    .id("copy-move-dir-up")
+                    .h(px(32.))
+                    .px(px(10.))
+                    .gap(px(9.))
+                    .items_center()
+                    .text_size(tokens::body())
+                    .text_color(theme.foreground)
+                    .hover(|row| row.bg(theme.list_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.go_up_copy_move_prefix(window, cx)),
+                    )
+                    .child(
+                        Icon::new(IconName::FolderOpen)
+                            .size(tokens::text(14.))
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child("上一级"),
+            );
+        }
         if is_loading_dirs {
             list = list.child(
-                div()
-                    .flex_1()
-                    .flex()
+                h_flex()
+                    .h(px(32.))
                     .items_center()
                     .justify_center()
                     .gap_2()
                     .text_color(theme.muted_foreground)
-                    .text_size(tokens::body())
+                    .text_size(tokens::label())
                     .child(Spinner::new())
                     .child("加载目录中…"),
             );
         } else if let AsyncState::Failed(message) = &state.state {
+            let error = message.clone();
             list = list.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                h_flex()
+                    .h(px(32.))
+                    .px(px(10.))
                     .gap_2()
+                    .items_center()
+                    .text_size(tokens::label())
                     .text_color(theme.danger)
-                    .text_size(tokens::body())
-                    .child(Icon::new(IconName::TriangleAlert))
-                    .child(message.clone()),
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(tokens::text(14.))
+                            .flex_shrink_0(),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(error))
+                    .child(
+                        Button::new("copy-move-retry")
+                            .label("重试")
+                            .outline()
+                            .with_size(Size::Small)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.load_copy_move_entries(cx)),
+                            ),
+                    ),
             );
         } else if directories.is_empty() {
             list = list.child(
-                div()
-                    .flex_1()
-                    .flex()
+                h_flex()
+                    .h(px(32.))
                     .items_center()
                     .justify_center()
                     .text_color(theme.muted_foreground)
-                    .text_size(tokens::body())
+                    .text_size(tokens::label())
                     .child("没有可显示的目录，可直接输入目标目录"),
             );
         }
+        let offset = usize::from(has_up);
         for (ix, prefix) in directories.into_iter().enumerate() {
             let target = prefix.clone();
+            let name = display_name(&prefix).to_string();
+            let is_current = prefix == state.target_prefix;
+            let bordered = ix + offset > 0;
             list = list.child(
                 h_flex()
                     .id(("copy-move-dir", ix))
-                    .px_4()
-                    .py_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.table_row_border)
+                    .h(px(32.))
+                    .px(px(10.))
+                    .gap(px(9.))
+                    .items_center()
                     .text_size(tokens::body())
-                    .hover(|row| row.bg(theme.list_hover))
+                    .text_color(theme.foreground)
+                    .when(bordered, |row| row.border_t_1().border_color(theme.border))
+                    .when(is_current, |row| row.bg(theme.selection))
+                    .when(!is_current, |row| row.hover(|row| row.bg(theme.list_hover)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -633,14 +705,20 @@ impl WorkspaceView {
                     )
                     .child(
                         Icon::new(IconName::Folder)
+                            .size(tokens::text(14.))
+                            .flex_shrink_0()
                             .text_color(crate::theme::file_folder_color(theme.mode)),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(display_name(&prefix).to_string()),
-                    ),
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .when(is_current, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(tokens::caption())
+                                .text_color(theme.muted_foreground)
+                                .child("当前目录"),
+                        )
+                    }),
             );
         }
 
@@ -649,25 +727,29 @@ impl WorkspaceView {
             .key_context("Renaming")
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.close_copy_move_overlay(cx);
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.close_copy_move_overlay(window, cx);
                 }),
             )
             .child(
                 overlay::surface(theme)
                     .w_full()
-                    .max_w(px(760.))
-                    .h(px(560.))
+                    .max_w(px(600.))
+                    .h(px(520.))
                     .overflow_hidden()
                     .child(
                         h_flex()
                             .w_full()
+                            .items_center()
                             .justify_between()
                             .gap_3()
-                            .px_4()
-                            .py_3()
+                            .px(px(20.))
+                            .pt(px(16.))
+                            .pb(px(10.))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(tokens::title())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(title),
@@ -679,75 +761,125 @@ impl WorkspaceView {
                                     "关闭",
                                 )
                                 .disabled(self.copy_move_busy)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.close_copy_move_overlay(cx)),
-                                ),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.close_copy_move_overlay(window, cx),
+                                )),
                             ),
                     )
                     .child(
-                        div()
-                            .mx_6()
-                            .mb_3()
-                            .px_3()
-                            .py_2()
-                            .rounded(tokens::radius())
-                            .bg(theme.sidebar)
-                            .text_size(tokens::label())
-                            .text_color(theme.muted_foreground)
-                            .child(location),
+                        v_flex()
+                            .w_full()
+                            .px(px(20.))
+                            .pb(px(12.))
+                            .gap(px(9.))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .px(px(10.))
+                                    .py(px(7.))
+                                    .rounded(tokens::radius())
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.sidebar)
+                                    .text_size(tokens::label())
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        ui::database_icon()
+                                            .size(tokens::text(14.))
+                                            .flex_shrink_0()
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.foreground)
+                                            .child(bucket_name),
+                                    )
+                                    .when(!prefix_display.is_empty(), |row| {
+                                        row.child(div().flex_shrink_0().child("/")).child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(prefix_display.clone()),
+                                        )
+                                    }),
+                            )
+                            .child(gpui::Styled::h(
+                                Input::new(&state.filter).small().prefix(
+                                    Icon::new(IconName::Search)
+                                        .size(tokens::text(14.))
+                                        .text_color(theme.muted_foreground),
+                                ),
+                                px(28.),
+                            ))
+                            .children(validation_message.map(|message| {
+                                h_flex()
+                                    .items_start()
+                                    .gap_1()
+                                    .text_size(tokens::label())
+                                    .text_color(theme.danger)
+                                    .child(
+                                        Icon::new(IconName::TriangleAlert)
+                                            .size(tokens::text(14.))
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(div().min_w_0().child(message))
+                            })),
                     )
-                    .child(div().mx_6().mb_3().child(Input::new(&state.filter).small()))
-                    .child(
-                        h_flex()
-                            .mx_6()
-                            .px_4()
-                            .py_2()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.sidebar)
-                            .text_size(tokens::label())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("名称"),
-                    )
                     .child(
                         div()
-                            .mx_6()
+                            .mx(px(20.))
+                            .mb(px(12.))
                             .flex_1()
                             .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .rounded(tokens::radius())
                             .border_1()
-                            .border_t_0()
                             .border_color(theme.border)
+                            .overflow_hidden()
                             .child(list),
                     )
-                    .children(validation_message.map(|message| {
-                        div()
-                            .mx_6()
-                            .mt_3()
-                            .text_size(tokens::label())
-                            .text_color(theme.danger)
-                            .child(message)
-                    }))
                     .child(
-                        h_flex()
+                        ui::modal_footer(theme)
                             .justify_between()
-                            .items_center()
-                            .px_4()
-                            .py_3()
+                            .gap(px(10.))
                             .child(
                                 h_flex()
                                     .gap_2()
+                                    .items_center()
+                                    .min_w_0()
                                     .text_size(tokens::label())
                                     .text_color(theme.muted_foreground)
                                     .child(format!("{} 个对象", state.source_keys.len()))
-                                    .child("遇到同名文件：自动改名"),
+                                    .child("·")
+                                    .when(has_validation_error, |row| {
+                                        row.child(
+                                            div()
+                                                .text_color(theme.danger)
+                                                .child("请先修正目标目录，再执行"),
+                                        )
+                                    })
+                                    .when(!has_validation_error, |row| {
+                                        row.child("遇到同名文件：自动改名")
+                                    }),
                             )
                             .child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .gap_2()
                                     .children((!state.target_prefix.is_empty()).then(|| {
                                         Button::new("copy-move-go-up")
                                             .label("上一级")
+                                            .outline()
                                             .with_size(Size::Small)
+                                            .disabled(self.copy_move_busy)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.go_up_copy_move_prefix(window, cx)
                                             }))
@@ -755,10 +887,12 @@ impl WorkspaceView {
                                     .child(
                                         Button::new("cancel-copy-move")
                                             .label("取消")
+                                            .outline()
                                             .with_size(Size::Small)
+                                            .shadow(crate::theme::secondary_shadow(theme.mode))
                                             .disabled(self.copy_move_busy)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.close_copy_move_overlay(cx)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_copy_move_overlay(window, cx)
                                             })),
                                     )
                                     .child(
@@ -769,6 +903,7 @@ impl WorkspaceView {
                                                 action
                                             })
                                             .primary()
+                                            .loading(self.copy_move_busy)
                                             .with_size(Size::Small)
                                             .disabled(!can_confirm)
                                             .on_click(cx.listener(|this, _, _, cx| {

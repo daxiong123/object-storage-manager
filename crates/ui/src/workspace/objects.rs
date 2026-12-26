@@ -33,6 +33,8 @@ impl WorkspaceView {
     pub(super) fn reload_objects(&mut self, cx: &mut Context<Self>) {
         self.entries.clear();
         self.next_marker = None;
+        // 每次导航/重新列举都收起面包屑祖先菜单（所有位置跳转都汇到这里）。
+        self.breadcrumb_menu_open = false;
         self.clear_object_selection();
         // entries 将重建：作废过滤命中缓存（过滤条保留，加载完成后
         // refresh_filter 会按新数据重算；用同一词继续过滤是用户预期）
@@ -238,6 +240,9 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_prompt.is_some() {
+            return;
+        }
         if self.selected_bucket.is_some() {
             self.reload_objects(cx);
         } else if self.selected_account_id.is_some() {
@@ -255,7 +260,11 @@ impl WorkspaceView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.add_modal.is_some() || self.settings_modal.is_some() {
+        if self.pending_prompt.is_some()
+            || self.palette.is_some()
+            || self.account_modal.is_some()
+            || self.settings_modal.is_some()
+        {
             return;
         }
         self.handle_nav_back(cx);
@@ -267,7 +276,11 @@ impl WorkspaceView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.add_modal.is_some() || self.settings_modal.is_some() {
+        if self.pending_prompt.is_some()
+            || self.palette.is_some()
+            || self.account_modal.is_some()
+            || self.settings_modal.is_some()
+        {
             return;
         }
         self.handle_nav_forward(cx);

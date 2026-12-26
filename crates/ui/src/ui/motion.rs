@@ -2,7 +2,7 @@
 //!
 //! **`reduce_motion` 不需要自己判**：走 `AnimationExt::with_animation` 的动效，
 //! gpui 自身已尊重 `App::reduce_motion()`——开启时直接渲染终态且不排帧
-//! （`gpui-pre/src/elements/animation.rs:407`，`AnimationExt` 的文档也写明了）。
+//! （`gpui/src/elements/animation.rs:326`，`AnimationExt` 的文档也写明了）。
 //! 只有**装饰性**的 `window.request_animation_frame` 调用需要显式判。
 
 use std::time::Duration;

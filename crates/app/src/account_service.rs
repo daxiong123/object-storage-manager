@@ -44,6 +44,23 @@ pub enum AccountError {
         sqlite: String,
         cleanup: String,
     },
+    #[error(
+        "修改账号失败：SQLite 写入失败（{sqlite}）；且 Keychain 回滚也失败（{rollback}）。\
+         请检查 service=com.example.cloudstorage.credentials account={account} 的条目"
+    )]
+    UpdateRollbackCompromised {
+        account: String,
+        sqlite: String,
+        rollback: String,
+    },
+}
+
+/// 修改账号的结果：`credentials_changed` 为真表示服务商 / AK / Secret 任一变化，
+/// 上层需要清掉该账号的会话缓存与云端列表。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountUpdate {
+    pub account: Account,
+    pub credentials_changed: bool,
 }
 
 /// 账号领域服务
@@ -138,6 +155,100 @@ impl AccountService {
             return Err(AccountError::NotFound(id.to_string()));
         }
         Ok(())
+    }
+
+    /// 修改账号信息：名称 / 服务商 / AccessKey 入 SQLite，可选的新 SecretKey 入 Keychain。
+    ///
+    /// `secret_key = None` 表示保持原 Secret 不动（连 Keychain 都不访问）。
+    /// 给新 Secret 时先写 Keychain 再写 SQLite；SQLite 失败则把旧 Secret 写回
+    /// （原来没有条目就删除刚写的），回滚也失败则报复合错误不静默。
+    pub fn update(
+        &self,
+        id: &str,
+        name: &str,
+        provider: ProviderKind,
+        access_key: &str,
+        secret_key: Option<&str>,
+    ) -> Result<AccountUpdate, AccountError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AccountError::InvalidInput("账号名称不能为空".into()));
+        }
+        let access_key = access_key.trim();
+        if access_key.is_empty() {
+            return Err(AccountError::InvalidInput("Access Key 不能为空".into()));
+        }
+        let new_secret = match secret_key {
+            Some(secret) => {
+                let secret = secret.trim();
+                if secret.is_empty() {
+                    return Err(AccountError::InvalidInput("Secret Key 不能为空".into()));
+                }
+                Some(secret)
+            }
+            None => None,
+        };
+        let current = self
+            .repo
+            .get(id)?
+            .ok_or_else(|| AccountError::NotFound(id.to_string()))?;
+        let updated = Account {
+            id: current.id.clone(),
+            name: name.to_string(),
+            provider,
+            access_key: access_key.to_string(),
+            created_at_millis: current.created_at_millis,
+        };
+        let credentials_changed = provider != current.provider
+            || access_key != current.access_key
+            || new_secret.is_some();
+
+        if let Some(secret) = new_secret {
+            let previous = self.keychain.load(id)?;
+            self.keychain.save(id, secret)?;
+            match self.repo.update(&updated) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let rollback = self.restore_secret(id, previous);
+                    if let Err(rollback) = rollback {
+                        return Err(AccountError::UpdateRollbackCompromised {
+                            account: id.to_string(),
+                            sqlite: "账号不存在".into(),
+                            rollback: rollback.to_string(),
+                        });
+                    }
+                    return Err(AccountError::NotFound(id.to_string()));
+                }
+                Err(sqlite) => {
+                    if let Err(rollback) = self.restore_secret(id, previous) {
+                        return Err(AccountError::UpdateRollbackCompromised {
+                            account: id.to_string(),
+                            sqlite: sqlite.to_string(),
+                            rollback: rollback.to_string(),
+                        });
+                    }
+                    return Err(sqlite.into());
+                }
+            }
+        } else if !self.repo.update(&updated)? {
+            return Err(AccountError::NotFound(id.to_string()));
+        }
+
+        Ok(AccountUpdate {
+            account: updated,
+            credentials_changed,
+        })
+    }
+
+    fn restore_secret(
+        &self,
+        id: &str,
+        previous: Option<String>,
+    ) -> Result<(), object_storage_macos::KeychainError> {
+        match previous {
+            Some(secret) => self.keychain.save(id, &secret),
+            None => self.keychain.delete(id).map(|_| ()),
+        }
     }
 
     /// 删除账号：先删 SQLite 元数据，再删 Keychain Secret
@@ -311,6 +422,89 @@ mod tests {
             "删除账号后 Keychain 不应残留 Secret"
         );
 
+        cleanup_dir(&dir);
+    }
+
+    #[test]
+    fn update_account_round_trip_and_validation() {
+        let (service, dir) = temp_service("update");
+        let account = add_test_account(&service, "upd");
+        let old_secret = KeychainCredentialStore::new().load(&account.id).unwrap();
+
+        // 仅改显示名：不触碰 Secret，credentials_changed=false
+        let renamed = service
+            .update(
+                &account.id,
+                "  新名字  ",
+                account.provider,
+                &account.access_key,
+                None,
+            )
+            .unwrap();
+        assert_eq!(renamed.account.name, "新名字");
+        assert!(!renamed.credentials_changed);
+        assert_eq!(
+            KeychainCredentialStore::new().load(&account.id).unwrap(),
+            old_secret
+        );
+
+        // 改服务商 / AK / Secret：全部落库，Secret 换成新值
+        let updated = service
+            .update(
+                &account.id,
+                "改名加换凭据",
+                ProviderKind::Aliyun,
+                "  ak-new  ",
+                Some("sk-new"),
+            )
+            .unwrap();
+        assert!(updated.credentials_changed);
+        let listed = service.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "改名加换凭据");
+        assert_eq!(listed[0].provider, ProviderKind::Aliyun);
+        assert_eq!(listed[0].access_key, "ak-new");
+        assert_eq!(listed[0].created_at_millis, account.created_at_millis);
+        assert_eq!(
+            KeychainCredentialStore::new().load(&account.id).unwrap(),
+            Some("sk-new".into())
+        );
+
+        // 不提供新 Secret：原 Secret 保持不变
+        let kept = service
+            .update(
+                &account.id,
+                "只改AK",
+                ProviderKind::Aliyun,
+                "ak-newer",
+                None,
+            )
+            .unwrap();
+        assert!(kept.credentials_changed);
+        assert_eq!(
+            KeychainCredentialStore::new().load(&account.id).unwrap(),
+            Some("sk-new".into())
+        );
+
+        // 未知账号与空白输入必须显式报错
+        assert!(matches!(
+            service.update("no-such-id", "x", ProviderKind::Qiniu, "ak", None),
+            Err(AccountError::NotFound(_))
+        ));
+        assert!(matches!(
+            service.update(&account.id, "  ", ProviderKind::Qiniu, "ak", None),
+            Err(AccountError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            service.update(&account.id, "x", ProviderKind::Qiniu, "  ", None),
+            Err(AccountError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            service.update(&account.id, "x", ProviderKind::Qiniu, "ak", Some("  ")),
+            Err(AccountError::InvalidInput(_))
+        ));
+
+        service.delete(&account.id).unwrap();
         cleanup_dir(&dir);
     }
 

@@ -141,17 +141,25 @@ impl QiniuProvider {
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
-        let long_http = reqwest::Client::builder()
+        let download_http = reqwest::Client::builder()
             .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
-            // 注意：不设总超时——上下载可能持续数十分钟；读阻塞由传输引擎处理
+            // 不设总超时（下载可能持续数十分钟），响应体读停滞才超时。
+            .read_timeout(Duration::from_secs(60))
+            .use_rustls_tls()
+            .build()
+            .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
+        let upload_http = reqwest::Client::builder()
+            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            // 上传递增由 with_stall_timeout 的进展看门狗检测，不设总超时。
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         Ok(Self {
             http,
-            download_http: long_http.clone(),
-            upload_http: long_http,
+            download_http,
+            upload_http,
             cred,
             uc_base,
             rsf_base,
@@ -865,6 +873,14 @@ impl StorageProvider for QiniuProvider {
                 }
             },
         );
+        let tracker = object_storage_core::StallTracker::new();
+        let tracker_stream = tracker.clone();
+        let stream = stream.map(move |item| {
+            if item.is_ok() {
+                tracker_stream.touch();
+            }
+            item
+        });
         let part = reqwest::multipart::Part::stream_with_length(
             reqwest::Body::wrap_stream(stream),
             file_len,
@@ -876,14 +892,20 @@ impl StorageProvider for QiniuProvider {
             .text("token", token)
             .text("key", key.to_string())
             .part("file", part);
-
-        let resp = self
-            .upload_http
-            .post(up_url)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| StorageError::Network(format!("upload_object: {e}")))?;
+        let send = async {
+            self.upload_http
+                .post(up_url)
+                .multipart(form)
+                .send()
+                .await
+                .map_err(|e| StorageError::Network(format!("upload_object: {e}")))
+        };
+        let resp = object_storage_core::with_stall_timeout(
+            send,
+            &tracker,
+            object_storage_core::IO_STALL_TIMEOUT,
+        )
+        .await?;
         let _resp = self.check_status(resp, "upload_object").await?;
         Ok(file_len)
     }

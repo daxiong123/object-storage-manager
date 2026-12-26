@@ -14,12 +14,15 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::provider::BuiltProvider;
+use crate::updater::{
+    self, PreparedUpdate, UPDATE_FEED_URL, UpdateCheck, UpdateError, UpdateManifest,
+};
 use object_storage_core::StorageError;
 use object_storage_domain::{Account, Bucket, ListObjectsRequest, ObjectPage, ProviderKind};
 use object_storage_persistence::{PersistedTransfer, default_db_path};
 use tokio::runtime::Runtime;
 
-use crate::account_service::{AccountError, AccountService};
+use crate::account_service::{AccountError, AccountService, AccountUpdate};
 
 /// AppServices 的错误：账号编排错误（SQLite/Keychain/输入校验）、provider API
 /// 错误、运行时创建失败，统一中文化展示给 UI。
@@ -31,6 +34,8 @@ pub enum AppServicesError {
     Provider(#[from] StorageError),
     #[error("创建异步运行时失败：{0}")]
     Runtime(String),
+    #[error("初始化更新客户端失败：{0}")]
+    UpdateClient(String),
     /// rename 的复合失败（新对象已建成但旧对象未删等中间态）
     #[error("{0}")]
     Rename(String),
@@ -48,8 +53,8 @@ struct CachedSecret {
 /// 为什么必须在 AppServices 层：COS 的对象操作需要地域，而地域来自
 /// ListBuckets；provider 实例内的地域缓存活不过一次操作（每次操作都重新
 /// `build_provider`），没有这层缓存的话，每次下载/上传/删除都要再查一次
-/// service 端点——无 `cos:GetService` 权限的账号（手填 Bucket 那条路径）
-/// 会永远卡在 AccessDenied。不落盘、不进日志；失效无害（provider 会重新解析）。
+/// service 端点——没有 `cos:GetService` 权限的账号在列表阶段拿不到地域，
+/// 每次操作都要重新解析一遍。不落盘、不进日志；失效无害（provider 会重新解析）。
 type BucketRegions = Mutex<HashMap<(String, String), String>>;
 
 /// 组装好的应用服务。UI 以 `Arc<AppServices>` 共享，每个后台任务克隆一份 Arc。
@@ -65,6 +70,8 @@ type BucketRegions = Mutex<HashMap<(String, String), String>>;
 pub struct AppServices {
     accounts: Mutex<AccountService>,
     runtime: Runtime,
+    /// 自动更新下载客户端（GitHub Releases 清单与更新包）。
+    update_client: reqwest::Client,
     /// 单条 SK 会话缓存（设计见类型注释与本方法族文档）
     cached_secret: Mutex<Option<CachedSecret>>,
     /// 腾讯云 bucket → 地域 会话缓存（见 `BucketRegions` 注释）
@@ -80,9 +87,15 @@ impl AppServices {
 
     /// 指定数据库路径打开（测试与自定义数据目录用）。
     pub fn open_at(db_path: impl AsRef<Path>) -> Result<Self, AppServicesError> {
+        let update_client = reqwest::Client::builder()
+            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .build()
+            .map_err(|e| AppServicesError::UpdateClient(e.to_string()))?;
         Ok(Self {
             accounts: Mutex::new(AccountService::open(db_path)?),
             runtime: Runtime::new().map_err(|e| AppServicesError::Runtime(e.to_string()))?,
+            update_client,
             cached_secret: Mutex::new(None),
             bucket_regions: Mutex::new(HashMap::new()),
         })
@@ -225,6 +238,45 @@ impl AppServices {
             .add(name, ProviderKind::Tencent, access_key, secret_key)?)
     }
 
+    /// 修改账号信息；Secret 传 `None` 表示不改。凭证变化会清掉该账号的
+    /// 会话缓存（Secret 缓存与腾讯云地域缓存）。
+    pub fn update_account(
+        &self,
+        id: &str,
+        name: &str,
+        provider: ProviderKind,
+        access_key: &str,
+        secret_key: Option<&str>,
+    ) -> Result<AccountUpdate, AppServicesError> {
+        let update = self
+            .lock_accounts()
+            .update(id, name, provider, access_key, secret_key)?;
+        if update.credentials_changed {
+            self.evict_account_caches(id);
+        }
+        Ok(update)
+    }
+
+    /// 删除账号（SQLite 元数据 + Keychain Secret），并清掉该账号的会话缓存。
+    pub fn delete_account(&self, id: &str) -> Result<(), AppServicesError> {
+        let result = self.lock_accounts().delete(id);
+        // 即使 Keychain 清理报错，SQLite 元数据也已删除；缓存不能继续复活它
+        self.evict_account_caches(id);
+        result?;
+        Ok(())
+    }
+
+    fn evict_account_caches(&self, id: &str) {
+        {
+            let mut cache = self.lock_cached_secret();
+            if cache.as_ref().is_some_and(|cached| cached.account_id == id) {
+                *cache = None;
+            }
+        }
+        self.lock_bucket_regions()
+            .retain(|(account_id, _), _| account_id != id);
+    }
+
     /// 列举某账号的全部 Bucket（首次触碰钥匙串可能弹授权；之后走会话缓存）。
     /// 成功后把每个 bucket 的地域写进会话缓存（COS 的对象操作要用）。
     pub fn list_buckets(&self, account_id: &str) -> Result<Vec<Bucket>, AppServicesError> {
@@ -239,7 +291,7 @@ impl AppServices {
     }
 
     /// 列举 Bucket 内对象（单页；翻页由调用方以 `ObjectPage::next_marker` 驱动）。
-    /// 请求自带地域时一并写进会话缓存（覆盖手填 Bucket 那条路径）。
+    /// 请求自带地域时一并写进会话缓存（覆盖「不带列表、直接请求某桶」那条路径）。
     pub fn list_objects(
         &self,
         account_id: &str,
@@ -453,6 +505,35 @@ impl AppServices {
     pub fn clear_transfers(&self) -> Result<(), AppServicesError> {
         Ok(self.lock_accounts().clear_transfers()?)
     }
+
+    // ---- 自动更新（GitHub Releases；阻塞方法，只能在后台线程调用）----
+
+    /// 检查最新版本，不下载资产。
+    pub fn check_for_update(&self) -> Result<UpdateCheck, UpdateError> {
+        self.runtime.block_on(updater::check_for_update(
+            &self.update_client,
+            UPDATE_FEED_URL,
+            crate::APP_VERSION,
+        ))
+    }
+
+    /// 流式下载更新包、校验并解压到缓存目录，返回可安装的 `PreparedUpdate`。
+    pub fn download_and_prepare_update(
+        &self,
+        manifest: &UpdateManifest,
+    ) -> Result<PreparedUpdate, UpdateError> {
+        self.runtime.block_on(updater::download_and_prepare(
+            &self.update_client,
+            UPDATE_FEED_URL,
+            manifest,
+            crate::APP_VERSION,
+        ))
+    }
+
+    /// 启动外部 helper，在当前进程退出后替换 `.app` 并重启。
+    pub fn install_prepared_update(&self, prepared: &PreparedUpdate) -> Result<(), UpdateError> {
+        updater::install_prepared_update(prepared)
+    }
 }
 
 #[cfg(test)]
@@ -558,6 +639,62 @@ mod tests {
         );
 
         services.lock_accounts().delete(&account2.id).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn update_and_delete_account_wrappers_evict_caches() {
+        let (db, dir) = temp_db("accountwrapper");
+        let services = AppServices::open_at(&db).unwrap();
+        let account = services
+            .add_qiniu_account("缓存账号", "ak-wrap", "sk-wrap")
+            .unwrap();
+        // 预热 Secret 缓存与地域缓存
+        services.build_provider(&account.id).unwrap();
+        services.remember_bucket_region(&account.id, "bucket", "ap-beijing");
+
+        // 仅改名：缓存保留
+        let renamed = services
+            .update_account(
+                &account.id,
+                "改名后",
+                ProviderKind::Qiniu,
+                &account.access_key,
+                None,
+            )
+            .unwrap();
+        assert!(!renamed.credentials_changed);
+        assert_eq!(
+            services.bucket_region(&account.id, "bucket").as_deref(),
+            Some("ap-beijing")
+        );
+
+        // 换凭据：Secret 缓存与地域缓存都清掉
+        let changed = services
+            .update_account(
+                &account.id,
+                "改名后",
+                ProviderKind::Qiniu,
+                "ak-wrap-new",
+                Some("sk-wrap-new"),
+            )
+            .unwrap();
+        assert!(changed.credentials_changed);
+        assert_eq!(services.bucket_region(&account.id, "bucket"), None);
+
+        // 缓存已清：删掉 Keychain 条目后构建必须回落到 Keychain 并报 MissingSecret
+        KeychainCredentialStore::new().delete(&account.id).unwrap();
+        let err = services.build_provider(&account.id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppServicesError::Account(AccountError::MissingSecret(_))
+            ),
+            "换凭据后必须清掉旧 Secret 缓存，实际 {err:?}"
+        );
+
+        services.delete_account(&account.id).unwrap();
+        assert!(services.list_accounts().unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 
