@@ -317,20 +317,53 @@ impl AccountRepository {
     }
 }
 
-/// 默认数据库路径：`~/Library/Application Support/CloudStorage/database.sqlite`
-///（spec §58；目录不存在则创建）
-/// 应用数据目录（`~/Library/Application Support/CloudStorage/`），
-/// 不存在则创建。settings.json 与 database.sqlite 共用此目录。
-pub fn default_data_dir() -> Result<PathBuf, PersistenceError> {
-    let base = dirs::data_dir().ok_or(PersistenceError::DataDir)?;
-    let dir = base.join("CloudStorage");
+/// 应用数据目录名与更名前旧目录名（首次启动自动平滑迁移老数据）。
+const DATA_DIR_NAME: &str = "Stratum";
+const LEGACY_DATA_DIR_NAME: &str = "CloudStorage";
+
+/// 在给定 `Application Support` 根目录下解析数据目录：
+/// 若 `Stratum/` 中尚无 `database.sqlite` 或 `settings.json`，而旧目录 `CloudStorage/` 存在，
+/// 自动以非破坏性复制迁入，保证从旧版升级后老账号与偏好零丢失。
+fn resolve_data_dir(base: &Path) -> Result<PathBuf, PersistenceError> {
+    let dir = base.join(DATA_DIR_NAME);
     std::fs::create_dir_all(&dir).map_err(|source| PersistenceError::CreateDataDir {
         dir: dir.clone(),
         source,
     })?;
+
+    let legacy_dir = base.join(LEGACY_DATA_DIR_NAME);
+    if legacy_dir.is_dir() {
+        let new_db = dir.join("database.sqlite");
+        let legacy_db = legacy_dir.join("database.sqlite");
+        if !new_db.exists() && legacy_db.exists() {
+            let _ = std::fs::copy(&legacy_db, &new_db);
+            for sidecar in ["database.sqlite-wal", "database.sqlite-shm"] {
+                let src = legacy_dir.join(sidecar);
+                let dst = dir.join(sidecar);
+                if src.exists() && !dst.exists() {
+                    let _ = std::fs::copy(&src, &dst);
+                }
+            }
+        }
+        let new_settings = dir.join("settings.json");
+        let legacy_settings = legacy_dir.join("settings.json");
+        if !new_settings.exists() && legacy_settings.exists() {
+            let _ = std::fs::copy(&legacy_settings, &new_settings);
+        }
+    }
+
     Ok(dir)
 }
 
+/// 应用数据目录（`~/Library/Application Support/Stratum/`），
+/// 不存在则创建。settings.json 与 database.sqlite 共用此目录。
+pub fn default_data_dir() -> Result<PathBuf, PersistenceError> {
+    let base = dirs::data_dir().ok_or(PersistenceError::DataDir)?;
+    resolve_data_dir(&base)
+}
+
+/// 默认数据库路径：`~/Library/Application Support/Stratum/database.sqlite`
+///（spec §58；目录不存在则创建）
 pub fn default_db_path() -> Result<PathBuf, PersistenceError> {
     Ok(default_data_dir()?.join("database.sqlite"))
 }
@@ -527,5 +560,59 @@ mod tests {
 
         drop(repo);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_data_dir_migrates_legacy_cloudstorage_files_without_clobbering() {
+        let root =
+            std::env::temp_dir().join(format!("stratum-data-dir-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let legacy = root.join("CloudStorage");
+        std::fs::create_dir_all(&legacy).unwrap();
+
+        // 在旧目录写入真实账号库与设置文件
+        let legacy_db = legacy.join("database.sqlite");
+        {
+            let repo = AccountRepository::open(&legacy_db).unwrap();
+            repo.insert(&sample_account("legacy-1", "旧七牛号", ProviderKind::Qiniu))
+                .unwrap();
+        }
+        std::fs::write(
+            legacy.join("settings.json"),
+            r#"{"signed_url_ttl_secs":1800}"#,
+        )
+        .unwrap();
+
+        // 首次解析：自动迁入 Stratum/
+        let migrated = resolve_data_dir(&root).unwrap();
+        assert_eq!(migrated, root.join("Stratum"));
+        let repo = AccountRepository::open(migrated.join("database.sqlite")).unwrap();
+        let accounts = repo.list().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].name, "旧七牛号");
+        drop(repo);
+        assert_eq!(
+            std::fs::read_to_string(migrated.join("settings.json")).unwrap(),
+            r#"{"signed_url_ttl_secs":1800}"#
+        );
+
+        // 新目录已有文件后，旧目录再变动不得覆盖新数据
+        std::fs::write(
+            migrated.join("settings.json"),
+            r#"{"signed_url_ttl_secs":7200}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            legacy.join("settings.json"),
+            r#"{"signed_url_ttl_secs":999}"#,
+        )
+        .unwrap();
+        let again = resolve_data_dir(&root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(again.join("settings.json")).unwrap(),
+            r#"{"signed_url_ttl_secs":7200}"#
+        );
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }

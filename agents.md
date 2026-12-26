@@ -65,7 +65,7 @@ Lucide + Material + Heroicons 混用
 
 ```text
 crates/
-    desktop/        macOS App 入口（二进制名 CloudStorage；菜单栏定义在主程序里）
+    desktop/        macOS App 入口（二进制名 Stratum；菜单栏定义在主程序里）
     app/            Application Services（账号编排 / Provider 构建 / 传输任务落盘）
     domain/         Domain Models
     storage-core/   Provider abstraction
@@ -132,13 +132,13 @@ crates/ui/src/
 
 | 领域 | 决策 |
 |---|---|
-| Keychain key | `service = com.example.cloudstorage.credentials`（**占位 bundle id，定稿后统一替换**），`account = <account_uuid>`（不用账号名）；service 名集中在 `crates/macos/src/keychain.rs` 的 `KEYCHAIN_SERVICE`，只改一处；实现用 security-framework 3 的 generic password 三函数（`set/get/delete_generic_password`，get 返回 `Vec<u8>`，not-found 用 `err.code() == errSecItemNotFound` 归一化为正常分支） |
+| Keychain key | `service = io.stratum.app.credentials`（`KEYCHAIN_SERVICE`，另保留 `LEGACY_KEYCHAIN_SERVICE = com.example.cloudstorage.credentials` 用于老账号读取时平滑迁入、删除时双边清理），`account = <account_uuid>`（不用账号名）；实现用 security-framework 3 的 generic password 三函数（`set/get/delete_generic_password`，get 返回 `Vec<u8>`，not-found 用 `err.code() == errSecItemNotFound` 归一化为正常分支） |
 | 账号编排 | `AccountService`（crates/app）：Secret 只入 Keychain，元数据（含 AK，AK 非 Secret）只入 SQLite；一致性顺序 —— add 先 Keychain 后 SQLite（失败补偿删 Keychain，补偿再失败报复合错误不吞）；update 见下行；delete 先 SQLite 后 Keychain（幂等）；Keychain 条目缺失报 `MissingSecret` 不静默。本层无状态：`load_secret`/`build_provider(_with_secret)` 分离，Secret 可由调用方提供 |
 | 修改/删除账号（2026-12） | 修改：`AccountService::update` 校验 name/AK 非空；SecretKey `None` = 不改（不碰 Keychain），`Some` 时先读旧 Secret → 写 Keychain → 写 SQLite，SQLite 失败把旧 Secret 写回（原无条目则删除新条目），回滚失败报 `UpdateRollbackCompromised`；返回 `AccountUpdate { account, credentials_changed }`。`AppServices::update_account` 在 `credentials_changed`（服务商 / AK / Secret 任一变化）时清该账号的 `cached_secret` 与腾讯云地域缓存；仅改显示名不清缓存/不重载桶。删除：`AccountService::delete` 先删 SQLite 再删 Keychain（幂等）；`AppServices::delete_account` 无论删除结果都清该账号会话缓存。UI 入口（2026-12 设计稿改版）：**双击账号行**打开修改弹层（复用 `row_activation` 语义；只编辑不切换当前选中；单击经 `NSEvent.doubleClickInterval` 延迟仲裁后再选中/加载桶，避免双击首击先触发选中；键盘 Enter/Space 立即选中；代数 `account_click_gen` 作废旧单击），不再有账号行右键菜单；文件菜单/命令面板保留 `EditAccount` 作为键盘入口；`DeleteAccount` Action 与菜单项已删除。编辑复用 `AccountModal::edit`（预填名称/服务商/AK，Secret 留空不改），底部左侧「删除账号」（仅编辑模式）→ 弹层内 ConfirmSheet 确认（列该账号活动传输数）→ 弹层内调 `delete_account`；成功后 `done` + `delete_result` 交 WorkspaceView 清选择/桶/对象/预览/任务并移除账号；失败就地报错，关闭时 `reload_accounts_on_close` 让列表以 SQLite 为准刷新（覆盖 Keychain 清理失败但元数据已删的情形）。弹层以 theme.popover 为卡片面（设计稿比主背景亮一档），保存/删除中禁止关闭。保存后本地替换账号；凭证变化且为当前账号时清桶/对象/预览并重载桶。`account_modal` 字段保存添加/编辑共用模态。 |
 | SK 会话缓存 | 钥匙串授权弹窗只在「选中账号后的第一次操作」出现：`AppServices.build_provider`（crates/app/src/services.rs）优先用单条会话缓存 `cached_secret`（最近使用账号的 SK，内存驻留、不落盘不进日志），未命中才现取钥匙串并写缓存；切换账号即置换淘汰。账号删除后缓存可能残留，但任何使用都因元数据缺失报 NotFound（不复活）。缓存锁与账号锁永不嵌套 |
 | SQLite schema | `accounts` 表列固定为 `id/name/provider/access_key/created_at_millis`；`transfers` 表（⌘Q 暂停并退出）列为 `id/kind/account_id/bucket/object_key/dest/display_name/state/region/enqueued_at_millis`（region 可空，腾讯云任务随行落盘地域供重启后回填会话缓存），kind/state 有 CHECK。两表均有「无 Secret 列」回归测试把守；provider/kind/state 用 CHECK 在 DB 层 Fail Fast |
 | 本地路径 | `PathBuf`；Cloud Object Key：`String` + `/`。两者严格区分 |
-| 设置（⌘,） | `Settings`（crates/persistence/src/settings.rs）存 `settings.json`（Application Support/CloudStorage/，spec §58；永不存 Secret），损坏显式报错不静默重置（Fail Fast）；新增字段必须 serde default，旧配置缺字段正常补默认（`load_old_settings_file_fills_new_defaults` 用已删除字段 `theme_style` 把这条兜底变成可证伪的）。可配：签名链接 TTL、复制后清剪贴板秒数（0=关闭）、外观模式（System/Light/Dark）、界面字体族/字号缩放、代码字体族/字号、传输并发数（1..8）、默认下载目录（单/批量下载交互一致：设置了有效默认目录先弹确认 sheet「使用默认目录/另存为…或另选目录/取消」；单文件另存为面板以默认目录为初始目录；不自动回写）、**上传大小上限（MB，0 = 不限制，可设上限 5119 MB——严格小于 5 GB，因为 5 GB 是 COS 简单上传的硬顶，不是用户可调项）**。运行时值在 `WorkspaceView.settings`，改动经 `SettingsModal`（自建 overlay，同 AddAccountModal 机制）保存后即时生效；`copy_object_url_request` 的 TTL 是运行时参数，禁止退回编译期常量。Transfer 列表：进度条 + 百分比 + 字节；失败原因完整换行展示（不 truncate） |
+| 设置（⌘,） | `Settings`（crates/persistence/src/settings.rs）存 `settings.json`（Application Support/Stratum/，spec §58；永不存 Secret；首次启动自动兼容迁移旧 CloudStorage 目录），损坏显式报错不静默重置（Fail Fast）；新增字段必须 serde default，旧配置缺字段正常补默认（`load_old_settings_file_fills_new_defaults` 用已删除字段 `theme_style` 把这条兜底变成可证伪的）。可配：签名链接 TTL、复制后清剪贴板秒数（0=关闭）、外观模式（System/Light/Dark）、界面字体族/字号缩放、代码字体族/字号、传输并发数（1..8）、默认下载目录（单/批量下载交互一致：设置了有效默认目录先弹确认 sheet「使用默认目录/另存为…或另选目录/取消」；单文件另存为面板以默认目录为初始目录；不自动回写）、**上传大小上限（MB，0 = 不限制，可设上限 5119 MB——严格小于 5 GB，因为 5 GB 是 COS 简单上传的硬顶，不是用户可调项）**。运行时值在 `WorkspaceView.settings`，改动经 `SettingsModal`（自建 overlay，同 AddAccountModal 机制）保存后即时生效；`copy_object_url_request` 的 TTL 是运行时参数，禁止退回编译期常量。Transfer 列表：进度条 + 百分比 + 字节；失败原因完整换行展示（不 truncate） |
 | 上传大小上限的作用面 | **只管本地→云的上传**：⌘U 上传文件、上传文件夹、Finder 拖放、⌘S 保存编辑后的文本。**不拦云端复制/移动/重命名**——它们在本 App 里虽是「下载到临时文件再上传」，但用户心智是「搬运已有对象」而非「上传」，按上限拒掉会像 bug。判据是纯函数 `upload::upload_exceeds_cap`（`cap_mb == 0` = 不限制；`size == cap` **放行**，上限是闭区间上界），四处入口共用，超限**逐文件跳过后在状态条点名**（最多 3 个），不整批拒绝。目录上传的大小在 `walk_folder` 后台递归时随 `FolderUploadFile::size` 采集，避免为了判大小回 UI 线程再 stat 一遍。COS 自己的 5 GB 硬顶（`MAX_SIMPLE_UPLOAD_BYTES`）与用户设置无关，保留作最后一道防线 |
 
 ### 5.2 Provider 与网络
@@ -175,7 +175,7 @@ crates/ui/src/
 | Open With / Show in Finder | ⌘O / 对象菜单入口：`ensure_local_copy` 复用 `preview_path`（判据 `cached_copy_matches` 纯函数：文件名 = `{nanos}-{display_name}` 后缀匹配且非全等，单测锁死），无副本先下载到临时目录（与预览同缓存位置）→ `object_storage_macos::open_with_default_app`（NSWorkspace）/ gpui `cx.reveal_path`（spec §14/§16） |
 | 预览 | 常见格式应用内；PDF/Office/视频走系统 Quick Look（`object_storage_macos::quick_look`），不自建 Preview Engine。图片等比完整显示：**不要**用 `img(..).size_full().object_fit(Contain)`——布局阶段按自然尺寸推导会撑出容器被 `overflow_hidden` 裁切，可靠写法是外层 flex 居中 + `overflow_hidden`，img 改 `max_w_full().max_h_full()`，Contain 仅作 paint 兜底。文本用 GPUI Kit `EditorState` 查看与编辑，⌘S 保存并上传（dirty 约束：内容与原文一致时按钮禁用，且 ⌘S 入口在保存函数内加同一检查，快捷键不得绕过按钮语义；编辑器内容变化须 `cx.subscribe_in(.., InputEvent::Change)` + `cx.notify()` 驱动禁用态刷新）。**哪些文件进应用内文本预览由 `preview.rs` 的两张表决定**（`TEXT_EXTENSIONS` 扩展名 → 语言名、`TEXT_FILE_NAMES` 无扩展名/点开头按名识别，如 `Dockerfile`/`Makefile`/`README`/`.env`）：白名单与语言映射是同一张表，不会两半各改一次；语言名在已启用的 grammar 里找不到时高亮自动回落纯文本（`xml` 即此类，只有显示名）。判据只看 key 的最后一段，点开头的名字要连点一起写。**超过 2 MiB 的文本对象不报错**：不读进内存，浮层改成超限提示 + 复用「系统预览」按钮（`can_open_system` 同时认 `preview_oversized`） |
 |「关于」用系统面板|走 `NSApplication.orderFrontStandardAboutPanelWithOptions:`（`crates/macos/src/about.rs` 的 `show_about_panel`，`OpenAbout` Action 入口不变）。**不要**再自建 About 浮层：系统已提供的能力不自建（§3），而且原生面板自动跟随系统语言/外观/无障碍设置。对齐参照实现——oss-browser2 的「关于」就是 Electron 的 `role: 'about'`（主菜单里只有这一项，两份 bundle 里都没有自建对话框）。用 **WithOptions** 而非无参版本：无参版读 bundle 的 Info.plist，开发期裸二进制没有它，会显示可执行文件名与空版本号|
-|自动更新|照 Paseo 的方式走 GitHub Releases：`latest.json` 放 `releases/latest/download/latest.json`（避开 API 限流），资产 URL 由仓库 + `v{version}` + 资产名拼出；启动 5 秒后首次检查、每 30 分钟自动检查；后台流式下载后校验大小 + SHA-256 + `codesign --verify` + Bundle ID/版本号匹配（**不要求 Developer ID、不查 TeamIdentifier、不跑 `spctl` 公证**——对齐 FlClash，无证书可用；信任来源是 GitHub Release HTTPS + 清单 SHA-256），任一失败即拒绝安装。入口判据 `update_unavailable_reason()`：仅开发运行（非 `.app`）禁用自动检查，ad-hoc/未公证的 `.app` 可自动更新（cask 不声明 `auto_updates`）。下载完成不自动安装，由用户确认；安装前若传输活跃先暂停并持久化，再由退出后运行的 `/bin/sh` helper 原子替换 `.app` 并重启。缓存 `~/Library/Caches/com.example.cloudstorage/updates/`，日志 `~/Library/Logs/CloudStorage/updater.log`|
+|自动更新|照 Paseo 的方式走 GitHub Releases：`latest.json` 放 `releases/latest/download/latest.json`（避开 API 限流），资产 URL 由仓库 + `v{version}` + 资产名拼出；启动 5 秒后首次检查、每 30 分钟自动检查；后台流式下载后校验大小 + SHA-256 + `codesign --verify` + Bundle ID/版本号匹配（**不要求 Developer ID、不查 TeamIdentifier、不跑 `spctl` 公证**——对齐 FlClash，无证书可用；信任来源是 GitHub Release HTTPS + 清单 SHA-256），任一失败即拒绝安装。入口判据 `update_unavailable_reason()`：仅开发运行（非 `.app`）禁用自动检查，ad-hoc/未公证的 `.app` 可自动更新（cask 不声明 `auto_updates`）。下载完成不自动安装，由用户确认；安装前若传输活跃先暂停并持久化，再由退出后运行的 `/bin/sh` helper 原子替换 `.app` 并重启。缓存 `~/Library/Caches/io.stratum.app/updates/`，日志 `~/Library/Logs/Stratum/updater.log`|
 
 ### 5.5 UI 架构与线程模型
 
@@ -233,7 +233,7 @@ crates/ui/src/
 
 | 领域 | 决策 |
 |---|---|
-| UI 冒烟边界 | 无屏幕录制权限 → `kCGWindowName` 恒为 `"(no title)"`，窗口存在性用 `/tmp/winall.swift`（按 OwnerName 过滤）输出非空判断，不能 grep 窗口名。**不要**直接合成全局键鼠事件（会打到用户在用的前台应用）。用 `orca computer`（`orca-computer-use` skill）后台语义操作：实测 gpui 0.3.0 / gpui-component 1.1.0 会暴露 AX 树（Button / toggle / text field / secure field），`click --element-index` 与 `set-value` 在 `background` 可用；静态错误文字与自绘区域不入树，需配合 `get-app-state` 的 screenshot 看像素。右键菜单、拖拽、hover 与视觉稿仍人工验收；`--restore-window` 会抢前台，须先征得用户同意。测试包用 `open -g -n --env HOME=/tmp/<tmp-home> dist/CloudStorage.app` 隔离 DB/settings；但 login keychain 仍是用户真实钥匙串，临时 HOME 下账号保存会 `Keychain 写入失败`，涉及账号/Keychain 的自动化需用独立测试用户或先做可达的存储+钥匙串隔离，禁止拿用户真实账号数据来测。 |
+| UI 冒烟边界 | 无屏幕录制权限 → `kCGWindowName` 恒为 `"(no title)"`，窗口存在性用 `/tmp/winall.swift`（按 OwnerName 过滤）输出非空判断，不能 grep 窗口名。**不要**直接合成全局键鼠事件（会打到用户在用的前台应用）。用 `orca computer`（`orca-computer-use` skill）后台语义操作：实测 gpui 0.3.0 / gpui-component 1.1.0 会暴露 AX 树（Button / toggle / text field / secure field），`click --element-index` 与 `set-value` 在 `background` 可用；静态错误文字与自绘区域不入树，需配合 `get-app-state` 的 screenshot 看像素。右键菜单、拖拽、hover 与视觉稿仍人工验收；`--restore-window` 会抢前台，须先征得用户同意。测试包用 `open -g -n --env HOME=/tmp/<tmp-home> dist/Stratum.app` 隔离 DB/settings；但 login keychain 仍是用户真实钥匙串，临时 HOME 下账号保存会 `Keychain 写入失败`，涉及账号/Keychain 的自动化需用独立测试用户或先做可达的存储+钥匙串隔离，禁止拿用户真实账号数据来测。 |
 | 单视图视觉验收 | **单个视图的视觉**可以脚本化：`crates/desktop/examples/view_preview.rs` 把**生产代码本身**的视图放进 `focus: false` 的离屏窗口，再按 pid 取 `CGWindowNumber` 用 `screencapture -x -o -l <号>` 抓图（离屏窗口也能抓到），全程不抢用户焦点。`OSM_PREVIEW_VIEW` = `search`（默认）/ `provider` / `edit` / `dropframe` / `rename`；`OSM_PREVIEW_DARK=1`、`OSM_PREVIEW_FOCUS=1` 对所有视图生效。色值必须**采样**而非肉眼读（gpui 渲染值与 token 不完全相等，如 `#E6F7FF`→`#E3F6FE`）。详见 `docs/notes/gpui-api-notes.md`「离屏预览 + 截图验收」 |
 | GPUI API 陷阱 | 当前 **gpui 0.3.0 / gpui_platform 0.3.0 / gpui-component 1.1.0** 已验证的 API 事实与陷阱清单见 `docs/notes/gpui-api-notes.md`；写 UI 前先查，不凭记忆猜签名。1.1.0 迁移点：`cx.open_window(...)` 返回 `Task<Result<WindowHandle<_>>>`，调用方需在 `cx.spawn` 里 `.await`；`ScrollWheelEvent` 改名 `ScrollEvent`。历史 0.6.x 的改名：`Corner`→`Anchor`、`window.focus(&h)`→`(…, cx)`、代码编辑器 `InputState`→`EditorState`、`Progress::new()`→`new(id)` 且 `value` 取值域变为 0..100 |
 | 可访问性 | 每个鼠标可达控件都必须键盘可达：`track_focus` + `tab_index`/`tab_group`/`tab_stop` 排 Tab 序，焦点态用可见的 `focus_visible`；补齐常规控件键（方向键、Home/End、Enter/Space、Esc）。**不得只靠颜色/悬停/动效表意**——状态色必须与图标或文字配对。命中区域宁可放大控件，不要把字形缩小。装饰性动画判 `cx.reduce_motion()` |
@@ -242,7 +242,7 @@ crates/ui/src/
 ## 6. 目录与数据
 
 ```text
-~/Library/Application Support/CloudStorage/   SQLite / settings.json / state
+~/Library/Application Support/Stratum/        SQLite / settings.json / state
 ~/Library/Caches/<bundle-id>/                 Thumbnail / Preview / 临时下载缓存
 ~/Library/Logs/<AppName>/  或 os_log           日志（Credential 必须 Redact）
 /tmp/<app-name>/                              应用临时工作区，退出按策略清理
@@ -261,7 +261,7 @@ crates/ui/src/
 - 外观默认跟随 System（监听变化），设置中可手动固定 Light/Dark；低饱和 Accent，自有视觉身份（图标不得拼接七牛+阿里云+腾讯云 Logo）。**系统外观变化的订阅必须由 `WorkspaceView` 持有**（`watch_window_appearance` → `appearance_subscription` 字段）：gpui 的 `Subscription` 析构即退订，绑成窗口创建闭包里的局部变量会当场失效——曾因此长期「系统切亮/暗 App 不跟」，回归测试 `watch_window_appearance_is_retained_by_the_view` 把这条钉住。详见 `docs/notes/gpui-api-notes.md`「Subscription 是 RAII」。
 - Retina 全适配；Trackpad 滚动平滑（虚拟列表不得丢惯性/跳跃）。
 - **可访问性（与视觉同等的要求）**：每个鼠标可达的控件都要键盘可达——`track_focus` + `tab_index`/`tab_group`/`tab_stop` 排 Tab 序、焦点态有可见的 `focus_visible`，并补齐该控件类型的常规键（方向键、Home/End、Enter/Space、Esc）；**不得只靠颜色/悬停/动效表意**，状态色必须与图标或文字配对；命中区域宁可放大控件也不要把字形缩小。装饰性动画必须尊重 `reduce_motion`（`with_animation` 已内建，`request_animation_frame` 需自判）。
-- **UI 设计基调（Blob0 参照的 Finder 式文件管理器语言，2026-10 定稿；语义 token 六族沿用 [OpenChamber](https://github.com/openchamber/openchamber) theme-system，已落地 `crates/ui/src/theme.rs`）**：surface（面）/ primary（主 CTA）/ interactive+selection（可交互与选中）/ status（**唯一允许外来色相的一族**，只用于真实反馈）/ 中性（border 与 text 同属中性族）/ inverse。铁律：UI 代码只用 `cx.theme()` 语义字段，禁止硬编码 hex/hsla（`file_type_icon_color` 等模块函数下发的类型图标色是既定例外）；hover 只给可交互元素；**selection ≠ primary**（唯一例外：侧栏选中 = 实心主色 pill，见 §5.7「壳层与选中态」）；**中性面不得带外来色相**（文件类型图标色见 §5.7「色板族纪律」例外）。壳层是平铺式：侧栏/标题栏极浅灰 chrome、内容最纯、1px 分隔线；主色给提交动作与工具栏「上传」（Blob0 参照，2026-10 契约翻转）；对象列表选中是淡染色、文字保持中性前景；圆角见 `tokens.rs`，组件级由 `Theme.radius` 写入。亮/暗两套（`CloudStorage Light/Dark`）经 `Theme::apply_config` 写入全局，`observe_window_appearance` 跟随系统切换。不要退回 Ant / oss-browser 的同色侧栏、2px 圆角、协议前缀地址栏。
+- **UI 设计基调（Blob0 参照的 Finder 式文件管理器语言，2026-10 定稿；语义 token 六族沿用 [OpenChamber](https://github.com/openchamber/openchamber) theme-system，已落地 `crates/ui/src/theme.rs`）**：surface（面）/ primary（主 CTA）/ interactive+selection（可交互与选中）/ status（**唯一允许外来色相的一族**，只用于真实反馈）/ 中性（border 与 text 同属中性族）/ inverse。铁律：UI 代码只用 `cx.theme()` 语义字段，禁止硬编码 hex/hsla（`file_type_icon_color` 等模块函数下发的类型图标色是既定例外）；hover 只给可交互元素；**selection ≠ primary**（唯一例外：侧栏选中 = 实心主色 pill，见 §5.7「壳层与选中态」）；**中性面不得带外来色相**（文件类型图标色见 §5.7「色板族纪律」例外）。壳层是平铺式：侧栏/标题栏极浅灰 chrome、内容最纯、1px 分隔线；主色给提交动作与工具栏「上传」（Blob0 参照，2026-10 契约翻转）；对象列表选中是淡染色、文字保持中性前景；圆角见 `tokens.rs`，组件级由 `Theme.radius` 写入。亮/暗两套（`Stratum Light/Dark`）经 `Theme::apply_config` 写入全局，`observe_window_appearance` 跟随系统切换并同步浅/深双模应用图标。不要退回 Ant / oss-browser 的同色侧栏、2px 圆角、协议前缀地址栏。
 - 收尾纪律：修复经确认后立即移除临时调试日志与随之失效的死代码；平时 `cargo check -p <crate>` 快速确认，收尾跑全量验证（§9）。
 
 ## 8. 性能指标（必须用 Instruments 测量，不许猜）
@@ -283,8 +283,8 @@ crates/ui/src/
   ```
 
   基线：275 passed / 2 ignored（ignored 的是需真实凭证的七牛与腾讯云 COS 联网用例；跑法见 README）、clippy 无告警。
-- 打包：`./scripts/build-app.sh` → `.app` Bundle（`scripts/Info.plist.in` + `app-icon.png` 生成的 `.icns`）→ ad-hoc 签名 → `dist/CloudStorage-v<版本>-macos-arm64.zip` + sha256。
-- 正式发布流程（尚未走完）：Developer ID 签名 → Notarize → Staple → DMG；Homebrew Cask 由 `daxiong123/homebrew-tap` 分发，仓内定义在 `Casks/cloudstorage.rb`（URL 资产名必须与脚本产物同名）。初期不做 App Store Sandbox。
+- 打包：`./scripts/build-app.sh` → `.app` Bundle（`scripts/Info.plist.in` + `app-icon-light.png`/`app-icon-dark.png` 编译的浅/深双模 `Assets.car` 与 `AppIcon.icns`）→ ad-hoc 签名 → `dist/Stratum-v<版本>-macos-arm64.zip` + sha256。
+- 正式发布流程（尚未走完）：Developer ID 签名 → Notarize → Staple → DMG；Homebrew Cask 由 `daxiong123/homebrew-tap` 分发，仓内定义在 `Casks/stratum.rb`（URL 资产名必须与脚本产物同名）。初期不做 App Store Sandbox。
 - UI 交互先用 `orca computer` 后台语义烟测（见 §5.8「UI 冒烟边界」：可读 AX 树、后台 click/set-value、截图）；涉及右键/拖拽/真实 Keychain 与最终视觉仍请用户复现确认；单视图视觉走 §5.8 的离屏预览。
 
 ## 10. 未落地与明确不做
@@ -292,7 +292,7 @@ crates/ui/src/
 | 项 | 状态 |
 |---|---|
 | 系统通知（UserNotifications） | **未实现**。`crates/macos` 目前只有 keychain / clipboard / quicklook / system_events / about。规范定位：仅长时间 Transfer 完成/失败、Migration 完成时通知 |
-| Developer ID 签名与公证 | 未做，发布包为 ad-hoc 签名；Bundle ID 与 Keychain service 仍是占位值 `com.example.cloudstorage` |
+| Developer ID 签名与公证 | 未做，发布包为 ad-hoc 签名；Bundle ID 与 Keychain service 已定稿为 `io.stratum.app` / `io.stratum.app.credentials` |
 | 自动更新端到端验收 | 无证书可用（ad-hoc 签名，按 FlClash 模型）：校验不要求 Developer ID/TeamIdentifier/公证，保留大小 + SHA-256 + `codesign --verify` + Bundle ID/版本号；仍待发一次 Release 后人工验收「旧版 → 下载 → 退出替换 → 重启/传输恢复」 |
 | `crates/preview` / `crates/common` | 占位 crate，尚无实现（预览能力目前落在 `crates/ui/src/workspace/preview.rs` 与 `crates/macos/src/quicklook.rs`） |
 | 七牛断点续传 | **明确不做**（用户决定） |

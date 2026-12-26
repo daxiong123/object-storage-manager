@@ -32,7 +32,7 @@ extern "C" fn item_at(_this: &Object, _cmd: Sel, _panel: *mut Object, _index: i6
 
 fn datasource_class() -> &'static Class {
     let ptr = DATASOURCE_CLASS.get_or_init(|| {
-        let mut decl = ClassDecl::new("CloudStorageQLDataSource", class!(NSObject))
+        let mut decl = ClassDecl::new("StratumQLDataSource", class!(NSObject))
             .expect("注册 Quick Look 数据源类失败（类名冲突？）");
         unsafe {
             decl.add_method(

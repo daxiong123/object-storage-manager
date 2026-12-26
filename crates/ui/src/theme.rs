@@ -616,9 +616,18 @@ pub fn theme_configs() -> Vec<ThemeConfig> {
 
 fn theme_configs_for_preferences(prefs: &ThemePreferences) -> Vec<ThemeConfig> {
     vec![
-        theme_config_from(ThemeMode::Light, "CloudStorage Light", prefs),
-        theme_config_from(ThemeMode::Dark, "CloudStorage Dark", prefs),
+        theme_config_from(ThemeMode::Light, "Stratum Light", prefs),
+        theme_config_from(ThemeMode::Dark, "Stratum Dark", prefs),
     ]
+}
+
+fn sync_dock_icon(mode: ThemeMode) {
+    #[cfg(not(test))]
+    {
+        let _ = object_storage_macos::set_application_icon(crate::app_icon_png(mode.is_dark()));
+    }
+    #[cfg(test)]
+    let _ = mode;
 }
 
 /// 把应用主题写入全局 Theme。
@@ -643,6 +652,7 @@ pub fn init(cx: &mut App) {
         }
     }
     Theme::change(mode, None, cx);
+    sync_dock_icon(mode);
 }
 
 /// 窗口外观变化时同步主题（外观默认跟随 System；设置为 Light/Dark 时忽略系统外观事件）。
@@ -659,6 +669,7 @@ pub fn observe_appearance(window: &mut gpui::Window, cx: &mut App) {
     let mode = ThemeMode::from(appearance);
     if Theme::global(cx).mode != mode {
         Theme::change(mode, Some(window), cx);
+        sync_dock_icon(mode);
     }
 }
 
@@ -690,6 +701,7 @@ pub fn apply_settings(settings: &Settings, window: Option<&mut gpui::Window>, cx
         }
     }
     Theme::change(mode, window, cx);
+    sync_dock_icon(mode);
 }
 
 fn effective_theme_mode(preference: AppearanceMode, system_mode: ThemeMode) -> ThemeMode {

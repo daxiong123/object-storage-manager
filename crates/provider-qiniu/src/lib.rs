@@ -135,14 +135,14 @@ impl QiniuProvider {
         let rs_base = reqwest::Url::parse(rs_base)
             .map_err(|e| StorageError::InvalidInput(format!("RS 端点不合法: {e}")))?;
         let http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         let download_http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             // 不设总超时（下载可能持续数十分钟），响应体读停滞才超时。
             .read_timeout(Duration::from_secs(60))
@@ -150,7 +150,7 @@ impl QiniuProvider {
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         let upload_http = reqwest::Client::builder()
-            .user_agent(concat!("CloudStorage/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             // 上传递增由 with_stall_timeout 的进展看门狗检测，不设总超时。
             .use_rustls_tls()

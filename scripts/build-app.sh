@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键构建并打包 CloudStorage.app（macOS），产出 Homebrew cask 可安装的 zip。
+# 一键构建并打包 Stratum.app（macOS），产出 Homebrew cask 可安装的 zip。
 #
 # 用法：
 #   ./scripts/build-app.sh           # release 构建 + 打包
@@ -8,10 +8,10 @@
 #
 # 可选环境变量（有证书时提供；不设 = ad-hoc，应用内自动更新仍可用）：
 #   CODESIGN_IDENTITY="Developer ID Application: ..."   # 不设 = 保持 ad-hoc 签名
-#   NOTARY_PROFILE="cloudstorage-notary"                # xcrun notarytool 的 keychain profile
+#   NOTARY_PROFILE="stratum-notary"                     # xcrun notarytool 的 keychain profile
 #
 # 产物：
-#   dist/CloudStorage-v{version}-macos-{arch}.zip
+#   dist/Stratum-v{version}-macos-{arch}.zip
 #   dist/latest.json                       （自动更新清单，随 zip 一起上传 GitHub Release）
 # 脚本会打印该 zip 的 sha256，供 Homebrew cask / latest.json 使用。
 set -euo pipefail
@@ -24,7 +24,7 @@ if [[ -x "$HOME/.cargo/bin/cargo" ]]; then
  export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
-BIN_NAME="CloudStorage"
+BIN_NAME="Stratum"
 CRATE="object-storage-desktop"
 ARCH="$(uname -m)" # arm64 / x86_64
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -47,10 +47,10 @@ case "${1:-}" in
 esac
 
 DIST_DIR="dist"
-APP_BUNDLE="$DIST_DIR/CloudStorage.app"
-# 资产名带 `v`：Homebrew cask 的 URL 用的是 `CloudStorage-v#{version}-...`，
+APP_BUNDLE="$DIST_DIR/Stratum.app"
+# 资产名带 `v`：Homebrew cask 的 URL 用的是 `Stratum-v#{version}-...`，
 # 三者（脚本产物 / release 资产 / cask URL）必须同名，否则 cask 会指向不存在的文件。
-ZIP_FILE="$DIST_DIR/CloudStorage-v${VERSION}-macos-${ARCH}.zip"
+ZIP_FILE="$DIST_DIR/Stratum-v${VERSION}-macos-${ARCH}.zip"
 
 echo "==> 版本 : $VERSION"
 echo "==> 架构 : $ARCH"
@@ -78,27 +78,77 @@ echo "==> 拷贝二进制"
 cp "$BIN" "$APP_BUNDLE/Contents/MacOS/$BIN_NAME"
 strip -x "$APP_BUNDLE/Contents/MacOS/$BIN_NAME"
 
-# 3. 生成 AppIcon.icns（源图 crates/ui/assets/app-icon.png，512x512）
-ICON_SRC="crates/ui/assets/app-icon.png"
-ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
-mkdir -p "$ICONSET_DIR"
-echo "==> 生成 AppIcon.icns"
-for spec in \
-  "16 icon_16x16.png" \
-  "32 icon_16x16@2x.png" \
-  "32 icon_32x32.png" \
-  "64 icon_32x32@2x.png" \
-  "128 icon_128x128.png" \
-  "256 icon_128x128@2x.png" \
-  "256 icon_256x256.png" \
-  "512 icon_256x256@2x.png" \
-  "512 icon_512x512.png" \
-  "1024 icon_512x512@2x.png"; do
-  size="${spec%% *}"
-  name="${spec##* }"
-  sips -z "$size" "$size" "$ICON_SRC" --out "$ICONSET_DIR/$name" >/dev/null
-done
-iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+# 3. 生成浅/深双模图标（优先用 Xcode actool 编译 Assets.car + AppIcon.icns；
+#    无 Xcode 时回退 iconutil 仅产出 AppIcon.icns，运行时仍由应用内双模 PNG 同步 Dock 图标）
+ICON_LIGHT="crates/ui/assets/app-icon-light.png"
+ICON_DARK="crates/ui/assets/app-icon-dark.png"
+ICON_TMP="$(mktemp -d)"
+trap 'rm -rf "$ICON_TMP"' EXIT
+
+if xcrun --find actool >/dev/null 2>&1; then
+  echo "==> 编译双模 AppIcon（Assets.car + AppIcon.icns）"
+  XCASSETS="$ICON_TMP/Assets.xcassets"
+  APPICONSET="$XCASSETS/AppIcon.appiconset"
+  mkdir -p "$APPICONSET"
+  for sz in 16 32 64 128 256 512 1024; do
+    sips -z "$sz" "$sz" "$ICON_LIGHT" --out "$APPICONSET/light_${sz}.png" >/dev/null
+    sips -z "$sz" "$sz" "$ICON_DARK" --out "$APPICONSET/dark_${sz}.png" >/dev/null
+  done
+  printf '{ "info": { "author": "xcode", "version": 1 } }\n' > "$XCASSETS/Contents.json"
+  cat > "$APPICONSET/Contents.json" <<'JSON'
+{
+  "images": [
+    { "filename": "light_16.png",   "idiom": "mac", "scale": "1x", "size": "16x16" },
+    { "filename": "light_32.png",   "idiom": "mac", "scale": "2x", "size": "16x16" },
+    { "filename": "light_32.png",   "idiom": "mac", "scale": "1x", "size": "32x32" },
+    { "filename": "light_64.png",   "idiom": "mac", "scale": "2x", "size": "32x32" },
+    { "filename": "light_128.png",  "idiom": "mac", "scale": "1x", "size": "128x128" },
+    { "filename": "light_256.png",  "idiom": "mac", "scale": "2x", "size": "128x128" },
+    { "filename": "light_256.png",  "idiom": "mac", "scale": "1x", "size": "256x256" },
+    { "filename": "light_512.png",  "idiom": "mac", "scale": "2x", "size": "256x256" },
+    { "filename": "light_512.png",  "idiom": "mac", "scale": "1x", "size": "512x512" },
+    { "filename": "light_1024.png", "idiom": "mac", "scale": "2x", "size": "512x512" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_16.png",   "idiom": "mac", "scale": "1x", "size": "16x16" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_32.png",   "idiom": "mac", "scale": "2x", "size": "16x16" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_32.png",   "idiom": "mac", "scale": "1x", "size": "32x32" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_64.png",   "idiom": "mac", "scale": "2x", "size": "32x32" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_128.png",  "idiom": "mac", "scale": "1x", "size": "128x128" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_256.png",  "idiom": "mac", "scale": "2x", "size": "128x128" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_256.png",  "idiom": "mac", "scale": "1x", "size": "256x256" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_512.png",  "idiom": "mac", "scale": "2x", "size": "256x256" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_512.png",  "idiom": "mac", "scale": "1x", "size": "512x512" },
+    { "appearances": [{ "appearance": "luminosity", "value": "dark" }], "filename": "dark_1024.png", "idiom": "mac", "scale": "2x", "size": "512x512" }
+  ],
+  "info": { "author": "xcode", "version": 1 }
+}
+JSON
+  xcrun actool "$XCASSETS" \
+    --compile "$APP_BUNDLE/Contents/Resources" \
+    --platform macosx \
+    --minimum-deployment-target 14.0 \
+    --app-icon AppIcon \
+    --output-partial-info-plist "$ICON_TMP/partial.plist" >/dev/null
+else
+  echo "==> 生成 AppIcon.icns（未检测到 Xcode actool，使用 iconutil 回退）"
+  ICONSET_DIR="$ICON_TMP/AppIcon.iconset"
+  mkdir -p "$ICONSET_DIR"
+  for spec in \
+    "16 icon_16x16.png" \
+    "32 icon_16x16@2x.png" \
+    "32 icon_32x32.png" \
+    "64 icon_32x32@2x.png" \
+    "128 icon_128x128.png" \
+    "256 icon_128x128@2x.png" \
+    "256 icon_256x256.png" \
+    "512 icon_256x256@2x.png" \
+    "512 icon_512x512.png" \
+    "1024 icon_512x512@2x.png"; do
+    size="${spec%% *}"
+    name="${spec##* }"
+    sips -z "$size" "$size" "$ICON_LIGHT" --out "$ICONSET_DIR/$name" >/dev/null
+  done
+  iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
 
 # 4. Info.plist 与 PkgInfo（模板中 __VERSION__ 替换为实际版本）
 echo "==> 写入 Info.plist / PkgInfo"

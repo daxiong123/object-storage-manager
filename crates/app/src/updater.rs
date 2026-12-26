@@ -29,8 +29,8 @@ pub const UPDATE_FEED_URL: &str = concat!(
 );
 
 const FEED_SUFFIX: &str = "/releases/latest/download/latest.json";
-const CACHE_DIR_NAME: &str = "com.example.cloudstorage";
-const APP_BUNDLE_NAME: &str = "CloudStorage.app";
+const CACHE_DIR_NAME: &str = "io.stratum.app";
+const APP_BUNDLE_NAME: &str = "Stratum.app";
 const CODESIGN: &str = "/usr/bin/codesign";
 const DITTO: &str = "/usr/bin/ditto";
 const PLUTIL: &str = "/usr/bin/plutil";
@@ -310,7 +310,7 @@ pub fn install_prepared_update(prepared: &PreparedUpdate) -> Result<(), UpdateEr
     command
         .arg("-c")
         .arg(HELPER_SCRIPT)
-        .arg("cloudstorage-updater")
+        .arg("stratum-updater")
         .arg(pid)
         .arg(&prepared.app_path)
         .arg(&prepared.target_bundle)
@@ -403,7 +403,7 @@ fn validate_asset_file(file: &str) -> Result<(), UpdateError> {
         || file.contains('/')
         || file.contains('\\')
         || file.chars().any(|c| c.is_control())
-        || !file.starts_with("CloudStorage-")
+        || !file.starts_with("Stratum-")
         || !file.ends_with(".zip")
     {
         return Err(UpdateError::Manifest(format!("更新资产名不合法：{file:?}")));
@@ -418,7 +418,7 @@ fn updates_root() -> Result<PathBuf, UpdateError> {
 
 fn updater_log_path() -> Result<PathBuf, UpdateError> {
     let home = dirs::home_dir().ok_or_else(|| UpdateError::Install("无法定位用户主目录".into()))?;
-    let dir = home.join("Library/Logs/CloudStorage");
+    let dir = home.join("Library/Logs/Stratum");
     fs::create_dir_all(&dir).map_err(io_error)?;
     Ok(dir.join("updater.log"))
 }
@@ -492,7 +492,7 @@ fn ensure_install_target_ready(target: &Path) -> Result<(), UpdateError> {
         .map(|d| d.as_nanos())
         .unwrap_or_default();
     let probe = parent.join(format!(
-        ".cloudstorage-update-probe-{}-{nanos}",
+        ".stratum-update-probe-{}-{nanos}",
         std::process::id()
     ));
     OpenOptions::new()
@@ -591,7 +591,7 @@ mod tests {
     fn valid_manifest() -> UpdateManifest {
         UpdateManifest {
             version: "0.6.0".into(),
-            file: "CloudStorage-v0.6.0-macos-arm64.zip".into(),
+            file: "Stratum-v0.6.0-macos-arm64.zip".into(),
             sha256: "a".repeat(64),
             size: 12345,
             minimum_system_version: Some("14.0".into()),
@@ -603,7 +603,7 @@ mod tests {
         assert!(valid_manifest().validate().is_ok());
         let json = r#"{
             "version": "0.6.0",
-            "file": "CloudStorage-v0.6.0-macos-arm64.zip",
+            "file": "Stratum-v0.6.0-macos-arm64.zip",
             "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "size": 12345,
             "minimum_system_version": "14.0"
@@ -639,19 +639,14 @@ mod tests {
     fn release_asset_url_uses_tag_and_validates_file() {
         let feed =
             "https://github.com/acme/object-storage-manager/releases/latest/download/latest.json";
-        let url = release_asset_url(feed, "0.6.0", "CloudStorage-v0.6.0-macos-arm64.zip").unwrap();
+        let url = release_asset_url(feed, "0.6.0", "Stratum-v0.6.0-macos-arm64.zip").unwrap();
         assert_eq!(
             url,
-            "https://github.com/acme/object-storage-manager/releases/download/v0.6.0/CloudStorage-v0.6.0-macos-arm64.zip"
+            "https://github.com/acme/object-storage-manager/releases/download/v0.6.0/Stratum-v0.6.0-macos-arm64.zip"
         );
         assert!(release_asset_url(feed, "0.6.0", "../evil.zip").is_err());
         assert!(
-            release_asset_url(
-                "http://example.com/latest.json",
-                "0.6.0",
-                "CloudStorage-x.zip"
-            )
-            .is_err()
+            release_asset_url("http://example.com/latest.json", "0.6.0", "Stratum-x.zip").is_err()
         );
     }
 
@@ -676,18 +671,16 @@ mod tests {
     fn app_bundle_from_exe_recognizes_bundle_only() {
         assert_eq!(
             app_bundle_from_exe(Path::new(
-                "/Applications/CloudStorage.app/Contents/MacOS/CloudStorage"
+                "/Applications/Stratum.app/Contents/MacOS/Stratum"
             )),
-            Some(PathBuf::from("/Applications/CloudStorage.app"))
+            Some(PathBuf::from("/Applications/Stratum.app"))
         );
         assert_eq!(
-            app_bundle_from_exe(Path::new("/tmp/target/release/CloudStorage")),
+            app_bundle_from_exe(Path::new("/tmp/target/release/Stratum")),
             None
         );
         assert_eq!(
-            app_bundle_from_exe(Path::new(
-                "/Applications/CloudStorage.app/Contents/Resources/x"
-            )),
+            app_bundle_from_exe(Path::new("/Applications/Stratum.app/Contents/Resources/x")),
             None
         );
     }
@@ -707,14 +700,14 @@ mod tests {
     #[test]
     fn install_target_requires_existing_writable_bundle() {
         let root = std::env::temp_dir().join(format!(
-            "cloudstorage-update-target-{}-{}",
+            "stratum-update-target-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let target = root.join("CloudStorage.app");
+        let target = root.join("Stratum.app");
         fs::create_dir_all(target.join("Contents")).unwrap();
         assert!(ensure_install_target_ready(&target).is_ok());
 
@@ -728,23 +721,23 @@ mod tests {
     #[test]
     fn ad_hoc_bundle_passes_signature_verification() {
         let root = std::env::temp_dir().join(format!(
-            "cloudstorage-update-adhoc-{}-{}",
+            "stratum-update-adhoc-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let app = root.join("CloudStorage.app");
+        let app = root.join("Stratum.app");
         let macos_dir = app.join("Contents/MacOS");
         fs::create_dir_all(&macos_dir).unwrap();
-        fs::copy("/usr/bin/true", macos_dir.join("CloudStorage")).unwrap();
+        fs::copy("/usr/bin/true", macos_dir.join("Stratum")).unwrap();
         let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.example.cloudstorage</string>
+<key>CFBundleIdentifier</key><string>io.stratum.app</string>
 <key>CFBundleShortVersionString</key><string>0.6.0</string>
-<key>CFBundleExecutable</key><string>CloudStorage</string>
+<key>CFBundleExecutable</key><string>Stratum</string>
 </dict></plist>"#;
         fs::write(app.join("Contents/Info.plist"), plist).unwrap();
         let sign = Command::new(CODESIGN)

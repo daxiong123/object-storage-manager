@@ -1,4 +1,4 @@
-//! 应用设置（settings.json，`~/Library/Application Support/CloudStorage/`）。
+//! 应用设置（settings.json，`~/Library/Application Support/Stratum/`）。
 //!
 //! 红线：永不存 Secret（agents.md §6）——本文件只有 UI 偏好与数值配置。
 //! 读写是整体快照（serde_json pretty），设置项极少（个位数），无并发写
@@ -100,7 +100,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// 从 `~/Library/Application Support/CloudStorage/settings.json` 读取；
+    /// 从 `~/Library/Application Support/Stratum/settings.json` 读取；
     /// 文件不存在 = 默认值（首次启动），损坏 = 显式报错（Fail Fast，不静默重置）。
     pub fn load() -> Result<Self, PersistenceError> {
         Self::load_at(settings_path()?)
@@ -203,7 +203,7 @@ impl Settings {
     }
 }
 
-/// settings.json 路径（`~/Library/Application Support/CloudStorage/settings.json`）。
+/// settings.json 路径（`~/Library/Application Support/Stratum/settings.json`）。
 pub fn settings_path() -> Result<PathBuf, PersistenceError> {
     Ok(default_data_dir()?.join("settings.json"))
 }

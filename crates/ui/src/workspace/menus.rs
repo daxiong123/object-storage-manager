@@ -838,10 +838,11 @@ impl WorkspaceView {
         {
             return;
         }
+        let is_dark = cx.theme().mode.is_dark();
         if let Err(error) = object_storage_macos::show_about_panel(
-            "CloudStorage",
+            crate::app_menu::APP_NAME,
             env!("CARGO_PKG_VERSION"),
-            Some(crate::APP_ICON_PNG),
+            Some(crate::app_icon_png(is_dark)),
         ) {
             self.download_message = Some(DownloadMessage {
                 is_error: true,

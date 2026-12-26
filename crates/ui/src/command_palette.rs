@@ -235,7 +235,7 @@ impl CommandPaletteView {
             PaletteCommand::action("关闭窗口", Box::new(CloseWindow))
                 .keywords(&["close", "window"])
                 .icon(named_icon(IconName::Close)),
-            PaletteCommand::action("退出 CloudStorage", Box::new(Quit))
+            PaletteCommand::action("退出 Stratum", Box::new(Quit))
                 .keywords(&["quit", "exit"])
                 .icon(named_icon(IconName::ArrowRight)),
             PaletteCommand::action("添加账号", Box::new(AddAccount))
@@ -244,7 +244,7 @@ impl CommandPaletteView {
             PaletteCommand::action("修改账号信息…", Box::new(EditAccount))
                 .keywords(&["account", "edit", "rename", "modify"])
                 .icon(crate::ui::pencil_icon()),
-            PaletteCommand::action("关于 CloudStorage", Box::new(OpenAbout))
+            PaletteCommand::action("关于 Stratum", Box::new(OpenAbout))
                 .keywords(&["about", "version", "license"])
                 .icon(named_icon(IconName::Info)),
             PaletteCommand::action("检查更新", Box::new(CheckForUpdates))

@@ -1,4 +1,4 @@
-//! SQLite 持久化（`~/Library/Application Support/CloudStorage/`），永不存 Secret
+//! SQLite 持久化（`~/Library/Application Support/Stratum/`），永不存 Secret
 //!
 //! 红线（agents.md §6 / spec §18/§58）：
 //! - Secret 只进 macOS Keychain，本 crate 的任何表**不建 Secret 列**，

@@ -65,7 +65,7 @@ extern "C" fn handle_wake(this: &Object, _cmd: Sel, _notif: *mut Object) {
 
 fn observer_class() -> &'static Class {
     let ptr = OBSERVER_CLASS.get_or_init(|| {
-        let mut decl = ClassDecl::new("CloudStorageSystemEventObserver", class!(NSObject))
+        let mut decl = ClassDecl::new("StratumSystemEventObserver", class!(NSObject))
             .expect("注册系统事件观察者类失败（类名冲突？）");
         decl.add_ivar::<usize>(SLEEP_IVAR);
         decl.add_ivar::<usize>(WAKE_IVAR);
@@ -177,7 +177,7 @@ pub fn start_network_monitor(on_down: EventCallback, on_up: EventCallback) {
         let monitor = network_sys::nw_path_monitor_create();
         assert!(!monitor.is_null(), "创建 NWPathMonitor 失败");
         let queue =
-            network_sys::dispatch_queue_create(c"cloudstorage.nwpath".as_ptr(), ptr::null_mut());
+            network_sys::dispatch_queue_create(c"io.stratum.nwpath".as_ptr(), ptr::null_mut());
         assert!(!queue.is_null(), "创建 dispatch 队列失败");
         network_sys::nw_path_monitor_set_queue(monitor, queue);
 
