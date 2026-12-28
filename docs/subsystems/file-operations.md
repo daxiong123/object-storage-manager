@@ -8,8 +8,8 @@
 
 1. `scan_upload_paths` 在后台扫描。`walk_folder` 采集源文件元数据和大小，保留根目录名及相对路径，以 `/` 拼接对象键。忽略 `.DS_Store`、`.localized`、`._*`、符号链接和空目录。不可读、非 UTF-8 等错误需呈现。
 2. `enqueue_upload_candidates` 按 `upload_exceeds_cap` 分流。设置为 0 不限，等于上限允许，超限逐项跳过，最多点名 3 个。上限同样用于[保存文本](preview.md)，不拦云端复制、移动或重命名。服务商硬上限另计，见[服务商限制](providers.md)。
-3. `list_existing_upload_children` 按目标目录分页列直接子对象，使用 `delimiter="/"`。共用 `resolve_conflict_in_dir` 给重名文件追加 ` (1)`、` (2)`，保留扩展名并预留批内已分配的名字。列举报错不能当作没有重名。
-4. [传输服务](../../crates/app/src/services/transfers.rs)在新任务和重试时核对来源，用 `open_upload_source` 打开并绑定同一只读句柄。[上传流](../../crates/storage-core/src/upload.rs)释放末块前复查文件身份、长度和时间，申请最终提交。源文件异常必须保留具体原因，避免误判成网络错误而重复上传。
+3. `list_existing_upload_children` 按目标目录分页列直接子对象，使用 `delimiter="/"`。单文件或同一主干的文件只查目录加主干的前缀，覆盖原名和所有编号候选。不同主干仍合并按目录列举，分页标记循环立即中止。共用 `resolve_conflict_in_dir` 给重名文件追加 ` (1)`、` (2)`，保留扩展名并预留批内已分配的名字。列举报错不能当作没有重名。
+4. [传输服务](../../crates/app/src/services/transfers.rs)在新任务和重试时核对来源，用 `open_upload_source` 打开并绑定同一只读句柄。[上传流](../../crates/storage-core/src/upload.rs)释放末块前复查文件身份、长度、修改时间和内容版本，申请最终提交。支持的卷上，绑定句柄后可区分内容改写与仅权限、扩展属性变化。没有内容版本时严格核对状态时间，已绑定版本不可降级。可写共享映射使版本不可信时提示关闭写入程序。源文件异常必须保留具体原因，避免误判成网络错误而重复上传。
 
 拖放通过 `ExternalPaths` 进入对象区。保留 `hover` 监听与透明预留边框，保证系统拖入首帧之后会刷新，布局不跳。悬停仅显示灰色虚线，拖动预览交给系统。
 

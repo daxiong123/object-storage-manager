@@ -1,9 +1,9 @@
 //! 同一次提交只结算一次。计时取有运行中任务的区间并集，不依赖 UI 是否在线、
 //! 进度回调次数或 watch 消费频率。跨进程只恢复未完成成员及其批次累计量。
 use super::*;
+use object_storage_core::UploadIdentity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::MetadataExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,34 +75,12 @@ fn account_binding(account: &Account) -> [u8; 32] {
     digest.finalize().into()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SourceIdentity {
-    device: u64,
-    inode: u64,
-    size: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-impl From<&std::fs::Metadata> for SourceIdentity {
-    fn from(meta: &std::fs::Metadata) -> Self {
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Binding {
     region: Option<String>,
     account: Option<[u8; 32]>,
-    source: Option<SourceIdentity>,
+    source: Option<UploadIdentity>,
 }
 
 /// 入队边界，先完整收集一批（包括跳过项），再交给引擎统一调度。
@@ -117,6 +95,7 @@ pub struct TransferItem {
     pub(crate) retry_sources: Vec<String>,
     pub(crate) restored: bool,
     pub(crate) paused: bool,
+    pub(crate) interrupted: Option<InterruptedProgress>,
     pub(crate) enqueued_at_millis: u64,
     pub(crate) binding: Binding,
 }
@@ -132,6 +111,7 @@ impl TransferItem {
             retry_of: None,
             retry_sources: Vec::new(),
             paused: false,
+            interrupted: None,
             restored: false,
             enqueued_at_millis: now_millis(),
             binding: Binding::default(),
@@ -175,16 +155,19 @@ impl ProgressSink {
         Ok(())
     }
 
-    /// 始终核对已打开的文件句柄。不能以重新 stat 同名路径代替，防止读取另一份文件。
-    pub fn validate_upload_source(&self, metadata: &std::fs::Metadata) -> Result<(), String> {
+    /// 首次打开时保留已核对的句柄身份，供中断、恢复和重试复用。
+    pub fn validate_upload_handle(&self, current: &UploadIdentity) -> Result<(), String> {
         let mut st = self.inner.lock();
         let slot = self.current(&mut st).ok_or("传输尝试已失效")?;
-        if slot.task.kind.op() != TransferOp::Upload
-            || !metadata.is_file()
-            || slot.binding.source.as_ref() != Some(&SourceIdentity::from(metadata))
-        {
-            return Err("上传源文件已变更，请核对后重新提交".into());
+        if slot.task.kind.op() != TransferOp::Upload {
+            return Err("非上传任务，无法校验源文件".into());
         }
+        let bound = slot.binding.source.as_mut().ok_or("上传源尚未绑定")?;
+        bound.verify_handle(current).map_err(|reason| {
+            slot.task.source_issue = !slot.task.is_text_save && !slot.task.committing;
+            format!("上传源{reason}，请核对后重新提交")
+        })?;
+        bound.clone_from(current);
         Ok(())
     }
 
@@ -204,15 +187,26 @@ impl ProgressSink {
         }
         if slot.task.kind.op() == TransferOp::Upload {
             let metadata = metadata.ok_or("无法核对上传源文件")?;
-            let source = SourceIdentity::from(metadata);
-            if !metadata.is_file()
-                || slot.binding.source.get_or_insert_with(|| source.clone()) != &source
-            {
-                return Err("上传源文件已变更，请核对后重新提交".into());
+            if !metadata.is_file() {
+                slot.task.source_issue = !slot.task.is_text_save && !slot.task.committing;
+                return Err("上传源不是普通文件，请核对后重新提交".into());
             }
+            let bound = slot.binding.source.get_or_insert_with(|| metadata.into());
+            bound.preflight(metadata).map_err(|reason| {
+                slot.task.source_issue = !slot.task.is_text_save && !slot.task.committing;
+                format!("上传源{reason}，请核对后重新提交")
+            })?;
         }
         Ok(())
     }
+}
+
+/// 上次中断时的进度，不能用于跳读源文件或跳写目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InterruptedProgress {
+    pub done: u64,
+    pub total: Option<u64>,
 }
 
 /// 持久化白名单，不保存 runner、单次替换许可、URL、原始错误、通知正文。
@@ -227,6 +221,8 @@ pub struct TransferCheckpoint {
     pub(crate) retry_sources: Vec<String>,
     pub(crate) retry_successes: usize,
     binding: Binding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) interrupted: Option<InterruptedProgress>,
     directory: Option<PathBuf>,
     parent: Option<DownloadIdentity>,
 }
@@ -242,6 +238,7 @@ impl TransferCheckpoint {
             retry_sources: Vec::new(),
             retry_successes: 0,
             binding: Binding::default(),
+            interrupted: None,
             directory: None,
             parent: None,
         }
@@ -256,6 +253,7 @@ impl TransferCheckpoint {
             retry_sources: slot.retry_sources.clone(),
             retry_successes: batch.summary.retry_successes,
             binding: slot.binding.clone(),
+            interrupted: slot.task.interrupted,
             directory: slot.task.download_plan.directory.clone(),
             parent: slot.task.download_plan.parent.clone(),
         }
@@ -276,6 +274,7 @@ impl RestoreItem {
         let cp = self.checkpoint;
         item.restored = true;
         item.paused = self.paused;
+        item.interrupted = cp.interrupted;
         item.enqueued_at_millis = self.enqueued_at_millis;
         item.binding = cp.binding;
         item.is_text_save = cp.is_text_save;

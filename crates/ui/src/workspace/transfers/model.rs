@@ -34,6 +34,8 @@ impl Activity {
                 self.waiting += 1;
                 return;
             }
+            // 排队项可能保留上次中断的字节。新请求开始前，汇总不能把它当作已传。
+            TransferState::Queued => return,
             TransferState::Running => self.running += 1,
             _ => {}
         }
@@ -120,9 +122,18 @@ pub(super) fn problem(task: &TransferTask) -> bool {
         && task.retry_status.is_none()
 }
 
+pub(super) fn may_resubmit(task: &TransferTask) -> bool {
+    task.state == TransferState::Failed
+        && task.source_issue
+        && task.retry_status.is_none()
+        && !task.is_text_save
+        && task.kind.op() == TransferOp::Upload
+}
+
 pub(super) fn may_retry(task: &TransferTask) -> bool {
     task.state == TransferState::Failed
         && task.retryable
+        && !task.source_issue
         && task.retry_status.is_none()
         && !task.is_text_save
 }

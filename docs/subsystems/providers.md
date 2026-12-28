@@ -4,7 +4,7 @@
 
 ## 接口归属
 
-[领域模型](../../crates/domain/src/lib.rs) 定义账号、桶、对象和分页。各实现遵循 [StorageProvider](../../crates/storage-core/src/lib.rs)，异步方法返回 `impl Future + Send`，以便后台执行。通过 [BuiltProvider](../../crates/app/src/provider.rs) 枚举分发。对象键保留云端层级和字面含义，禁止先用本地路径规则归一化。
+[领域模型](../../crates/domain/src/lib.rs) 定义账号、桶、对象和分页。各实现遵循 [StorageProvider](../../crates/storage-core/src/lib.rs)，异步方法返回 `impl Future + Send`，以便后台执行。通过 [BuiltProvider](../../crates/app/src/provider.rs) 枚举分发。同一账号的连续请求复用服务商实例、HTTP 连接池与有效期内的区域信息。切换或修改凭据后应重新构建，旧请求完成不得污染新身份的地域信息。对象键保留云端层级和字面含义，禁止先用本地路径规则归一化。
 
 定位协议问题时读对应笔记及签名向量。先核对实际请求的 host、地域、路径、query 与签名头。排查日志保留状态码与 RequestId，必须移除凭据和带签名的 URL。
 
@@ -14,7 +14,9 @@
 
 - V2 使用实际发出的原始查询串，按规则规范化并排序 `X-Qiniu-*` 头。保留 Base64 padding。注意 `putTime` 单位为 100 ns。
 - 表单上传令牌放在 multipart 中，文件流式发送。新建模式同时设置 `insertOnly`、`forceInsertOnly`，避免同名同内容被误算成新建成功。
-- 区域上传域名来自公开 UC `/v4/query`，不传 Authorization。按桶解析 `hosts[0].up.domains[0]`，采用 host 级 TTL。现有实现查询失败会记日志并使用 `upload.qiniup.com`。本地模拟服务使用注入的上传端点，不能误连生产。
+- 区域上传域名来自公开 UC `/v4/query`，不传 Authorization。同一账号、同一桶的并发上传共用一次区域查询，按 host 级 TTL 缓存 `hosts[0].up.domains[0]`。查询者取消后由等待者接手。失败时只记录错误类别与耗时，本轮使用 `upload.qiniup.com`，下次重新查询。本地模拟服务使用注入的上传端点，不能误连生产。
+- 七牛表单上传仍为单个请求。文件达到 1 MiB 时每次最多预读 256 KiB，每次交给 HTTP 层的量仍不超过 64 KiB。预读不产生进度，也不提前锁定提交。其他服务商保持原有读取大小。
+- 完整读取默认回执后检查对象键和非空哈希字段，便于后续请求复用连接。回执最多 64 KiB，响应头到达后最多等待 60 秒。若已提交而回执异常，要求核对云端，禁止自动重传。
 - 列举结束时 marker 可以是空串。目录占位与有内容的特殊键必须区分，见[目录扫描](file-operations.md)。
 
 ## 阿里云 OSS

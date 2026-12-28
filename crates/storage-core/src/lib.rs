@@ -23,7 +23,7 @@ mod upload;
 pub use download::{
     DownloadIdentity, DownloadPlan, StagedDownload, download_name_key, numbered_path,
 };
-pub use upload::{UploadBody, UploadCommit};
+pub use upload::{UploadBody, UploadCommit, UploadIdentity};
 
 /// 含独立 `.` / `..` 路径段的 key 无法被 HTTP 客户端按字面寻址：URL 点段归一化会把
 /// `a/../b` 改写成 `/b`，请求（以及签名）打到别的对象上。联网前拒绝，三家共用。

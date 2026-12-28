@@ -25,6 +25,17 @@ impl ProgressSink {
         st.slot_mut(self.id)
             .filter(|s| s.attempt == self.attempt && s.task.state == TransferState::Running)
     }
+    pub fn mark_upload_source_issue(&self) {
+        if let Some(slot) = self.current(&mut self.inner.lock())
+            && slot.task.kind.op() == TransferOp::Upload
+            && !slot.task.is_text_save
+            && !slot.task.committing
+        {
+            slot.task.source_issue = true;
+            slot.can_retry = false;
+        }
+    }
+
     /// 仅有结构化的错误分类能证明重做安全；不从报错文案推断。仅在 Err 结算时发布。
     pub fn mark_retryable(&self) {
         if let Some(slot) = self.current(&mut self.inner.lock()) {
@@ -59,6 +70,7 @@ impl ProgressSink {
             return Err("当前传输状态不允许提交".into());
         }
         slot.can_retry = false;
+        slot.task.source_issue = false;
         slot.task.committing = true;
         st.needs_snapshot = true;
         drop(st);
@@ -120,8 +132,10 @@ impl EngineState {
                 display_name: item.display_name,
                 state,
                 error: None,
-                bytes_done: 0,
-                bytes_total: None,
+                bytes_done: item.interrupted.map_or(0, |p| p.done),
+                bytes_total: item.interrupted.and_then(|p| p.total),
+                interrupted: item.interrupted,
+                source_issue: false,
                 enqueued_at_millis: item.enqueued_at_millis,
                 finished_at_millis: None,
                 retry_of: item.retry_of,
@@ -200,6 +214,11 @@ impl EngineState {
         self.time_io(id, false, Instant::now());
         let slot = self.tasks.get_mut(&id).expect("活动任务必须存在");
         if slot.task.state == TransferState::Running {
+            slot.task.interrupted = (slot.task.bytes_done > 0 || slot.task.bytes_total.is_some())
+                .then_some(InterruptedProgress {
+                    done: slot.task.bytes_done,
+                    total: slot.task.bytes_total,
+                });
             self.running -= 1;
         }
         slot.handle.take()
@@ -239,7 +258,9 @@ impl EngineState {
                 message
             }
         });
-        task.retryable = state == TransferState::Failed && slot.can_retry;
+        task.interrupted = None;
+        task.source_issue &= state == TransferState::Failed && !uncertain_upload;
+        task.retryable = state == TransferState::Failed && slot.can_retry && !task.source_issue;
         let now = now_millis();
         task.finished_at_millis = Some(now);
         if state == TransferState::Completed
@@ -297,7 +318,7 @@ impl EngineState {
         while let Some(p) = parent.and_then(|p| self.tasks.get_mut(&p)) {
             p.task.retry_status = match state {
                 TransferState::Cancelled => {
-                    p.task.retryable = true;
+                    p.task.retryable = !p.task.source_issue;
                     None
                 }
                 TransferState::Completed => Some(RetryStatus::Completed),

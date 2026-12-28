@@ -49,7 +49,7 @@ pub(super) fn copy_move_target_keys(
 
 /// 拆出「主干 + 扩展名」：扩展名是最后一个 '.' 之后的部分且 '.' 不在首位
 /// （`.gitignore`、`README` 视为无扩展名，避免改名成 `. (1)gitignore`）。
-fn split_conflict_rename(name: &str) -> (&str, Option<&str>) {
+pub(super) fn split_conflict_rename(name: &str) -> (&str, Option<&str>) {
     match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], Some(&name[i..])),
         _ => (name, None),

@@ -26,7 +26,8 @@ pub use queue::RestorePlan;
 mod state;
 use batch::{Batch, Binding};
 pub use batch::{
-    BatchCounts, BatchSummary, RestoreItem, RetryStatus, TransferCheckpoint, TransferItem,
+    BatchCounts, BatchSummary, InterruptedProgress, RestoreItem, RetryStatus, TransferCheckpoint,
+    TransferItem,
 };
 use object_storage_core::{DownloadIdentity, DownloadPlan};
 use object_storage_domain::Account;
@@ -227,6 +228,10 @@ pub struct TransferTask {
     pub retry_of: Option<TransferId>,
     pub retry_status: Option<RetryStatus>,
     pub retryable: bool,
+    /// 仅普通上传在提交之前出现的源文件问题，须经用户确认才能重新绑定来源。
+    pub source_issue: bool,
+    /// 上次中断的本地读写位置，不表示服务端已确认的偏移。
+    pub interrupted: Option<InterruptedProgress>,
     /// 已到达不可安全中断的提交阶段。
     pub committing: bool,
     pub is_text_save: bool,
@@ -390,6 +395,13 @@ impl EngineInner {
             slot.last_progress_notify = None;
             slot.downloaded = None;
             t.state = TransferState::Running;
+            t.source_issue = false;
+            if let Some(last) = t.interrupted {
+                eprintln!(
+                    "[transfer] event=restart_from_zero task={} previous_bytes={}",
+                    id.0, last.done
+                );
+            }
             t.bytes_done = 0;
             t.bytes_total = None;
             let future = (self.runner)(request);

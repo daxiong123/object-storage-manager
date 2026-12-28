@@ -53,12 +53,19 @@ Host: host[:port]\n
 - 上传 host 取 `hosts[0].up.domains[0]`（preferred 在前）。
 - 非华东 bucket 传华东域名会被慢路由甚至拒绝——上传必须按 bucket 解析区域。
 
+同一客户端按桶共享进行中的查询。已完成的查询按响应 TTL 失效，失败或 TTL 为零时下一次调用会重新查询。定位慢上传时先看 `upload_region_resolved` 或 `upload_region_fallback`，缓存命中不会重复输出。
+
 ### 上传凭证（官方 `Credential::sign_with_data`）
 
 - policy JSON：`{"scope":"bucket:key","deadline":<unix>}`（serde 序列化，key 内特殊字符走 JSON 转义）
 - token = `AK:sign(base64(policy)):base64(policy)`，HMAC-SHA1 + URL_SAFE **带 padding**
 - 官方向量已内置：`sign_with_data(b"hello")` = `abcdefghklmnopq:BZYt5uVRy1RVt5ZTXbaIt2ROVMA=:aGVsbG8=`
 - 表单字段：`token` / `key` / `file`（流式 Part，已知 Content-Length）。**不要**再带 `Authorization` 头。
+
+- 未指定 `returnBody`，按[默认上传回执](https://developer.qiniu.com/products/kodo/development-guidelines/upload-types/3-simple-response)核对 `key` 和非空 `hash`。这项检查不计算本地文件摘要。只读取响应头会让分开发来的正文占用 HTTP/1.1 连接，后续请求需要重新建连。
+- 遇到回执错误或从发起请求到读取回执用时达到 1 秒时输出 `upload_response`。其中 `to_headers_ms` 包括建连、发送和等到响应头的时间，`receipt_ms` 只计响应头之后的读取与核验。避免将前者解读成纯传输耗时。
+
+### 列举文件
 
 - `limit` 合法范围 **1–1000**；provider 校验超出报 `InvalidInput`。
 - `items[]` 元素：`key, hash, fsize, mimeType, putTime, type, status`。
@@ -70,12 +77,13 @@ Host: host[:port]\n
 
 ## 4. 错误响应
 
-- 非 2xx 响应体为 JSON `{"error": "..."}`。
+- 非 2xx 响应体为 JSON `{"error": "..."}`。与上传成功回执一样，最多读取 64 KiB。正文截断、超限或超时时保留 HTTP 状态对应的错误类别和正文读取错误。
 - 七牛使用**非标准 HTTP 状态码**：631（空间不存在）、612（文件不存在）、573/579（限流）等。
   `StorageError` 映射：401 → `Auth`；429/573/579 → `RateLimited`；其余（含 6xx）→ `Api { status, message }`。
 
 ## 5. 测试
 
+- [上传测试](../../crates/provider-qiniu/src/tests/upload.rs)覆盖并发查询、过期和取消、延迟回执下的连接复用、正文截断、对象键不匹配和错误分类。
 - 单元测试含本地 TCP mock（一次性 accept），断言"实际发送的请求行/Host/Authorization"
   与用同一签名函数对同一原始串重算的结果一致——验证的是**签名数据构造**层；
   HMAC 原语正确性由官方向量测试保证。

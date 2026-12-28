@@ -21,6 +21,7 @@ use crate::updater::{
 use object_storage_core::StorageError;
 use object_storage_domain::{Account, Bucket, ListObjectsRequest, ObjectPage, ProviderKind};
 use object_storage_persistence::{PersistedTransfer, default_db_path};
+use object_storage_tencent::BucketRegions;
 use tokio::runtime::Runtime;
 
 use crate::account_service::{AccountError, AccountService, AccountUpdate};
@@ -42,22 +43,6 @@ pub enum AppServicesError {
     Rename(String),
 }
 
-/// 会话内 Secret 缓存条目：仅保留最近使用账号的一条 SK。
-/// 不落盘、不进日志；切换账号（另一个 id 首次使用）时置换淘汰。
-struct CachedSecret {
-    account_id: String,
-    secret_key: String,
-}
-
-/// 腾讯云 COS 的 bucket → 地域 会话缓存（键为 `(account_id, bucket)`）。
-///
-/// 为什么必须在 AppServices 层：COS 的对象操作需要地域，而地域来自
-/// ListBuckets；provider 实例内的地域缓存活不过一次操作（每次操作都重新
-/// `build_provider`），没有这层缓存的话，每次下载/上传/删除都要再查一次
-/// service 端点——没有 `cos:GetService` 权限的账号在列表阶段拿不到地域，
-/// 每次操作都要重新解析一遍。不落盘、不进日志；失效无害（provider 会重新解析）。
-type BucketRegions = Mutex<HashMap<(String, String), String>>;
-
 /// 组装好的应用服务。UI 以 `Arc<AppServices>` 共享，每个后台任务克隆一份 Arc。
 ///
 /// 线程模型：`AccountService` 内含 rusqlite `Connection`（内部 RefCell，非 Sync），
@@ -65,18 +50,13 @@ type BucketRegions = Mutex<HashMap<(String, String), String>>;
 /// 同一时刻至多一个后台线程使用数据库/钥匙串，锁毒化（持锁线程 panic）时
 /// 直接 panic 响报，绝不静默吞掉（Fail Fast）。
 ///
-/// 钥匙串授权体验：provider 构建优先用会话缓存里的 SK（`cached_secret`），
-/// 只有「选中账号后的第一次操作」才会触碰钥匙串（可能弹授权）；后续切换空间/
-/// 翻页/下载全部走缓存，不再弹窗。缓存锁与账号锁永不嵌套获取。
+/// 账号元数据验证、客户端复用与凭据失效由同一把账号锁串行处理。
+/// 获取客户端后释放锁，传输可并行；地域缓存锁与账号锁独立获取。
 pub struct AppServices {
     accounts: Mutex<AccountService>,
     runtime: Runtime,
     /// 自动更新下载客户端（GitHub Releases 清单与更新包）。
     update_client: reqwest::Client,
-    /// 单条 SK 会话缓存（设计见类型注释与本方法族文档）
-    cached_secret: Mutex<Option<CachedSecret>>,
-    /// 腾讯云 bucket → 地域 会话缓存（见 `BucketRegions` 注释）
-    bucket_regions: BucketRegions,
 }
 
 impl AppServices {
@@ -97,8 +77,6 @@ impl AppServices {
             accounts: Mutex::new(AccountService::open(db_path)?),
             runtime: Runtime::new().map_err(|e| AppServicesError::Runtime(e.to_string()))?,
             update_client,
-            cached_secret: Mutex::new(None),
-            bucket_regions: Mutex::new(HashMap::new()),
         })
     }
 
@@ -109,92 +87,35 @@ impl AppServices {
             .expect("AccountService 锁已毒化：持锁线程曾 panic，数据库状态不可信")
     }
 
-    /// 锁定 SK 缓存。毒化即 panic（同上）。
-    fn lock_cached_secret(&self) -> MutexGuard<'_, Option<CachedSecret>> {
-        self.cached_secret
-            .lock()
-            .expect("Secret 缓存锁已毒化：持锁线程曾 panic")
-    }
-
-    /// 锁定地域缓存。毒化即 panic（同上）。
-    fn lock_bucket_regions(&self) -> MutexGuard<'_, HashMap<(String, String), String>> {
-        self.bucket_regions
-            .lock()
-            .expect("地域缓存锁已毒化：持锁线程曾 panic")
-    }
-
     /// 记录腾讯云 bucket 的地域（覆盖写）。公开给 UI：恢复持久化传输队列时
     /// 把落盘的地域回填进缓存，重启后的第一个任务也能直接解析地域。
     pub fn remember_bucket_region(&self, account_id: &str, bucket: &str, region: &str) {
-        self.lock_bucket_regions().insert(
-            (account_id.to_string(), bucket.to_string()),
-            region.to_string(),
-        );
+        let regions = self.lock_accounts().bucket_regions(account_id);
+        regions.insert(bucket, region);
     }
 
     /// 读取某账号某 bucket 已缓存的地域（公开给 UI：⌘Q 落盘传输队列时随行
     /// 持久化，见 `PersistedTransfer::region`）。
     pub fn bucket_region(&self, account_id: &str, bucket: &str) -> Option<String> {
-        self.lock_bucket_regions()
-            .get(&(account_id.to_string(), bucket.to_string()))
-            .cloned()
+        let regions = self.lock_accounts().bucket_regions(account_id);
+        regions.get(bucket)
     }
 
-    /// 把会话缓存里的地域回填进刚构建的 Tencent provider（跨实例延续，
-    /// 避免每次对象操作都去查 service 端点）。其余服务商无此需求，直接跳过。
-    fn seed_tencent_regions(&self, account_id: &str, provider: &mut BuiltProvider) {
-        let BuiltProvider::Tencent(tencent) = provider else {
-            return;
-        };
-        let regions = self.lock_bucket_regions();
-        for ((region_account, bucket), region) in regions.iter() {
-            if region_account == account_id {
-                tencent.seed_region(bucket, region);
-            }
-        }
-    }
-
-    /// 构建可用的 Provider：优先用会话缓存的 SK（不碰钥匙串）；未命中才现取
-    /// 钥匙串（唯一可能弹授权的位置：选中账号后的第一次操作）并写入缓存。
-    ///
-    /// 缓存淘汰：单条置换——另一个账号首次使用即覆盖旧 SK。账号被删除后缓存
-    /// 条目可能仍在内存，但任何使用都会因元数据缺失而 NotFound（不会静默复活）。
-    ///
-    /// pub 语义：Transfer Engine 的任务执行体（UI 层注入的 runner）在异步任务
-    /// 内调用它取 provider，拿到后立即 drop 返回值里的锁、不保留引用。
+    /// 核对账号后取得共享客户端。首个请求读取钥匙串；同账号后续请求复用连接池和区域缓存。
     pub fn build_provider(
         &self,
         account_id: &str,
     ) -> Result<(Account, BuiltProvider), AppServicesError> {
-        // 1) 缓存命中：锁即取即放（永不与账号锁嵌套）
-        let cached = {
-            let cache = self.lock_cached_secret();
-            cache
-                .as_ref()
-                .filter(|c| c.account_id == account_id)
-                .map(|c| c.secret_key.clone())
-        };
-        if let Some(secret) = cached {
-            let mut built = self
-                .lock_accounts()
-                .build_provider_with_secret(account_id, secret)?;
-            self.seed_tencent_regions(account_id, &mut built.1);
-            return Ok(built);
-        }
+        Ok(self.lock_accounts().session_provider(account_id)?)
+    }
 
-        // 2) 未命中：SQLite 校验 + 钥匙串现取（可能弹授权，每账号每会话至多一次）
-        let secret = self.lock_accounts().load_secret(account_id)?;
-        let mut result = self
-            .lock_accounts()
-            .build_provider_with_secret(account_id, secret.clone())?;
-        self.seed_tencent_regions(account_id, &mut result.1);
-
-        // 3) 写缓存（单条置换）
-        *self.lock_cached_secret() = Some(CachedSecret {
-            account_id: account_id.to_string(),
-            secret_key: secret,
-        });
-        Ok(result)
+    fn provider_and_regions(
+        &self,
+        account_id: &str,
+    ) -> Result<(BuiltProvider, BucketRegions), AppServicesError> {
+        let accounts = self.lock_accounts();
+        let (_, provider) = accounts.session_provider(account_id)?;
+        Ok((provider, accounts.bucket_regions(account_id)))
     }
 
     /// 全部账号元数据（不含 Secret）。
@@ -249,43 +170,24 @@ impl AppServices {
         access_key: &str,
         secret_key: Option<&str>,
     ) -> Result<AccountUpdate, AppServicesError> {
-        let update = self
+        Ok(self
             .lock_accounts()
-            .update(id, name, provider, access_key, secret_key)?;
-        if update.credentials_changed {
-            self.evict_account_caches(id);
-        }
-        Ok(update)
+            .update(id, name, provider, access_key, secret_key)?)
     }
 
     /// 删除账号（SQLite 元数据 + Keychain Secret），并清掉该账号的会话缓存。
     pub fn delete_account(&self, id: &str) -> Result<(), AppServicesError> {
-        let result = self.lock_accounts().delete(id);
-        // 即使 Keychain 清理报错，SQLite 元数据也已删除；缓存不能继续复活它
-        self.evict_account_caches(id);
-        result?;
-        Ok(())
-    }
-
-    fn evict_account_caches(&self, id: &str) {
-        {
-            let mut cache = self.lock_cached_secret();
-            if cache.as_ref().is_some_and(|cached| cached.account_id == id) {
-                *cache = None;
-            }
-        }
-        self.lock_bucket_regions()
-            .retain(|(account_id, _), _| account_id != id);
+        Ok(self.lock_accounts().delete(id)?)
     }
 
     /// 列举某账号的全部 Bucket（首次触碰钥匙串可能弹授权；之后走会话缓存）。
     /// 成功后把每个 bucket 的地域写进会话缓存（COS 的对象操作要用）。
     pub fn list_buckets(&self, account_id: &str) -> Result<Vec<Bucket>, AppServicesError> {
-        let (_, provider) = self.build_provider(account_id)?;
+        let (provider, regions) = self.provider_and_regions(account_id)?;
         let buckets = self.runtime.block_on(provider.list_buckets())?;
         for bucket in &buckets {
             if let Some(region) = &bucket.region {
-                self.remember_bucket_region(account_id, &bucket.name, region);
+                regions.insert(&bucket.name, region);
             }
         }
         Ok(buckets)
@@ -298,10 +200,10 @@ impl AppServices {
         account_id: &str,
         request: ListObjectsRequest,
     ) -> Result<ObjectPage, AppServicesError> {
+        let (provider, regions) = self.provider_and_regions(account_id)?;
         if let Some(region) = request.region.as_deref().filter(|s| !s.is_empty()) {
-            self.remember_bucket_region(account_id, &request.bucket, region);
+            regions.insert(&request.bucket, region);
         }
-        let (_, provider) = self.build_provider(account_id)?;
         Ok(self.runtime.block_on(provider.list_objects(request))?)
     }
 
@@ -539,6 +441,14 @@ impl AppServices {
         self.runtime.handle().clone()
     }
 
+    pub fn clear_transfer_batches(&self, ids: &[String]) -> Result<(), AppServicesError> {
+        Ok(self
+            .lock_accounts()
+            .repo
+            .clear_transfer_batches(ids)
+            .map_err(AccountError::from)?)
+    }
+
     /// 整表替换传输队列（⌘Q「暂停并退出」落盘）。空切片清空。
     pub fn replace_transfers(&self, items: &[PersistedTransfer]) -> Result<(), AppServicesError> {
         Ok(self.lock_accounts().replace_transfers(items)?)
@@ -602,6 +512,165 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         (dir.join("database.sqlite"), dir)
+    }
+
+    fn insert_session_fixture(services: &AppServices, id: &str, provider: ProviderKind) {
+        services
+            .lock_accounts()
+            .repo
+            .insert(&Account {
+                id: id.into(),
+                name: "测试".into(),
+                provider,
+                access_key: "test-ak".into(),
+                created_at_millis: 1,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn provider_session_serializes_builds_and_detaches_old_credentials_and_regions() {
+        use object_storage_tencent::{TencentCredential, TencentProvider};
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let services = AppServices::open_at(":memory:").unwrap();
+        insert_session_fixture(&services, "test", ProviderKind::Tencent);
+        let count = AtomicUsize::new(0);
+        let build = |account: &Account, regions| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let cred = TencentCredential::new(&account.access_key, "test-sk").unwrap();
+            Ok(BuiltProvider::Tencent(Arc::new(
+                TencentProvider::new(cred).with_bucket_regions(regions),
+            )))
+        };
+
+        let barrier = Barrier::new(8);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        services
+                            .lock_accounts()
+                            .session_provider_with("test", build)
+                            .unwrap()
+                    })
+                })
+                .collect();
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        services
+            .update_account("test", "新名称", ProviderKind::Tencent, "test-ak", None)
+            .unwrap();
+        let (renamed, BuiltProvider::Tencent(old)) = services.build_provider("test").unwrap()
+        else {
+            panic!("服务商错误")
+        };
+        assert_eq!(renamed.name, "新名称");
+        services.remember_bucket_region("test", "bucket", "ap-beijing");
+        assert_eq!(old.region_of("bucket").as_deref(), Some("ap-beijing"));
+        let (_, old_regions) = services.provider_and_regions("test").unwrap();
+
+        services
+            .update_account("test", "新名称", ProviderKind::Tencent, "new-ak", None)
+            .unwrap();
+        let (_, BuiltProvider::Tencent(new)) = services
+            .lock_accounts()
+            .session_provider_with("test", build)
+            .unwrap()
+        else {
+            panic!("服务商错误")
+        };
+        assert!(!Arc::ptr_eq(&old, &new));
+        old_regions.insert("bucket", "ap-old");
+        assert_eq!(old.region_of("bucket").as_deref(), Some("ap-old"));
+        assert_eq!(services.bucket_region("test", "bucket"), None);
+        assert_eq!(new.region_of("bucket"), None);
+        services.lock_accounts().repo.delete("test").unwrap();
+        assert!(matches!(
+            services.build_provider("test"),
+            Err(AppServicesError::Account(AccountError::NotFound(_)))
+        ));
+    }
+
+    #[test]
+    fn provider_session_reuses_one_connection_for_successive_uploads() {
+        use object_storage_aliyun::{AliyunCredential, AliyunProvider};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        const REQUESTS: usize = 24;
+        let services = AppServices::open_at(":memory:").unwrap();
+        insert_session_fixture(&services, "test", ProviderKind::Aliyun);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        services
+            .lock_accounts()
+            .session_provider_with("test", |account, _| {
+                let cred = AliyunCredential::new(&account.access_key, "test-sk").unwrap();
+                Ok(BuiltProvider::Aliyun(Arc::new(
+                    AliyunProvider::with_endpoint(cred, &url).unwrap(),
+                )))
+            })
+            .unwrap();
+
+        let contents = vec![0x5a; 128 * 1024];
+        let (_, dir) = temp_db("pool");
+        let file = dir.join("fixture");
+        fs::write(&file, &contents).unwrap();
+        let server = std::thread::spawn(move || {
+            // 仅接收一次 TCP 建连；全部 PUT 必须在这条连接上完整到达。
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            for n in 0..REQUESTS {
+                let mut request = String::new();
+                socket.read_line(&mut request).unwrap();
+                assert_eq!(request, format!("PUT /bucket/key-{n} HTTP/1.1\r\n"));
+                let headers: Vec<_> = (&mut socket)
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|s| !s.is_empty())
+                    .collect();
+                assert!(
+                    headers
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case("content-length: 131072"))
+                );
+                let mut body = vec![0; contents.len()];
+                socket.read_exact(&mut body).unwrap();
+                assert_eq!(body, contents);
+                socket
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        for n in 0..REQUESTS {
+            let (_, provider) = services.build_provider("test").unwrap();
+            let sent = services
+                .runtime
+                .block_on(provider.upload_object_from_file(
+                    "bucket",
+                    &format!("key-{n}"),
+                    &file,
+                    None,
+                ))
+                .unwrap();
+            assert_eq!(sent, 128 * 1024);
+        }
+        server.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -827,13 +896,13 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let provider = BuiltProvider::Aliyun(
+        let provider = BuiltProvider::Aliyun(std::sync::Arc::new(
             AliyunProvider::with_endpoint(
                 AliyunCredential::new("test-ak", "test-sk").unwrap(),
                 &format!("http://{addr}"),
             )
             .unwrap(),
-        );
+        ));
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
             for socket in listener.incoming() {

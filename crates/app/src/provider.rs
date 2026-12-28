@@ -4,6 +4,7 @@
 //! 不为不存在的平台再加一层 trait。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use object_storage_aliyun::AliyunProvider;
 use object_storage_core::{ByteProgress, StorageError, StorageProvider};
@@ -11,11 +12,11 @@ use object_storage_domain::{Bucket, ListObjectsRequest, ObjectPage, ProviderKind
 use object_storage_qiniu::QiniuProvider;
 use object_storage_tencent::TencentProvider;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum BuiltProvider {
-    Qiniu(Box<QiniuProvider>),
-    Aliyun(AliyunProvider),
-    Tencent(TencentProvider),
+    Qiniu(Arc<QiniuProvider>),
+    Aliyun(Arc<AliyunProvider>),
+    Tencent(Arc<TencentProvider>),
 }
 
 impl BuiltProvider {
@@ -158,21 +159,21 @@ mod tests {
     fn every_variant_reports_its_own_kind() {
         let cases = [
             (
-                BuiltProvider::Qiniu(Box::new(QiniuProvider::new(
+                BuiltProvider::Qiniu(Arc::new(QiniuProvider::new(
                     QiniuCredential::new("ak", "sk").unwrap(),
                 ))),
                 ProviderKind::Qiniu,
             ),
             (
-                BuiltProvider::Aliyun(AliyunProvider::new(
+                BuiltProvider::Aliyun(Arc::new(AliyunProvider::new(
                     AliyunCredential::new("ak", "sk").unwrap(),
-                )),
+                ))),
                 ProviderKind::Aliyun,
             ),
             (
-                BuiltProvider::Tencent(TencentProvider::new(
+                BuiltProvider::Tencent(Arc::new(TencentProvider::new(
                     TencentCredential::new("id", "key").unwrap(),
-                )),
+                ))),
                 ProviderKind::Tencent,
             ),
         ];

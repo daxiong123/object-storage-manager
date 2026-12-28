@@ -712,3 +712,147 @@ async fn cancelled_restored_retry_reveals_the_issue_and_retains_original_history
     assert_eq!(fresh.clear_completed(), 2);
     assert!(fresh.snapshot().is_empty());
 }
+
+#[tokio::test]
+async fn interruptions_keep_per_file_positions_without_faking_resumed_bytes() {
+    let (engine, rx) = queued(2);
+    let ids = engine.enqueue_batch(vec![item("a"), item("b")]).unwrap();
+    let first = rx.try_recv().unwrap();
+    let other = rx.try_recv().unwrap();
+    first.progress.report(50, Some(100));
+    other.progress.report(17, None);
+    assert!(engine.pause(ids[0]));
+    let last = InterruptedProgress {
+        done: 50,
+        total: Some(100),
+    };
+    assert_eq!(engine.snapshot()[0].interrupted, Some(last));
+    assert!(engine.resume(ids[0]));
+    let next = rx.try_recv().unwrap();
+    assert!(next.restarted);
+    first.progress.report(99, Some(100));
+    assert_eq!(engine.snapshot()[0].bytes_done, 0);
+    assert_eq!(engine.snapshot()[0].interrupted, Some(last));
+    next.progress.report(23, Some(100));
+    assert!(engine.pause(ids[0]));
+    engine.hold_for_exit();
+    let (fresh, restored) = queued(2);
+    let rows = engine.checkpoints().unwrap();
+    assert_eq!(rows[0].checkpoint.interrupted.unwrap().done, 23);
+    assert_eq!(rows[1].checkpoint.interrupted.unwrap().total, None);
+    let mut corrupt = engine.checkpoints().unwrap();
+    corrupt[0].checkpoint.interrupted.as_mut().unwrap().done = 101;
+    assert!(fresh.prepare_restore(corrupt).is_err());
+    fresh.restore(fresh.prepare_restore(rows).unwrap());
+    let current = fresh.snapshot();
+    assert_eq!(current[0].state, TransferState::Paused);
+    assert_eq!(
+        (current[0].bytes_done, current[0].bytes_total),
+        (23, Some(100))
+    );
+    assert_eq!(current[1].state, TransferState::Running);
+    assert_eq!(current[1].bytes_done, 0);
+    assert_eq!(
+        current[1].interrupted,
+        Some(InterruptedProgress {
+            done: 17,
+            total: None
+        })
+    );
+    assert!(restored.try_recv().unwrap().restored);
+    assert!(fresh.resume(current[0].id));
+    let again = restored.try_recv().unwrap();
+    again.progress.report(5, Some(100));
+    assert_eq!(fresh.snapshot()[0].bytes_done, 5);
+    assert_eq!(fresh.snapshot()[0].interrupted.unwrap().done, 23);
+    complete(&again, Ok(100));
+    assert!(fresh.snapshot()[0].interrupted.is_none());
+}
+
+#[tokio::test]
+async fn clear_ended_preserves_active_batches_and_pending_retries() {
+    let (e, rx) = queued(4);
+    let ids = e
+        .enqueue_batch(vec![
+            item("fail"),
+            item("skipped").skipped("skip"),
+            item("cancel"),
+        ])
+        .unwrap();
+    let failed = rx.try_recv().unwrap();
+    let _cancel = rx.try_recv().unwrap();
+    let batch = e.snapshot()[0].batch_id.clone();
+    failed.progress.mark_retryable();
+    complete(&failed, Err("offline".into()));
+    assert!(e.pause(ids[2]));
+    let selected = std::slice::from_ref(&batch);
+    assert!(e.clear_ended_batches(selected).unwrap().is_empty());
+    assert!(e.cancel(ids[2]));
+    assert!(
+        e.clear_ended_batches(selected).unwrap().is_empty(),
+        "先保存结算事件"
+    );
+    assert_eq!(e.drain_settled().len(), 1);
+    let retry = e.retry_failed(&ids).unwrap();
+    let req = rx.try_recv().unwrap();
+    assert!(e.clear_ended_batches(selected).unwrap().is_empty());
+    assert!(e.pause(retry[0]));
+    assert!(e.clear_ended_batches(selected).unwrap().is_empty());
+    assert!(e.cancel(retry[0]));
+    complete(&req, Ok(999));
+    e.drain_settled();
+    let active = e.enqueue_batch(vec![item("unrelated")]).unwrap();
+    assert_eq!(e.clear_ended_batches(selected).unwrap(), selected);
+    assert_eq!(e.snapshot().len(), 1);
+    assert_eq!(e.snapshot()[0].id, active[0]);
+    assert!(e.retry_failed(&ids).unwrap().is_empty());
+    assert!(e.cancel(active[0]));
+    let ended = e.drain_settled().pop().unwrap().batch_id;
+    let all = [ended.clone(), "only-history".to_string()];
+    assert_eq!(e.clear_ended_batches(&all).unwrap().len(), 2);
+    assert!(e.snapshot().is_empty());
+    e.hold_for_exit();
+    assert!(e.clear_ended_batches(&all).is_err());
+}
+
+#[tokio::test]
+async fn rebind_requires_source_issue_confirmation_and_cannot_bypass_a_commit() {
+    let (e, rx) = queued(2);
+    let file = std::env::current_exe().unwrap().metadata().unwrap();
+    let id = e.enqueue_batch(vec![item("a")]).unwrap()[0];
+    let failed = rx.try_recv().unwrap();
+    failed.progress.mark_upload_source_issue();
+    failed.progress.mark_retryable();
+    complete(&failed, Err("source changed".into()));
+    assert!(e.snapshot()[0].source_issue);
+    assert!(e.retry_failed(&[id]).unwrap().is_empty());
+    assert!(
+        e.resubmit_upload(id, &std::fs::metadata(".").unwrap())
+            .is_err()
+    );
+    let child = e.resubmit_upload(id, &file).unwrap()[0];
+    assert!(e.resubmit_upload(id, &file).unwrap().is_empty());
+    let first = rx.try_recv().unwrap();
+    assert!(first.is_retry && !first.is_text_save);
+    assert_eq!(first.key, failed.key);
+    assert_eq!(first.dest, failed.dest);
+    first
+        .progress
+        .validate_upload_handle(&(&file).into())
+        .unwrap();
+    assert!(e.cancel(child));
+    assert!(e.retry_failed(&[id]).unwrap().is_empty());
+    let child = e.resubmit_upload(id, &file).unwrap()[0];
+    let attempt = rx.try_recv().unwrap();
+    attempt.progress.begin_io().unwrap();
+    attempt.progress.begin_upload_commit().unwrap();
+    attempt.progress.mark_upload_source_issue();
+    complete(&attempt, Err("ambiguous".into()));
+    assert!(e.resubmit_upload(child, &file).unwrap().is_empty());
+    assert!(e.resubmit_upload(id, &file).unwrap().is_empty());
+    let draft = e.enqueue_batch(vec![item("text").text_save()]).unwrap()[0];
+    let save = rx.try_recv().unwrap();
+    save.progress.mark_upload_source_issue();
+    complete(&save, Err("changed".into()));
+    assert!(e.resubmit_upload(draft, &file).unwrap().is_empty());
+}

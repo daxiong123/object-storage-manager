@@ -53,11 +53,15 @@ impl TaskSlot {
         task
     }
 
-    fn eligible_retry(&self, batch_id: &str) -> bool {
+    fn eligible_retry(&self, batch_id: &str, rebind: bool) -> bool {
         let task = &self.task;
         self.retry_sources.last().unwrap_or(&task.batch_id) == batch_id
             && task.state == TransferState::Failed
-            && task.retryable
+            && if rebind {
+                task.source_issue && task.kind.op() == TransferOp::Upload
+            } else {
+                task.retryable && !task.source_issue
+            }
             && !task.is_text_save
             && task.retry_status.is_none()
     }
@@ -124,6 +128,26 @@ impl TransferEngine {
 
     /// 引擎仅接受同一个原批次的重试。锁内复查并锁定父项，防止按钮连点重复入队。
     pub fn retry_failed(&self, ids: &[TransferId]) -> Result<Vec<TransferId>, String> {
+        self.retry_inner(ids, None)
+    }
+
+    /// 仅限用户刚确认的普通上传。保留原来源路径、账号、目标和地域，重新绑定文件身份。
+    pub fn resubmit_upload(
+        &self,
+        id: TransferId,
+        source: &std::fs::Metadata,
+    ) -> Result<Vec<TransferId>, String> {
+        if !source.is_file() {
+            return Err("请核对源文件，仅支持重新上传普通文件。".into());
+        }
+        self.retry_inner(&[id], Some(source))
+    }
+
+    fn retry_inner(
+        &self,
+        ids: &[TransferId],
+        source: Option<&std::fs::Metadata>,
+    ) -> Result<Vec<TransferId>, String> {
         let mut st = self.inner.lock();
         if st.exit_hold {
             return Err(EXIT_HOLD.into());
@@ -138,7 +162,7 @@ impl TransferEngine {
         st.check_upload_conflicts(
             ids.iter()
                 .filter_map(|id| st.tasks.get(id))
-                .filter(|slot| slot.eligible_retry(&batch_id))
+                .filter(|slot| slot.eligible_retry(&batch_id, source.is_some()))
                 .map(|slot| (&slot.task.kind, false)),
         )?;
         // 面板把重试结果合并到原行，同组里可能同时存在不同层级的失败。
@@ -147,7 +171,7 @@ impl TransferEngine {
             let Some(slot) = st.slot_mut(id) else {
                 continue;
             };
-            if !slot.eligible_retry(&batch_id) {
+            if !slot.eligible_retry(&batch_id, source.is_some()) {
                 continue;
             }
             let t = &mut slot.task;
@@ -155,6 +179,9 @@ impl TransferEngine {
             t.retry_status = Some(RetryStatus::Running);
             let mut item = TransferItem::new(t.kind.clone(), t.display_name.clone());
             item.binding = slot.binding.clone();
+            if let Some(metadata) = source {
+                item = item.with_source_metadata(metadata);
+            }
             item.retry_of = Some(id);
             item.retry_sources.push(t.batch_id.clone());
             item.retry_sources.extend_from_slice(&slot.retry_sources);
@@ -338,6 +365,47 @@ impl TransferEngine {
         removed.into_iter().collect()
     }
 
+    /// 清除已选展示批次的全部记录。重试会合并到父行，不能孤立清掉父项。
+    /// 仅有历史摘要的 ID 也交回调用方，用于同步清理持久化摘要。
+    pub fn clear_ended_batches(&self, ids: &[String]) -> Result<Vec<String>, String> {
+        let mut st = self.inner.lock();
+        if st.restoring || st.exit_hold {
+            return Err("正在恢复或保存队列，请稍后再清除记录。".into());
+        }
+        let mut clear = ids.iter().cloned().collect::<BTreeSet<_>>();
+        // 一次性核对活动批次、所有补传祖先，以及尚未交给前台写入历史的结算。
+        for batch in st.batches.values().map(|b| &b.summary).chain(&st.settled) {
+            clear.remove(&batch.batch_id);
+            for source in &batch.retry_sources {
+                clear.remove(source);
+            }
+        }
+        let mut removed = BTreeSet::new();
+        st.tasks.retain(|id, slot| {
+            let delete = !slot.task.state.is_active()
+                && (clear.contains(slot.display_batch())
+                    || slot
+                        .task
+                        .retry_of
+                        .is_some_and(|parent| removed.contains(&parent)));
+            if delete {
+                removed.insert(*id);
+            }
+            !delete
+        });
+        st.changed_progress.retain(|id| !removed.contains(id));
+        drop(st);
+        eprintln!(
+            "[transfer] event=clear_ended batches={} rows={}",
+            clear.len(),
+            removed.len()
+        );
+        if !removed.is_empty() {
+            self.inner.pump_and_notify();
+        }
+        Ok(clear.into_iter().collect())
+    }
+
     /// 仅清理已结束批次的成功行。混合批次保留原总数；失败、跳过以及取消均不删。
     pub fn clear_completed(&self) -> usize {
         let mut st = self.inner.lock();
@@ -431,6 +499,9 @@ impl TransferEngine {
         for row in rows {
             let cp = &row.checkpoint;
             if uuid::Uuid::parse_str(&cp.batch_id).is_err()
+                || cp
+                    .interrupted
+                    .is_some_and(|p| p.total.is_some_and(|total| p.done > total))
                 || cp.running_millis > i64::MAX as u64
                 || cp
                     .retry_sources

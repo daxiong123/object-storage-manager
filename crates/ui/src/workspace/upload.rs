@@ -163,46 +163,40 @@ struct UploadBatch {
     rejected: Vec<(String, u64)>,
 }
 
-/// 列出一个目标目录的直接子对象 key（`delimiter="/"`；不递归）。
-/// 用一次分页列举代替逐文件 stem 查询，文件夹批量上传也只按目录发请求。
+/// 同一目录只有一种文件名主干时，原名和所有编号候选都以该主干开头。
+/// 多个不同主干仍合并为一次目录分页，不逐文件发请求。
+fn include_upload_stem(dirs: &mut BTreeMap<String, String>, dir: &str, name: &str) {
+    let (stem, _) = super::copy_move::split_conflict_rename(name);
+    dirs.entry(dir.to_owned())
+        .and_modify(|previous| {
+            if previous != stem {
+                previous.clear();
+            }
+        })
+        .or_insert_with(|| stem.to_owned());
+}
+
 fn list_existing_upload_children(
-    services: &AppServices,
-    account_id: &str,
-    bucket: &str,
-    region: Option<&str>,
-    dir_prefix: &str,
+    mut request: ListObjectsRequest,
+    mut list: impl FnMut(ListObjectsRequest) -> Result<object_storage_domain::ObjectPage, String>,
 ) -> Result<BTreeSet<String>, String> {
     let mut existing = BTreeSet::new();
-    let mut marker: Option<String> = None;
+    let mut markers = HashSet::new();
     loop {
-        let request = ListObjectsRequest {
-            bucket: bucket.to_string(),
-            prefix: (!dir_prefix.is_empty()).then(|| dir_prefix.to_string()),
-            delimiter: Some("/".into()),
-            marker: marker.clone(),
-            limit: OBJECTS_PAGE_LIMIT,
-            region: region.map(str::to_string),
-        };
-        let page = services
-            .list_objects(account_id, request)
-            .map_err(|error| error.to_string())?;
-        for entry in &page.entries {
+        let page = list(request.clone())?;
+        for entry in page.entries {
             if let ListingEntry::Object(object) = entry {
-                existing.insert(object.key.clone());
+                existing.insert(object.key);
             }
         }
-        if !page.has_more() {
-            break;
-        }
-        let Some(next) = page.next_marker else {
-            break;
+        let Some(next) = page.next_marker.filter(|marker| !marker.is_empty()) else {
+            return Ok(existing);
         };
-        if marker.as_deref() == Some(next.as_str()) {
-            break;
+        if !markers.insert(next.clone()) {
+            return Err("无法完整核对上传目标，分页标记重复。".into());
         }
-        marker = Some(next);
+        request.marker = Some(next);
     }
-    Ok(existing)
 }
 
 /// 上传前解析同名冲突：复用复制/移动的 `name (1).ext` 规则；先列每个目标
@@ -215,7 +209,7 @@ fn resolve_upload_plans(
     region: Option<&str>,
     files: Vec<FolderUploadFile>,
 ) -> Result<(Vec<UploadPlan>, usize), String> {
-    let mut dirs = BTreeSet::new();
+    let mut dirs = BTreeMap::new();
     let mut candidates = Vec::with_capacity(files.len());
     for file in files {
         let FolderUploadFile {
@@ -230,14 +224,36 @@ fn resolve_upload_plans(
             Some((dir, name)) => (format!("{dir}/"), name.to_string()),
             None => (String::new(), key.clone()),
         };
-        dirs.insert(dir.clone());
+        include_upload_stem(&mut dirs, &dir, &name);
         candidates.push((source, metadata, dir, name));
     }
     let mut existing_by_dir = BTreeMap::new();
-    for dir in dirs {
-        let existing = list_existing_upload_children(services, account_id, bucket, region, &dir)?;
+    let start = std::time::Instant::now();
+    let mut pages = 0usize;
+    for (dir, stem) in dirs {
+        let prefix = format!("{dir}{stem}");
+        let request = ListObjectsRequest {
+            bucket: bucket.to_string(),
+            prefix: (!prefix.is_empty()).then_some(prefix),
+            delimiter: Some("/".into()),
+            marker: None,
+            limit: OBJECTS_PAGE_LIMIT,
+            region: region.map(str::to_string),
+        };
+        let existing = list_existing_upload_children(request, |request| {
+            pages += 1;
+            services
+                .list_objects(account_id, request)
+                .map_err(|error| error.to_string())
+        })?;
         existing_by_dir.insert(dir, existing);
     }
+    eprintln!(
+        "[transfer] event=upload_target_scan files={} directories={} pages={pages} elapsed_ms={}",
+        candidates.len(),
+        existing_by_dir.len(),
+        start.elapsed().as_millis()
+    );
     let mut assigned = HashSet::new();
     let mut plans = Vec::with_capacity(candidates.len());
     let mut renamed = 0usize;
@@ -647,5 +663,79 @@ impl WorkspaceView {
             return;
         };
         self.scan_upload_paths(account_id, bucket, prefix, paths.to_vec(), cx);
+    }
+}
+
+#[cfg(test)]
+mod upload_target_tests {
+    use super::*;
+    use object_storage_domain::ObjectPage;
+
+    #[test]
+    fn upload_prefix_includes_numbered_conflicts_without_scanning_unrelated_keys() {
+        let mut dirs = BTreeMap::new();
+        for (name, stem) in [
+            ("报告.v2.zip", "报告.v2"),
+            (".config", ".config"),
+            ("README", "README"),
+        ] {
+            let dir = format!("{name}/");
+            include_upload_stem(&mut dirs, &dir, name);
+            assert_eq!(&dirs[&dir], stem);
+            assert!(super::super::copy_move::conflict_rename_candidate(name, 42).starts_with(stem));
+        }
+        include_upload_stem(&mut dirs, "folder/", "report.png");
+        include_upload_stem(&mut dirs, "folder/", "report.zip");
+        assert_eq!(dirs["folder/"], "report");
+        include_upload_stem(&mut dirs, "folder/", "other.jpg");
+        assert!(dirs["folder/"].is_empty());
+    }
+
+    #[test]
+    fn target_pages_are_complete_or_upload_is_refused() {
+        let mut request = ListObjectsRequest::new("test");
+        request.prefix = Some("dir/report".into());
+        let existing = list_existing_upload_children(request.clone(), |query| {
+            assert_eq!(query.prefix, request.prefix);
+            let (key, next_marker) = match query.marker.as_deref() {
+                None => ("dir/report.zip", Some("2".into())),
+                Some("2") => ("dir/report (1).zip", None),
+                _ => panic!("unexpected page"),
+            };
+            Ok(ObjectPage {
+                entries: vec![ListingEntry::Object(CloudObject {
+                    key: key.into(),
+                    size: 1,
+                    mime_type: None,
+                    etag: None,
+                    put_time_millis: 1,
+                })],
+                next_marker,
+            })
+        })
+        .unwrap();
+        let (name, renamed) = super::super::copy_move::resolve_conflict_in_dir(
+            "dir/",
+            "report.zip",
+            &existing,
+            &mut HashSet::new(),
+        );
+        assert!(renamed);
+        assert_eq!(name, "dir/report (2).zip");
+        let error = list_existing_upload_children(request, |query| {
+            Ok(ObjectPage {
+                entries: vec![],
+                next_marker: Some(
+                    if query.marker.as_deref() == Some("a") {
+                        "b"
+                    } else {
+                        "a"
+                    }
+                    .into(),
+                ),
+            })
+        })
+        .unwrap_err();
+        assert!(error.contains("分页标记重复"));
     }
 }

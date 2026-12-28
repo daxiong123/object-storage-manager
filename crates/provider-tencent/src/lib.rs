@@ -21,7 +21,7 @@ mod sign;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use object_storage_core::{ByteProgress, StorageError, StorageProvider};
@@ -49,6 +49,27 @@ const REQUEST_SIGNATURE_TTL: Duration = Duration::from_secs(1800);
 /// 测试模式下的占位地域（path-style 请求不真正使用它）
 const TEST_REGION: &str = "test-region";
 
+/// 一个账号身份对应一份地域表。请求只更新自己取得的这份表。
+#[derive(Clone, Debug, Default)]
+pub struct BucketRegions(Arc<Mutex<HashMap<String, String>>>);
+
+impl BucketRegions {
+    pub fn get(&self, bucket: &str) -> Option<String> {
+        self.0
+            .lock()
+            .expect("地域缓存锁已毒化")
+            .get(bucket)
+            .cloned()
+    }
+
+    pub fn insert(&self, bucket: &str, region: &str) {
+        self.0
+            .lock()
+            .expect("地域缓存锁已毒化")
+            .insert(bucket.to_string(), region.to_string());
+    }
+}
+
 pub struct TencentProvider {
     http: reqwest::Client,
     download_http: reqwest::Client,
@@ -57,7 +78,7 @@ pub struct TencentProvider {
     service_base: reqwest::Url,
     /// bucket → 地域。UI 正常情况下每次都从空间列表带上地域，这里只兜底
     /// 「列表之外单独请求某个桶」那条路径，避免每次都去查 service 端点。
-    region_cache: Mutex<HashMap<String, String>>,
+    region_cache: BucketRegions,
     /// 测试：所有请求打到 service_base（path-style），跳过 bucket 名校验与地域查询
     test_mode: bool,
 }
@@ -107,9 +128,14 @@ impl TencentProvider {
             upload_http,
             cred,
             service_base,
-            region_cache: Mutex::new(HashMap::new()),
+            region_cache: BucketRegions::default(),
             test_mode,
         })
+    }
+
+    pub fn with_bucket_regions(mut self, regions: BucketRegions) -> Self {
+        self.region_cache = regions;
+        self
     }
 
     /// service 端点用于签名的 host（带端口；reqwest 发的 Host 头也带端口）
@@ -213,13 +239,13 @@ impl TencentProvider {
             if let Some(message) = cos_region_error(region) {
                 return Err(StorageError::InvalidInput(message));
             }
-            self.cache_region(bucket, region);
+            self.region_cache.insert(bucket, region);
             return Ok(region.to_string());
         }
         if self.test_mode {
             return Ok(TEST_REGION.to_string());
         }
-        if let Some(cached) = self.cached_region(bucket) {
+        if let Some(cached) = self.region_cache.get(bucket) {
             if let Some(message) = cos_region_error(&cached) {
                 return Err(StorageError::InvalidInput(message));
             }
@@ -236,7 +262,7 @@ impl TencentProvider {
                 if let Some(message) = cos_region_error(&region) {
                     return Err(StorageError::InvalidInput(message));
                 }
-                self.cache_region(bucket, &region);
+                self.region_cache.insert(bucket, &region);
                 Ok(region)
             }
             None => Err(StorageError::InvalidInput(format!(
@@ -247,32 +273,14 @@ impl TencentProvider {
         }
     }
 
-    fn cached_region(&self, bucket: &str) -> Option<String> {
-        // 持锁线程 panic 后直接暴露锁中毒，避免继续使用不可靠的缓存。
-        self.region_cache
-            .lock()
-            .expect("region_cache 锁毒化")
-            .get(bucket)
-            .cloned()
-    }
-
-    fn cache_region(&self, bucket: &str, region: &str) {
-        self.region_cache
-            .lock()
-            .expect("region_cache 锁毒化")
-            .insert(bucket.to_string(), region.to_string());
-    }
-
-    /// 会话级地域回填：AppServices 每次操作都新建 provider 实例，实例内缓存
-    /// 活不过一次操作；列表阶段拿到的地域由它带给新实例（否则每个下载/上传/
-    /// 删除都要再查一次 service 端点，无 `cos:GetService` 权限的账号直接卡死）。
-    pub fn seed_region(&mut self, bucket: &str, region: &str) {
-        self.cache_region(bucket, region);
+    /// 从空间列表或恢复队列回填已知地域，避免为同一桶再次请求全局入口。
+    pub fn seed_region(&self, bucket: &str, region: &str) {
+        self.region_cache.insert(bucket, region);
     }
 
     /// 某个 bucket 当前缓存的地域（观测/测试用）。
     pub fn region_of(&self, bucket: &str) -> Option<String> {
-        self.cached_region(bucket)
+        self.region_cache.get(bucket)
     }
 
     async fn check_status(
@@ -1495,10 +1503,9 @@ mod tests {
     #[test]
     fn seed_region_populates_cache_used_by_resolve() {
         let provider = test_provider("127.0.0.1:9".parse().unwrap());
-        assert!(provider.cached_region("b1").is_none());
-        let mut provider = provider;
+        assert!(provider.region_of("b1").is_none());
         provider.seed_region("b1", "ap-beijing");
-        assert_eq!(provider.cached_region("b1").as_deref(), Some("ap-beijing"));
+        assert_eq!(provider.region_of("b1").as_deref(), Some("ap-beijing"));
     }
 
     /// 含独立 `.` / `..` 段的 key 必须上网前拒绝：URL 归一化（连 `%2e` 也算

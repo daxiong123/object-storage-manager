@@ -1,5 +1,6 @@
 //! 传输执行前核对、事务性恢复，以及跨会话的只读摘要。所有操作均由后台调用。
 use super::*;
+use object_storage_core::UploadIdentity;
 use object_storage_domain::ListingEntry;
 use object_storage_persistence::{PersistedSummary, PersistenceError};
 use object_storage_transfer::{
@@ -15,8 +16,16 @@ impl AppServices {
         &self,
         request: &TransferRequest,
     ) -> Result<(Account, BuiltProvider), AppServicesError> {
-        let (account, provider) = self.build_provider(&request.account_id)?;
-        let region = self.bucket_region(&request.account_id, &request.bucket);
+        let (account, provider, regions) = {
+            let accounts = self.lock_accounts();
+            let (account, provider) = accounts.session_provider(&request.account_id)?;
+            (
+                account,
+                provider,
+                accounts.bucket_regions(&request.account_id),
+            )
+        };
+        let region = regions.get(&request.bucket);
         request
             .progress
             .validate_region(region.as_deref())
@@ -25,6 +34,7 @@ impl AppServices {
             Some(
                 tokio::fs::symlink_metadata(&request.dest)
                     .await
+                    .inspect_err(|_| request.progress.mark_upload_source_issue())
                     .map_err(|e| StorageError::Io(format!("无法核对上传源文件：{e}")))?,
             )
         } else {
@@ -80,12 +90,13 @@ impl AppServices {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&request.dest)
             .await
+            .inspect_err(|_| request.progress.mark_upload_source_issue())
             .map_err(|e| format!("无法安全打开上传源文件：{e}"))?;
-        let metadata = file
-            .metadata()
+        let identity = UploadIdentity::read(&file)
             .await
+            .inspect_err(|_| request.progress.mark_upload_source_issue())
             .map_err(|e| format!("无法核对上传源文件：{e}"))?;
-        request.progress.validate_upload_source(&metadata)?;
+        request.progress.validate_upload_handle(&identity)?;
         Ok(file)
     }
 
@@ -167,8 +178,8 @@ impl AppServices {
         engine: &TransferEngine,
         history: &[BatchSummary],
     ) -> Result<usize, AppServicesError> {
-        let (plan, regions) = self
-            .lock_accounts()
+        let accounts = self.lock_accounts();
+        let (plan, regions) = accounts
             .repo
             .take_validated_transfers(|rows| {
                 let mut groups = HashMap::new();
@@ -228,8 +239,14 @@ impl AppServices {
                 Ok((plan, regions))
             })
             .map_err(AccountError::from)?;
-        for ((account, bucket), region) in regions {
-            self.remember_bucket_region(&account, &bucket, &region);
+        // 仅回填接收计划时的账号身份，不能因换密钥把旧地域写给新客户端。
+        let updates: Vec<_> = regions
+            .into_iter()
+            .map(|((account, bucket), region)| (accounts.bucket_regions(&account), bucket, region))
+            .collect();
+        drop(accounts);
+        for (table, bucket, region) in updates {
+            table.insert(&bucket, &region);
         }
         let count = engine.restore_with_history(plan, history);
         eprintln!("[transfer] event=queue_restored items={count}");
@@ -422,7 +439,7 @@ mod tests {
         assert!(e.pause(ids[1]));
         assert!(e.cancel(ids[3]));
         app.save_transfer_queue(&e).unwrap();
-        app.lock_bucket_regions().clear();
+        app.lock_accounts().invalidate_identity("a");
         let second = frozen(&app);
         assert_eq!(app.restore_transfer_queue(&second).unwrap(), 2);
         assert_eq!(app.bucket_region("a", "b").as_deref(), Some("ap-test"));
@@ -522,6 +539,49 @@ mod tests {
             .await
             .expect("等待测试批次结算超时")
         })
+    }
+
+    #[test]
+    fn partial_bytes_and_selective_history_clear_survive_database_reopen() {
+        let dir = Sandbox::new();
+        let db = dir.0.join("checkpoints.sqlite");
+        {
+            let app = services_at(&db);
+            let (engine, rx) = capture_upload(&app);
+            let ids = engine
+                .enqueue_batch(vec![download("paused"), download("active")])
+                .unwrap();
+            rx.try_recv().unwrap().progress.report(32, Some(128));
+            assert!(engine.pause(ids[0]));
+            rx.try_recv().unwrap().progress.report(9, Some(60));
+            engine.hold_for_exit();
+            app.save_transfer_queue(&engine).unwrap();
+        }
+        {
+            let app = AppServices::open_at(&db).unwrap();
+            let engine = frozen(&app);
+            assert_eq!(app.restore_transfer_queue(&engine).unwrap(), 2);
+            let tasks = engine.snapshot();
+            assert_eq!(tasks[0].state, TransferState::Paused);
+            assert_eq!((tasks[0].bytes_done, tasks[0].bytes_total), (32, Some(128)));
+            assert_eq!((tasks[1].bytes_done, tasks[1].bytes_total), (9, Some(60)));
+            assert_eq!(engine.cancel_many(&[tasks[0].id, tasks[1].id]), 2);
+            let cancelled = settle(&app, &engine);
+            app.save_transfer_summary(&cancelled).unwrap();
+            engine
+                .enqueue_batch(vec![download("skipped").skipped("unsupported")])
+                .unwrap();
+            let keep = settle(&app, &engine);
+            app.save_transfer_summary(&keep).unwrap();
+            let selected = engine.clear_ended_batches(&[cancelled.batch_id]).unwrap();
+            app.clear_transfer_batches(&selected).unwrap();
+            assert_eq!(engine.snapshot().len(), 1);
+        }
+        let app = AppServices::open_at(&db).unwrap();
+        let kept = app.transfer_history().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].counts.skipped, 1);
+        assert!(app.take_transfers().unwrap().is_empty());
     }
 
     #[test]
@@ -681,14 +741,9 @@ mod tests {
         assert_eq!(std::fs::read(dest).unwrap(), b"original");
     }
 
-    #[test]
-    fn upload_reads_checked_read_only_descriptor_and_refuses_replaced_path() {
-        use std::os::unix::fs::symlink;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let app = services();
-        let dir = Sandbox::new();
-        let path = dir.0.join("draft");
-        std::fs::write(&path, b"original").unwrap();
+    fn capture_upload(
+        app: &AppServices,
+    ) -> (TransferEngine, std::sync::mpsc::Receiver<TransferRequest>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let engine = TransferEngine::new(
             app.runtime_handle(),
@@ -698,17 +753,92 @@ mod tests {
             }),
             1,
         );
-        let item = TransferItem::new(
+        (engine, rx)
+    }
+
+    fn upload_item(path: &Path) -> TransferItem {
+        TransferItem::new(
             TransferKind::Upload {
                 account_id: "a".into(),
                 bucket: "b".into(),
                 key: "k".into(),
-                source: path.clone(),
+                source: path.to_owned(),
             },
             "draft",
         )
-        .with_source_metadata(&path.metadata().unwrap());
-        let ids = engine.enqueue_batch(vec![item]).unwrap();
+        .with_source_metadata(&path.metadata().unwrap())
+    }
+
+    #[test]
+    fn upload_checkpoint_keeps_content_generation_and_accepts_older_identity() {
+        use std::os::unix::fs::{FileExt, PermissionsExt};
+        let app = services();
+        let account = app.list_accounts().unwrap().remove(0);
+        let dir = Sandbox::new();
+        let path = dir.0.join("source");
+        std::fs::write(&path, b"original").unwrap();
+        let (engine, rx) = capture_upload(&app);
+        let id = engine.enqueue_batch(vec![upload_item(&path)]).unwrap()[0];
+        let request = rx.try_recv().unwrap();
+        app.runtime
+            .block_on(app.open_upload_source(&request))
+            .unwrap();
+        assert!(engine.pause(id));
+        app.save_transfer_queue(&engine).unwrap();
+        let mut rows = app.take_transfers().unwrap();
+        let saved = rows[0].checkpoint.clone().unwrap();
+        let mut old: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert!(
+            old["binding"]["source"]
+                .as_object_mut()
+                .unwrap()
+                .remove("generation")
+                .unwrap()
+                .is_u64()
+        );
+        old.as_object_mut().unwrap().remove("interrupted");
+        let legacy = old.to_string();
+        let original = path.metadata().unwrap();
+        let mut restore = |checkpoint: &str| {
+            let (engine, rx) = capture_upload(&app);
+            rows[0].checkpoint = Some(checkpoint.to_owned());
+            app.replace_transfers(&rows).unwrap();
+            assert_eq!(app.restore_transfer_queue(&engine).unwrap(), 1);
+            let id = engine.snapshot()[0].id;
+            assert!(engine.resume(id));
+            let req = rx.try_recv().unwrap();
+            let opened = req
+                .progress
+                .validate_source(&account, Some(&path.metadata().unwrap()))
+                .and_then(|_| app.runtime.block_on(app.open_upload_source(&req)));
+            assert_eq!(engine.snapshot()[0].source_issue, opened.is_err());
+            assert!(engine.cancel(id));
+            opened
+        };
+        restore(&legacy).unwrap();
+        std::fs::set_permissions(
+            &path,
+            std::fs::Permissions::from_mode(original.permissions().mode() ^ 0o040),
+        )
+        .unwrap();
+        assert!(restore(&legacy).unwrap_err().contains("状态时间"));
+        restore(&saved).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all_at(b"modified", 0).unwrap();
+        file.set_modified(original.modified().unwrap()).unwrap();
+        assert!(restore(&saved).unwrap_err().contains("内容版本"));
+    }
+
+    #[test]
+    fn upload_reads_checked_read_only_descriptor_and_refuses_replaced_path() {
+        use std::os::unix::fs::symlink;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let app = services();
+        let dir = Sandbox::new();
+        let path = dir.0.join("draft");
+        std::fs::write(&path, b"original").unwrap();
+        let (engine, rx) = capture_upload(&app);
+        let ids = engine.enqueue_batch(vec![upload_item(&path)]).unwrap();
         let req = rx.try_recv().unwrap();
         app.runtime.block_on(async {
             let mut checked = app.open_upload_source(&req).await.unwrap();
@@ -727,7 +857,7 @@ mod tests {
             std::fs::write(&old_path, b"edited in place").unwrap();
             assert!(
                 req.progress
-                    .validate_upload_source(&checked.metadata().await.unwrap())
+                    .validate_upload_handle(&UploadIdentity::read(&checked).await.unwrap())
                     .is_err()
             );
         });

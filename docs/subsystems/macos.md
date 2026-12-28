@@ -30,14 +30,14 @@
 
 公开版本获取失败时标明原因，只能读同版缓存。1.0.0 另有[同版内置副本](../../crates/app/src/release-v1.0.0.md)。弹层的“完整更新日志”和安装后的“查看本版更新”直达对应 GitHub 标签页。安装标记与实际运行版本匹配才消费一次。
 
-本地 1.1.0-rc.1 直接读取[随包说明](../../crates/app/src/release-v1.1.0-rc.1.md)，不请求未发布的 Release。“查看本版更新”打开本地面板，面板不显示 GitHub 外链。候选版说明不能给其他版本使用。
+本地 1.1.0-rc.2 直接读取[随包说明](../../crates/app/src/release-v1.1.0-rc.2.md)，不请求未发布的 Release。“查看本版更新”打开本地面板，面板不显示 GitHub 外链。候选版说明不能给其他版本使用。
 
 ## 打包与发布
 
 [打包脚本](../../scripts/build-app.sh)读取 [Cargo.toml](../../Cargo.toml) 中的工作区版本，组装 [Info.plist](../../scripts/Info.plist.in)、图标和签名。完整版本写入 `StratumVersion`，短版本写入 `CFBundleShortVersionString`，构建号写入 `CFBundleVersion`。
 
 - 正式版 `x.y.z` 的三个版本字段相同。脚本生成 `dist/Stratum.app`、`dist/Stratum-v<版本>-macos-arm64.zip` 和 `dist/latest.json`。[Homebrew Cask](../../Casks/stratum.rb) 的版本、URL、文件名和摘要要与正式产物一致。
-- 本地候选版 `x.y.z-rc.N` 的序号为 1–255。例如 1.1.0-rc.1 的短版本为 1.1.0，构建号为 1.1.0fc1。产物写入 `dist/rc/1.1.0-rc.1/`，`rc.json` 仅供[验收](../qa/1.1.0-rc.1.md)校验，不上传到自动更新渠道。
+- 本地候选版 `x.y.z-rc.N` 的序号为 1–255。例如 1.1.0-rc.2 的短版本为 1.1.0，构建号为 1.1.0fc2。产物写入 `dist/rc/1.1.0-rc.2/`，`rc.json` 仅供[验收](../qa/1.1.0-rc.2.md)校验，不上传到自动更新渠道。
 
 当前默认 ad-hoc，正式 Developer ID 签名、公证与 Staple 需独立验收。
 

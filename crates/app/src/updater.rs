@@ -816,6 +816,8 @@ mod tests {
         );
         for (build, version, other) in [
             ("1.1.0fc1", "1.1.0-rc.1", "1.1.0"),
+            ("1.1.0fc2", "1.1.0-rc.2", "1.1.0-rc.1"),
+            ("1.1.0fc2", "1.1.0-rc.2", "1.1.0"),
             ("1.1.0", "1.1.0", "1.1.0-rc.1"),
         ] {
             let metadata = plist.replace(

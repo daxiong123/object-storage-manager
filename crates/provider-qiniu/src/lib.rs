@@ -13,7 +13,9 @@
 mod sign;
 
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::OnceCell;
 
 use object_storage_core::{ByteProgress, StorageError, StorageProvider};
 use object_storage_domain::{
@@ -81,18 +83,19 @@ pub struct QiniuProvider {
     up_base: reqwest::Url,
     /// 下载域名协议（生产恒为 https；测试指向本地 mock 时切 http）
     download_use_https: bool,
-    /// 区域缓存（bucket → 上传端点）：UC /v4/query 结果 + 到期时刻。
+    /// 按桶共享进行中的 UC 查询和有效期内的上传端点。
     /// 只缓存 up 域名（本 App 用到的区域能力只有上传；下载走空间绑定域名，
     /// 删除/列举走全局 RS/RSF，均可路由）。
-    region_cache: std::sync::Mutex<std::collections::HashMap<String, CachedUpEndpoint>>,
+    region_cache:
+        std::sync::Mutex<std::collections::HashMap<String, Arc<OnceCell<CachedUpEndpoint>>>>,
 }
 
 /// 区域上传端点缓存条目。
 struct CachedUpEndpoint {
     /// 上传域名（https 前缀在用时装上，避免缓存里混协议）
     host: String,
-    /// 缓存到期时刻（UC 响应 ttl；到期后重新查询）
-    expires_at: std::time::Instant,
+    queried_at: Instant,
+    ttl: Duration,
 }
 
 impl QiniuProvider {
@@ -268,31 +271,57 @@ impl QiniuProvider {
     /// 结果按 bucket 缓存（TTL 取响应 `ttl` 秒，缺省 86400）；查询失败回退
     /// 默认智能上传入口 `upload.qiniup.com`（可路由任意区域，慢但可用）。
     async fn bucket_up_host(&self, bucket: &str) -> String {
-        // 1) 缓存命中（未过期）直接用
-        if let Some(host) = self.cached_up_host(bucket) {
-            return host;
-        }
-        // 2) UC 查询
-        match self.query_up_host(bucket).await {
-            Ok((host, ttl)) => {
-                self.cache_up_host(bucket, &host, ttl);
-                host
+        // 只在选取或换代查询时锁表，等待网络时同桶共享结果、不同桶独立。
+        // 初始化任务被暂停或取消后，OnceCell 会让等待者接手，不会永久卡住该桶。
+        let query = {
+            let mut cache = self.region_cache.lock().expect("区域缓存锁毒化");
+            let cell = cache.entry(bucket.to_owned()).or_default();
+            if let Some(entry) = cell.get()
+                && entry.queried_at.elapsed() >= entry.ttl
+            {
+                *cell = Arc::default();
             }
-            Err(error) => {
-                eprintln!(
-                    "[qiniu] region query failed (bucket={bucket}), fallback to {DEFAULT_UP_ENDPOINT_HOST}: {error}"
-                );
-                DEFAULT_UP_ENDPOINT_HOST.to_string()
-            }
-        }
+            Arc::clone(cell)
+        };
+        let result = query.get_or_init(|| self.resolve_up_endpoint(bucket)).await;
+        result.host.clone()
     }
 
-    fn cached_up_host(&self, bucket: &str) -> Option<String> {
-        let cache = self.region_cache.lock().expect("区域缓存锁毒化");
-        cache
-            .get(bucket)
-            .filter(|c| c.expires_at > std::time::Instant::now())
-            .map(|c| c.host.clone())
+    async fn resolve_up_endpoint(&self, bucket: &str) -> CachedUpEndpoint {
+        let started = Instant::now();
+        let (host, ttl_secs) = match self.query_up_host(bucket).await {
+            Ok(found) => {
+                eprintln!(
+                    "[qiniu] event=upload_region_resolved elapsed_ms={} ttl_secs={}",
+                    started.elapsed().as_millis(),
+                    found.1
+                );
+                found
+            }
+            Err(error) => {
+                // 沿用默认入口，仅本轮等待者共享失败结果，下一轮重新查询。
+                // 查询 URL 含 AK 和空间名，不打印原始网络错误或响应正文。
+                let kind = match error {
+                    StorageError::Network(_) => "network",
+                    StorageError::Auth(_) => "auth",
+                    StorageError::RateLimited(_) => "rate_limit",
+                    StorageError::Api { .. } => "api",
+                    StorageError::InvalidResponse(_) => "response",
+                    StorageError::InvalidInput(_) => "input",
+                    StorageError::Io(_) => "io",
+                };
+                eprintln!(
+                    "[qiniu] event=upload_region_fallback reason={kind} elapsed_ms={} host={DEFAULT_UP_ENDPOINT_HOST}",
+                    started.elapsed().as_millis()
+                );
+                (DEFAULT_UP_ENDPOINT_HOST.to_owned(), 0)
+            }
+        };
+        CachedUpEndpoint {
+            host,
+            ttl: Duration::from_secs(ttl_secs),
+            queried_at: Instant::now(),
+        }
     }
 
     /// 本地 mock 测试模式：UC 端点指向 127.0.0.1/localhost 时，上传也直接
@@ -302,17 +331,6 @@ impl QiniuProvider {
             self.uc_base.host_str(),
             Some("127.0.0.1") | Some("localhost")
         )
-    }
-
-    fn cache_up_host(&self, bucket: &str, host: &str, ttl_secs: u64) {
-        let mut cache = self.region_cache.lock().expect("区域缓存锁毒化");
-        cache.insert(
-            bucket.to_string(),
-            CachedUpEndpoint {
-                host: host.to_string(),
-                expires_at: std::time::Instant::now() + std::time::Duration::from_secs(ttl_secs),
-            },
-        );
     }
 
     async fn query_up_host(&self, bucket: &str) -> Result<(String, u64), StorageError> {
@@ -428,27 +446,12 @@ impl QiniuProvider {
         if status.is_success() {
             return Ok(resp);
         }
-        let body = resp.text().await.unwrap_or_default();
-        eprintln!(
-            "[qiniu] {context} HTTP {} body={}",
-            status.as_u16(),
-            truncate(&body, 800)
-        );
-        #[derive(Deserialize)]
-        struct ErrorBody {
-            #[serde(default)]
-            error: Option<String>,
-        }
-        let message = serde_json::from_str::<ErrorBody>(&body)
-            .ok()
-            .and_then(|e| e.error)
-            .unwrap_or_else(|| {
-                if status.as_u16() == 403 && body.contains("403 Forbidden") {
-                    "下载域名拒绝访问，通常是私有空间签名下载或域名配置不匹配".into()
-                } else {
-                    truncate(&body, 500)
-                }
-            });
+        eprintln!("[qiniu] {context} HTTP {}", status.as_u16());
+        // 错误正文损坏时保留已收到的状态分类，尤其是鉴权、限流和写入冲突。
+        let message = match short_body(resp, "错误响应").await {
+            Ok(bytes) => error_message(status.as_u16(), &String::from_utf8_lossy(&bytes)),
+            Err(err) => err.to_string(),
+        };
         match status.as_u16() {
             401 => Err(StorageError::Auth(format!("{context}: {message}"))),
             429 | 573 | 579 => Err(StorageError::RateLimited(format!(
@@ -460,6 +463,56 @@ impl QiniuProvider {
             }),
         }
     }
+}
+
+/// 仅用于错误信息和表单上传回执。超时从收到响应头开始，不限制发送文件的总用时。
+async fn short_body(mut response: reqwest::Response, label: &str) -> Result<Vec<u8>, StorageError> {
+    tokio::time::timeout(object_storage_core::IO_STALL_TIMEOUT, async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            StorageError::Network(format!("七牛{label}读取失败：{}", error.without_url()))
+        })? {
+            if chunk.len() > 64 * 1024 - bytes.len() {
+                return Err(StorageError::InvalidResponse(format!("七牛{label}过大")));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| StorageError::Network(format!("七牛{label}读取超时")))?
+}
+
+fn error_message(status: u16, body: &str) -> String {
+    #[derive(Deserialize)]
+    struct ErrorBody {
+        error: String,
+    }
+    match serde_json::from_str::<ErrorBody>(body) {
+        Ok(response) => response.error,
+        Err(_) if status == 403 && body.contains("403 Forbidden") => {
+            "下载域名拒绝访问，通常是私有空间签名下载或域名配置不匹配".into()
+        }
+        Err(_) => truncate(body, 500),
+    }
+}
+
+async fn verify_upload_receipt(response: reqwest::Response, key: &str) -> Result<(), StorageError> {
+    // 上传策略未指定 returnBody，默认回执应同时包含对象键和服务端内容哈希。
+    #[derive(Deserialize)]
+    struct Receipt {
+        key: String,
+        hash: String,
+    }
+    let body = short_body(response, "上传回执").await?;
+    let receipt = serde_json::from_slice::<Receipt>(&body)
+        .map_err(|_| StorageError::InvalidResponse("七牛上传回执缺失或格式异常".into()))?;
+    if receipt.key != key || receipt.hash.trim().is_empty() {
+        return Err(StorageError::InvalidResponse(
+            "七牛上传回执的对象键不符或哈希为空".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn text_or_invalid(resp: reqwest::Response, context: &str) -> Result<String, StorageError> {
@@ -745,7 +798,9 @@ impl StorageProvider for QiniuProvider {
         if key.is_empty() {
             return Err(StorageError::InvalidInput("key 不能为空".into()));
         }
-        let upload = object_storage_core::UploadBody::new(file, progress, commit).await?;
+        let upload = object_storage_core::UploadBody::new(file, progress, commit)
+            .await?
+            .with_read_ahead();
         let file_len = upload.size();
         let deadline = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -770,6 +825,7 @@ impl StorageProvider for QiniuProvider {
             .filter(|n| !n.is_empty())
             .unwrap_or("file")
             .to_owned();
+        let sending = Instant::now();
         let resp = upload
             .send(|body| {
                 let part = reqwest::multipart::Part::stream_with_length(body, file_len)
@@ -788,8 +844,22 @@ impl StorageProvider for QiniuProvider {
         } else {
             "upload_object"
         };
-        self.check_status(resp, context).await?;
-        Ok(file_len)
+        let headers = Instant::now();
+        let status = resp.status().as_u16();
+        // 消费完整回执才能复用 HTTP/1.1 连接。提交后回执异常交给队列提示核对云端。
+        let result = match self.check_status(resp, context).await {
+            Ok(receipt) => verify_upload_receipt(receipt, key).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() || sending.elapsed() >= Duration::from_secs(1) {
+            eprintln!(
+                "[qiniu] event=upload_response status={status} to_headers_ms={} receipt_ms={} confirmed={}",
+                headers.duration_since(sending).as_millis(),
+                headers.elapsed().as_millis(),
+                result.is_ok()
+            );
+        }
+        result.map(|_| file_len)
     }
 
     async fn delete_object(&self, bucket: &str, key: &str) -> Result<(), StorageError> {
@@ -830,6 +900,7 @@ impl StorageProvider for QiniuProvider {
 
 #[cfg(test)]
 mod tests {
+    mod upload;
     use super::*;
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener};
@@ -933,7 +1004,14 @@ mod tests {
             std::env::temp_dir().join(format!("stratum-qiniu-commit-{}", std::process::id()));
         std::fs::write(&path, b"upload payload").unwrap();
         for (create_only, status) in [(true, 200), (false, 200), (true, 614)] {
-            let (addr, captured) = spawn_mock(status, "{}");
+            let (addr, captured) = spawn_mock(
+                status,
+                if status == 200 {
+                    r#"{"hash":"etag","key":"a/b.bin"}"#
+                } else {
+                    r#"{"error":"file exists"}"#
+                },
+            );
             let provider = test_provider(addr);
             let committed = Arc::new(AtomicUsize::new(0));
             let calls = committed.clone();
@@ -1538,12 +1616,12 @@ mod tests {
             "/v4/query 是公开接口，不带 Authorization"
         );
 
-        // 缓存写入后命中（不再发请求）
-        provider.cache_up_host("b1", "cached.example.com", 600);
-        assert_eq!(
-            provider.cached_up_host("b1").as_deref(),
-            Some("cached.example.com")
-        );
+        // 直接调用真实解析入口，首次成功后即使一次性服务已关闭也应命中缓存。
+        let (addr, _) = spawn_mock(200, body);
+        let provider = test_provider(addr);
+        let runtime = tokio();
+        assert_eq!(runtime.block_on(provider.bucket_up_host("b1")), host);
+        assert_eq!(runtime.block_on(provider.bucket_up_host("b1")), host);
     }
 
     #[test]

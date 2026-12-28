@@ -20,7 +20,7 @@
 - **修改**。校验名称和 AK。未填写新 Secret 时不碰钥匙串。修改 Secret 前保留旧值，元数据写入失败则恢复旧值，原先没有条目时移除新增条目。回滚失败保留两层错误，见 `UpdateRollbackCompromised`。
 - **删除**。先删 SQLite，关联任务与摘要随账号清理。再幂等清理钥匙串。若后一步失败，报告错误，关闭弹层时从数据库刷新，不得让已删账号在 UI 复活。[工作区回调](../../crates/ui/src/workspace/accounts.rs) 同步清理选择、预览、传输和系统通知。
 
-[AppServices](../../crates/app/src/services.rs) 只在内存缓存最近一个账号的 Secret。切换身份时置换，命中后仍校验元数据。账号锁与缓存锁不得嵌套。`credentials_changed` 包含服务商、AK 或 Secret 变化，会清除该账号的凭据和地域缓存。仅改显示名保留缓存和桶列表。删除无论结果都清缓存。
+[AppServices](../../crates/app/src/services.rs) 在内存保留最近一个账号的服务商客户端，复用凭据与连接池。切换账号时置换，每次取用仍查 SQLite 核验账号身份。账号锁内统一管理客户端与身份失效，网络等待前释放锁。`credentials_changed` 包含服务商、AK 或 Secret 变化，会清除该账号的凭据和地域缓存。仅改显示名保留缓存和桶列表。删除无论结果都清缓存。
 
 ## 界面与草稿
 

@@ -14,6 +14,7 @@ pub(super) fn transfer_account_id(task: &TransferTask) -> &str {
 enum HistoryChange {
     Save(Vec<BatchSummary>),
     ClearThrough(i64),
+    ClearBatches(Vec<String>),
 }
 
 impl WorkspaceView {
@@ -102,6 +103,13 @@ impl WorkspaceView {
                                         entry.batch_id
                                     ));
                                 }
+                            }
+                        }
+                        HistoryChange::ClearBatches(ids) => {
+                            if let Err(error) = services.clear_transfer_batches(&ids) {
+                                errors.push(format!(
+                                    "清除本地历史失败，重新打开应用后记录可能再次出现：{error}"
+                                ));
                             }
                         }
                         HistoryChange::ClearThrough(cutoff) => {
@@ -236,8 +244,156 @@ impl WorkspaceView {
         self.consume_transfers(cx);
     }
 
+    fn clear_ended(&mut self, only: Option<&str>, cx: &mut Context<Self>) {
+        self.transfer_panel.more = false;
+        if self.transfer_panel.restoring
+            || self.transfer_panel.restore_error.is_some()
+            || self.exit_busy
+        {
+            self.transfer_error("请先完成队列恢复或保存，再清除记录。".into());
+            cx.notify();
+            return;
+        }
+        self.consume_transfers(cx);
+        let selected: Vec<_> = self
+            .transfer_panel
+            .groups
+            .iter()
+            .filter(|g| g.active.is_empty() && only.is_none_or(|id| id == g.id))
+            .map(|g| g.id.clone())
+            .collect();
+        match self.engine.clear_ended_batches(&selected) {
+            Err(error) => self.transfer_error(error),
+            Ok(ids) if ids.is_empty() => {
+                self.transfer_panel.message = Some("没有可以清除的已结束记录。".into());
+            }
+            Ok(ids) => {
+                self.transfer_panel
+                    .history
+                    .retain(|entry| ids.binary_search(&entry.batch_id).is_err());
+                self.transfer_panel
+                    .expanded
+                    .retain(|id| ids.binary_search(id).is_err());
+                if !cfg!(test) {
+                    object_storage_macos::notifications::remove(&ids);
+                }
+                self.write_history(HistoryChange::ClearBatches(ids), cx);
+            }
+        }
+        self.consume_transfers(cx);
+    }
+
+    fn confirm_resubmit_upload(
+        &mut self,
+        task: TransferTask,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let TransferKind::Upload {
+            source,
+            bucket,
+            key,
+            ..
+        } = task.kind
+        else {
+            return;
+        };
+        let id = task.id;
+        let path = source.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let metadata = cx
+                .background_executor()
+                .spawn(async move { std::fs::symlink_metadata(path) })
+                .await;
+            let sheet = this.update_in(cx, |view, w, cx| {
+                if !view.transfers_expanded
+                    || view.pending_prompt.is_some()
+                    || view.exit_busy
+                    || !view
+                        .transfers
+                        .iter()
+                        .any(|t| t.id == id && model::may_resubmit(t))
+                {
+                    return None;
+                }
+                let metadata = match metadata {
+                    Ok(meta) if meta.is_file() => meta,
+                    Ok(_) => {
+                        view.transfer_error("原路径已不是普通文件，请重新选择上传文件。".into());
+                        cx.notify();
+                        return None;
+                    }
+                    Err(error) => {
+                        view.transfer_error(format!("无法读取当前源文件，请核对后重试：{error}"));
+                        cx.notify();
+                        return None;
+                    }
+                };
+                if upload::upload_exceeds_cap(metadata.len(), view.settings.max_upload_size_mb) {
+                    view.transfer_error("当前文件超过上传大小上限，请先检查传输设置。".into());
+                    cx.notify();
+                    return None;
+                }
+                view.dismiss_transfers(w, cx);
+                let rx = view.prompt_sheet(
+                    w,
+                    cx,
+                    "resubmit-upload",
+                    PromptTone::Warning,
+                    Icon::new(IconName::TriangleAlert),
+                    "重新上传当前文件？",
+                    "源文件可能已更改。确认后将重新检查文件和原上传目标，不会覆盖同名对象。",
+                    Some(PromptNote::new(
+                        PromptNoteTone::Neutral,
+                        format!(
+                            "文件：{}（{}）\n目标：{bucket}/{key}",
+                            source.display(),
+                            format_size(metadata.len())
+                        ),
+                    )),
+                    vec![
+                        PromptButtonSpec::new("取消", PromptButtonStyle::Outline),
+                        PromptButtonSpec::new("重新上传", PromptButtonStyle::Primary),
+                    ],
+                    0,
+                );
+                Some((rx, metadata))
+            });
+            let (rx, metadata) = match sheet {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return,
+                Err(error) => {
+                    eprintln!("[传输] 无法打开重新上传确认：{error}");
+                    return;
+                }
+            };
+            let confirmed = rx.await == Ok(1);
+            if let Err(error) = this.update_in(cx, |view, w, cx| {
+                if confirmed {
+                    let accepted = view.engine.resubmit_upload(id, &metadata);
+                    view.show_retry_result(accepted, cx);
+                }
+                if !view.any_overlay_open() {
+                    view.open_transfers(w, cx);
+                }
+            }) {
+                eprintln!("[传输] 无法处理重新上传确认：{error}");
+            }
+        })
+        .detach();
+    }
+
     fn retry_transfers(&mut self, ids: &[TransferId], cx: &mut Context<Self>) {
-        let accepted = match self.engine.retry_failed(ids) {
+        let result = self.engine.retry_failed(ids);
+        self.show_retry_result(result, cx);
+    }
+
+    fn show_retry_result(
+        &mut self,
+        result: Result<Vec<TransferId>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let accepted = match result {
             Ok(accepted) => accepted,
             Err(error) => {
                 self.transfer_error(error);

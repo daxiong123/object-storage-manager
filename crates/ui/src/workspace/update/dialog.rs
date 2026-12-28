@@ -656,6 +656,7 @@ mod tests {
     #[test]
     fn github_destinations_distinguish_installed_and_prepared_versions() {
         assert!(!github_target("1.1.0-rc.1"));
+        assert!(!github_target("1.1.0-rc.2"));
         assert!(github_target("1.1.0"));
         assert!(github_target("1.0.0"));
         let state = UpdateState::Ready {

@@ -2,7 +2,7 @@ use super::*;
 use gpui::Modifiers;
 use model::{Row, project};
 
-fn item(id: u64, batch: &str, state: TransferState) -> TransferTask {
+pub(super) fn item(id: u64, batch: &str, state: TransferState) -> TransferTask {
     let name = format!("image-{id:02}.jpg");
     TransferTask {
         id: TransferId(id),
@@ -17,6 +17,8 @@ fn item(id: u64, batch: &str, state: TransferState) -> TransferTask {
         state,
         retry_of: None,
         retry_status: None,
+        interrupted: None,
+        source_issue: false,
         retryable: state == TransferState::Failed,
         committing: false,
         is_text_save: false,
@@ -255,6 +257,19 @@ fn partial_progress_ignores_paused_bytes_and_preserves_selection(cx: &mut gpui::
             total: None
         }]
     ));
+    tasks[1].state = TransferState::Queued;
+    tasks[1].bytes_done = 90_000;
+    panel.update(&tasks);
+    assert_eq!(
+        panel.activity.progress(),
+        None,
+        "排队中断记录不计入本次进度"
+    );
+    tasks.push(item(23, "E", TransferState::Queued));
+    panel.update(&tasks);
+    assert_eq!(panel.activity.progress(), None);
+    tasks.pop();
+    tasks[1].state = TransferState::Paused;
     tasks[0].committing = true;
     tasks[2].state = TransferState::Completed;
     panel.update(&tasks);
@@ -431,4 +446,136 @@ fn restored_issues_without_details_do_not_show_empty_disclosures(cx: &mut gpui::
             }
         ]
     );
+}
+
+#[gpui::test]
+fn source_issue_requires_explicit_confirmation_and_escape_returns_to_panel(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::init(cx);
+    });
+    let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+    let (workspace, cx) = cx.add_window_view(|_, cx| WorkspaceView::for_test(services, cx));
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        workspace.update(cx, |view, cx| {
+            let mut failed = item(1, "source", TransferState::Failed);
+            failed.kind = TransferKind::Upload {
+                account_id: "test".into(),
+                bucket: "sample".into(),
+                key: "target.zip".into(),
+                source: std::env::current_exe().unwrap(),
+            };
+            failed.source_issue = true;
+            assert!(!model::may_retry(&failed));
+            assert!(model::may_resubmit(&failed));
+            view.settings.max_upload_size_mb = 0;
+            view.transfers = vec![failed.clone()];
+            view.transfer_panel.update(&view.transfers);
+            view.open_transfers(w, cx);
+            view.confirm_resubmit_upload(failed, w, cx);
+        });
+        _ = w.draw(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        _ = w.draw(cx);
+        let view = workspace.read(cx);
+        let prompt = view.pending_prompt.as_ref().unwrap();
+        assert_eq!(prompt.id.as_ref(), "resubmit-upload");
+        assert!(
+            prompt
+                .note
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("sample/target.zip")
+        );
+        assert_eq!(prompt.cancel_index, 0);
+        assert!(!view.transfers_expanded);
+        assert!(view.engine.snapshot().is_empty());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    workspace.read_with(cx, |view, _| {
+        assert!(view.pending_prompt.is_none());
+        assert!(view.transfers_expanded);
+        assert!(view.engine.snapshot().is_empty());
+        assert_eq!(view.transfers.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn clear_records_removes_only_finished_groups_and_waits_for_history_writes(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::init(cx);
+    });
+    let storage = tempfile::tempdir().unwrap();
+    let db = storage.path().join("clear.sqlite");
+    object_storage_persistence::AccountRepository::open(&db)
+        .unwrap()
+        .insert(&Account {
+            id: "test".into(),
+            name: "local".into(),
+            provider: ProviderKind::Tencent,
+            access_key: "synthetic".into(),
+            created_at_millis: 1,
+        })
+        .unwrap();
+    let services = Arc::new(AppServices::open_at(&db).unwrap());
+    let (workspace, cx) = cx.add_window_view(|_, cx| WorkspaceView::for_test(services, cx));
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        workspace.update(cx, |view, cx| {
+            view.engine.suspend_all();
+            let gone = view
+                .engine
+                .enqueue_download("test", "b", "cancelled", "x".into(), "file")
+                .unwrap();
+            let paused = view
+                .engine
+                .enqueue_download("test", "b", "paused", "y".into(), "file")
+                .unwrap();
+            assert!(view.engine.cancel(gone));
+            assert!(view.engine.pause(paused));
+            view.consume_transfers(cx);
+            view.open_transfers(w, cx);
+            view.transfer_panel.more = true;
+            assert_eq!(view.transfer_panel.groups.len(), 2);
+        });
+        _ = w.draw(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        workspace.update(cx, |view, cx| {
+            let history = view.services.transfer_history().unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].counts.cancelled, 1);
+            // 第二次结算尚未完成后台写入就清除，清除必须排在保存之后。
+            let last = view
+                .engine
+                .enqueue_download("test", "b", "last", "z".into(), "last")
+                .unwrap();
+            view.engine.cancel(last);
+            view.clear_ended(None, cx);
+            assert!(!view.transfer_panel.more);
+            assert_eq!(view.transfers.len(), 1);
+            assert_eq!(view.transfers[0].state, TransferState::Paused);
+            assert_eq!(view.transfer_panel.groups.len(), 1);
+        });
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |view, _| {
+        assert!(
+            view.transfer_panel.message.is_none(),
+            "{:?}",
+            view.transfer_panel.message
+        );
+        assert!(view.services.transfer_history().unwrap().is_empty());
+    });
 }

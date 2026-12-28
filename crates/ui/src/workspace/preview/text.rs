@@ -1267,6 +1267,8 @@ mod tests {
             batch_id: "preview-test".into(),
             retry_of: None,
             retry_status: None,
+            interrupted: None,
+            source_issue: false,
             retryable: false,
             committing: false,
             is_text_save: true,

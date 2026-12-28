@@ -444,6 +444,27 @@ impl AccountRepository {
         .map_err(sql("读取传输摘要"))
     }
 
+    pub fn clear_transfer_batches(&self, batch_ids: &[String]) -> Result<(), PersistenceError> {
+        if batch_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(sql("开启清除指定传输摘要事务"))?;
+        for batch_id in batch_ids {
+            tx.execute(
+                "DELETE FROM retry_fixes WHERE source_id=?1 OR child_id=?1",
+                [batch_id],
+            )
+            .map_err(sql("清除指定摘要的重试更正"))?;
+            tx.execute("DELETE FROM transfer_history WHERE batch_id=?1", [batch_id])
+                .map_err(sql("清除指定传输摘要"))?;
+        }
+        tx.commit().map_err(sql("提交清除指定传输摘要事务"))?;
+        Ok(())
+    }
+
     pub fn clear_completed_history(&self, cutoff: i64) -> Result<(), PersistenceError> {
         delete_successes(&self.conn, cutoff)?;
         self.cleared_through
@@ -739,6 +760,138 @@ mod tests {
             assert_eq!(result[0].completed, 3);
             assert_eq!(result[0].failed, 1);
         }
+    }
+
+    #[test]
+    fn clear_transfer_batches_removes_only_selected_history_and_related_retry_fixes() {
+        let repo = history_repo();
+        let mut failed = summary("failed", 10);
+        failed.completed = 0;
+        failed.failed = 2;
+        let mut cancelled = summary("cancelled", 11);
+        cancelled.completed = 0;
+        cancelled.cancelled = 1;
+        let success = summary("success", 12);
+        let mut unrelated = summary("unrelated", 13);
+        unrelated.failed = 1;
+        for entry in [&failed, &cancelled, &success, &unrelated] {
+            repo.save_transfer_summary(entry, &[], 0, 20).unwrap();
+        }
+        for (source, child) in [
+            ("failed", "child-of-failed"),
+            ("unrelated", "cancelled"),
+            ("unrelated", "other-child"),
+        ] {
+            repo.conn
+                .execute(
+                    "INSERT INTO retry_fixes
+                     (account_id, source_id, child_id, successes, finished_at_millis)
+                     VALUES ('acc-1', ?1, ?2, 1, 15)",
+                    params![source, child],
+                )
+                .unwrap();
+        }
+        repo.replace_transfers(&[sample("pending", "paused")])
+            .unwrap();
+
+        repo.clear_transfer_batches(&["failed".into(), "cancelled".into()])
+            .unwrap();
+
+        let history = repo.transfer_history(20).unwrap();
+        let ids: Vec<&str> = history.iter().map(|h| h.batch_id.as_str()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&"success"));
+        assert!(ids.contains(&"unrelated"));
+
+        let mut stmt = repo
+            .conn
+            .prepare("SELECT source_id, child_id FROM retry_fixes ORDER BY source_id, child_id")
+            .unwrap();
+        let fixes = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        drop(stmt);
+        assert_eq!(fixes, vec![("unrelated".into(), "other-child".into())]);
+        assert_eq!(repo.list_transfers().unwrap().len(), 1);
+        assert!(repo.get("acc-1").unwrap().is_some());
+
+        // 重复清理同一组 ID（含重复项）保持幂等。
+        repo.clear_transfer_batches(&["failed".into(), "cancelled".into(), "failed".into()])
+            .unwrap();
+        assert_eq!(repo.transfer_history(20).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn clear_transfer_batches_empty_is_a_noop() {
+        let repo = history_repo();
+        let mut failed = summary("failed", 10);
+        failed.completed = 0;
+        failed.failed = 1;
+        repo.save_transfer_summary(&failed, &[], 0, 20).unwrap();
+        repo.conn
+            .execute(
+                "INSERT INTO retry_fixes
+                 (account_id, source_id, child_id, successes, finished_at_millis)
+                 VALUES ('acc-1', 'failed', 'child', 1, 15)",
+                [],
+            )
+            .unwrap();
+
+        repo.clear_transfer_batches(&[]).unwrap();
+
+        assert_eq!(repo.transfer_history(20).unwrap().len(), 1);
+        let fixes: i64 = repo
+            .conn
+            .query_row("SELECT COUNT(*) FROM retry_fixes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fixes, 1);
+        assert!(repo.conn.is_autocommit());
+    }
+
+    #[test]
+    fn clear_transfer_batches_rolls_back_on_error() {
+        let repo = history_repo();
+        let mut failed = summary("failed", 10);
+        failed.completed = 0;
+        failed.failed = 1;
+        let mut cancelled = summary("cancelled", 11);
+        cancelled.completed = 0;
+        cancelled.cancelled = 1;
+        repo.save_transfer_summary(&failed, &[], 0, 20).unwrap();
+        repo.save_transfer_summary(&cancelled, &[], 0, 20).unwrap();
+        repo.conn
+            .execute(
+                "INSERT INTO retry_fixes
+                 (account_id, source_id, child_id, successes, finished_at_millis)
+                 VALUES ('acc-1', 'failed', 'child', 1, 15)",
+                [],
+            )
+            .unwrap();
+        repo.conn
+            .execute_batch(
+                "CREATE TRIGGER reject_cancelled_delete
+                 BEFORE DELETE ON transfer_history
+                 WHEN OLD.batch_id='cancelled'
+                 BEGIN SELECT RAISE(ABORT, 'forced failure'); END;",
+            )
+            .unwrap();
+
+        assert!(
+            repo.clear_transfer_batches(&["failed".into(), "cancelled".into()])
+                .is_err()
+        );
+
+        assert_eq!(repo.transfer_history(20).unwrap().len(), 2);
+        let fixes: i64 = repo
+            .conn
+            .query_row("SELECT COUNT(*) FROM retry_fixes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fixes, 1);
+        assert!(repo.conn.is_autocommit());
     }
 
     #[test]

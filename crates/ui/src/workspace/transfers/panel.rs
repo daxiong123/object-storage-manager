@@ -45,22 +45,44 @@ fn state_color(state: TransferState, c: AppColors) -> Hsla {
     }
 }
 
+fn byte_progress(done: u64, total: u64) -> String {
+    format!(
+        "{} / {} · {:.0}%",
+        format_size(done),
+        format_size(total),
+        100. * done.min(total) as f64 / total as f64
+    )
+}
+
 fn task_size(task: &TransferTask) -> Option<String> {
     match task.state {
-        TransferState::Running if task.bytes_total.is_some_and(|n| n > 0) => {
+        state if state.is_active() && task.bytes_total.is_some_and(|n| n > 0) => {
             let total = task.bytes_total.expect("已知大小");
-            Some(format!(
-                "{} / {} · {:.0}%",
-                format_size(task.bytes_done),
-                format_size(total),
-                100. * task.bytes_done.min(total) as f64 / total as f64
-            ))
+            Some(byte_progress(task.bytes_done, total))
         }
         TransferState::Completed => Some(format_size(task.bytes_done)),
         _ => task
             .bytes_total
             .map(format_size)
             .or_else(|| (task.bytes_done > 0).then(|| format_size(task.bytes_done))),
+    }
+}
+
+fn restart_hint(task: &TransferTask) -> Option<String> {
+    let previous = task.interrupted?;
+    let op = direction(task.kind.op());
+    match task.state {
+        TransferState::Running if !task.committing => {
+            let last = match previous.total {
+                Some(total) if total > 0 => byte_progress(previous.done, total),
+                _ => format_size(previous.done),
+            };
+            Some(format!("本次从头{op} · 上次中断于 {last}"))
+        }
+        TransferState::Paused | TransferState::Waiting | TransferState::Queued => {
+            Some(format!("继续时将从头{op}"))
+        }
+        _ => None,
     }
 }
 
@@ -366,6 +388,10 @@ impl WorkspaceView {
             .child(card);
         if let Some(focus) = panel.menu_focus.as_ref() {
             let can_clear = panel.groups.iter().any(Group::has_success);
+            let can_clear_ended = !panel.restoring
+                && panel.restore_error.is_none()
+                && !self.exit_busy
+                && panel.groups.iter().any(|group| group.active.is_empty());
             let menu = ui::menu::popup_with_width(theme, px(152.))
                 .absolute()
                 .right(px(54.))
@@ -396,6 +422,14 @@ impl WorkspaceView {
                         .justify_start()
                         .disabled(!can_clear)
                         .on_click(cx.listener(|this, _, _, cx| this.clear_successes(cx))),
+                )
+                .child(
+                    ui::btn_ghost_sm(cx, "clear-ended", "清除已结束记录")
+                        .w_full()
+                        .justify_start()
+                        .tooltip("清除已结束批次的成功、失败、跳过与取消记录，不删除文件")
+                        .disabled(!can_clear_ended)
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_ended(None, cx))),
                 );
             layer = layer.child(
                 div()
@@ -565,6 +599,22 @@ impl WorkspaceView {
                 )),
             );
         }
+        if group.active.is_empty() && !group.success_only() {
+            let batch_id = group.id.clone();
+            sub = sub.child(
+                ui::icon_button_sm(
+                    ("clear-batch", ix),
+                    Icon::new(IconName::Close),
+                    "清除此批记录，不删除文件",
+                )
+                .disabled(
+                    self.transfer_panel.restoring
+                        || self.transfer_panel.restore_error.is_some()
+                        || self.exit_busy,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.clear_ended(Some(&batch_id), cx))),
+            );
+        }
         row = row.child(sub);
         let prior = if group.history() {
             group.counts
@@ -688,6 +738,15 @@ impl WorkspaceView {
                         this.consume_transfers(cx);
                     })),
                 );
+        } else if model::may_resubmit(task) {
+            let task = task.clone();
+            row = row.child(
+                ui::btn_secondary_sm(cx, ("resubmit-upload", id.0), "重新上传…")
+                    .tooltip("核对当前文件后，重新上传到原目标")
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.confirm_resubmit_upload(task.clone(), w, cx)
+                    })),
+            );
         } else if may_retry(task) {
             row = row.child(
                 ui::btn_secondary_sm(cx, ("retry-transfer", id.0), "重试")
@@ -717,8 +776,36 @@ impl WorkspaceView {
                 )),
             );
         }
+        if !nested && task.state.is_finished() && task.state != TransferState::Completed {
+            row = row.child(
+                ui::icon_button_sm(
+                    ("clear-record", id.0),
+                    Icon::new(IconName::Close),
+                    "清除记录，不删除文件",
+                )
+                .disabled(
+                    self.transfer_panel.restoring
+                        || self.transfer_panel.restore_error.is_some()
+                        || self.exit_busy,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let batch = this
+                        .transfer_panel
+                        .groups
+                        .iter()
+                        .find(|g| {
+                            g.total() == 1
+                                && g.members.iter().any(|&ix| this.transfers[ix].id == id)
+                        })
+                        .map(|g| g.id.clone());
+                    if let Some(batch) = batch {
+                        this.clear_ended(Some(&batch), cx);
+                    }
+                })),
+            );
+        }
         block = block.child(row);
-        if task.state == TransferState::Running
+        if task.state.is_active()
             && let Some(total) = task.bytes_total
             && total > 0
         {
@@ -736,6 +823,15 @@ impl WorkspaceView {
                             .bg(c.accent)
                             .w(gpui::relative(ratio)),
                     ),
+            );
+        }
+        if let Some(hint) = restart_hint(task) {
+            block = block.child(
+                div()
+                    .ml(px(22.))
+                    .text_color(c.muted_foreground)
+                    .text_size(tokens::text(11.))
+                    .child(hint),
             );
         }
         if let Some(error) = &task.error {
@@ -771,6 +867,23 @@ impl WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_positions_and_restarts_distinguish_old_and_new_attempts() {
+        let mut task = super::super::tests::item(7, "demo", TransferState::Paused);
+        task.interrupted = Some(object_storage_transfer::InterruptedProgress {
+            done: 34,
+            total: Some(100),
+        });
+        assert!(task_size(&task).unwrap().contains("34%"));
+        assert_eq!(restart_hint(&task).as_deref(), Some("继续时将从头下载"));
+        task.state = TransferState::Running;
+        task.bytes_done = 2;
+        assert!(task_size(&task).unwrap().contains("2%"));
+        assert!(restart_hint(&task).unwrap().contains("34%"));
+        task.state = TransferState::Completed;
+        assert!(restart_hint(&task).is_none());
+    }
 
     #[test]
     fn request_id_and_terminal_counts_are_rendered_once() {

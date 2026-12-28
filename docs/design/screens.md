@@ -72,10 +72,10 @@ Tab 在面板内循环。再次点入口、点关闭、Esc 或点外部可收起
 
 | 场景 | 预期结果 |
 | --- | --- |
-| [空列表](components.html?scene=empty#main-window) | 标题「传输」，提供「全部 / 需处理」、更多和关闭。空态显示「暂无传输」，切到「需处理」时显示「没有需要处理的传输」，此时收起再打开回到「全部」。更多包含暂停全部、继续全部与清除成功项，暂不可用的操作置灰 |
+| [空列表](components.html?scene=empty#main-window) | 标题「传输」，提供「全部 / 需处理」、更多和关闭。空态显示「暂无传输」，切到「需处理」时显示「没有需要处理的传输」，此时收起再打开回到「全部」。更多包含暂停全部、继续全部、清除成功项和清除已结束记录。后者包含失败、跳过、取消及成功记录，按完整批次清理，永不取消活动任务或删除本地和云端文件。不可用的操作置灰 |
 | [单项完成](components.html?scene=one#main-window) | 单文件直接显示方向、名称、一次大小和结果。仅活动任务提供进度及相应的暂停、继续或取消。成功下载可定位文件。完成后去掉满进度条、重复汇总与常驻清除栏 |
 | [传输中](components.html?scene=active#main-window) | 多选、文件夹、混合拖入或文本保存各自成批。多文件批次独立展开，显示方向、总数和成功、失败、跳过、取消的分类计数 |
-| [部分失败](components.html?scene=mixed#main-window) | 失败原因与 RequestId 紧贴任务换行。仅可安全重试的行提供单项或批量重试。重试沿用原行，取消后恢复原问题，清除成功项保留异常 |
+| [部分失败](components.html?scene=mixed#main-window) | 失败原因与 RequestId 紧贴任务换行。仅可安全重试的行提供单项或批量重试。重试沿用原行，取消后恢复原问题，清除成功项保留异常。已结束的异常或取消批次可单独清除。普通上传发生源文件问题时提供「重新上传…」，确认当前文件及原目标后重新核验，无权覆盖同名对象。文本保存仍回编辑器 |
 | [重启后记录](components.html?scene=history#main-window) | 历史批次仅显示[只读摘要](../subsystems/transfers.md#关闭退出与恢复)。没有明细时不显示展开、定位或重试。隐藏文件名、路径和原始报错，删除账号后移除关联记录 |
 
 ### 通知
@@ -96,7 +96,7 @@ Tab 在面板内循环。再次点入口、点关闭、Esc 或点外部可收起
 | [关闭窗口](components.html?scene=closed#main-window) | ⌘W 或红色关闭按钮隐藏窗口，传输可继续，草稿保留。Dock 或通知唤回同一窗口 |
 | [退出确认](components.html?scene=quit#main-window) | ⌘Q 或重启安装先检查任务与草稿。仅有活动任务时提供「放弃任务并退出」「取消」「暂停并退出」，默认保留任务。放弃草稿必须单独明确选择 |
 | [队列保存失败](components.html?scene=exitfail#main-window) | 保留任务并说明失败原因，允许重试。停止退出或安装 |
-| [启动恢复](components.html?scene=resume#main-window) · [包含取消项](components.html?scene=partialresume#main-window) | 只恢复未完成项。手动暂停保持暂停，原有分类计数延续，不重复执行已结束的项，也不对旧格式任务补发通知 |
+| [启动恢复](components.html?scene=resume#main-window) · [包含取消项](components.html?scene=partialresume#main-window) | 只恢复未完成项。手动暂停保持暂停，显示上次中断的字节数、已知总量与比例。单请求重新开始时标出上次中断量，进度条仅表示当前尝试，不累加重复传输的字节。原有分类计数延续，不重复执行已结束的项，也不对旧格式任务补发通知 |
 
 ## 3.12 预览与编辑
 

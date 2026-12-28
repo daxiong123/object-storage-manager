@@ -719,24 +719,32 @@ impl WorkspaceView {
                             let progress = request.progress.clone();
                             let source = request.dest.clone();
                             request.progress.begin_io()?;
-                            provider
+                            let started = std::time::Instant::now();
+                            let result = provider
                                 .upload_open_file(
                                     &request.bucket,
                                     &request.key,
                                     file,
                                     !request.is_text_save,
                                     Some(cb),
-                                    Arc::new(move |metadata| {
-                                        progress.validate_upload_source(metadata)?;
-                                        let current = std::fs::symlink_metadata(&source)
-                                            .map_err(|e| format!("提交前无法核对源文件：{e}"))?;
-                                        progress.validate_upload_source(&current)?;
-                                        progress.begin_upload_commit()
+                                    Arc::new(move |identity| {
+                                        progress.validate_upload_handle(identity)?;
+                                        identity.verify_path(&source).map_err(|reason| {
+                                            format!("提交前无法核对源文件：{reason}，请核对后重新提交")
+                                        })?;
+                                        progress.begin_upload_commit()?;
+                                        if started.elapsed().as_secs() >= 1 {
+                                            eprintln!("[transfer] event=upload_last_chunk attempt={progress:?} bytes={} elapsed_ms={}",
+                                                identity.len(), started.elapsed().as_millis());
+                                        }
+                                        Ok(())
                                     }),
                                 )
                                 .await
                                 .map_err(|e| {
-                                    if !request.is_text_save
+                                    if matches!(e, object_storage_core::StorageError::Io(_)) {
+                                        request.progress.mark_upload_source_issue();
+                                    } else if !request.is_text_save
                                         && matches!(
                                             e,
                                             object_storage_core::StorageError::Network(_)
@@ -746,7 +754,16 @@ impl WorkspaceView {
                                         request.progress.mark_retryable();
                                     }
                                     e.to_string()
-                                })
+                                });
+                            if result.is_err() || started.elapsed().as_secs() >= 1 {
+                                eprintln!(
+                                    "[transfer] event=upload_finished attempt={:?} ok={} elapsed_ms={}",
+                                    request.progress,
+                                    result.is_ok(),
+                                    started.elapsed().as_millis()
+                                );
+                            }
+                            result
                         }
                     }
                 })

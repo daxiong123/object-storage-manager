@@ -1970,6 +1970,9 @@ button:not(:disabled){-webkit-tap-highlight-color:transparent}
 .batch{padding:4px 0}
 .batch-toggle{display:flex;align-items:center;width:calc(100% - 12px);margin:1px 6px 0;gap:7px;height:33px;padding:0 9px;color:var(--fg);border-radius:6px;cursor:pointer;font-size:13px;font-weight:550}
 .batch-toggle:hover{background:var(--hover)}
+.batch-head{display:flex;align-items:center;padding-right:8px}
+.batch-head .batch-toggle{flex:1;width:auto;min-width:0}
+.batch-head .batch-clear{flex:none;margin-top:1px}
 .batch-toggle>.ic{color:var(--fg-2)}
 .batch-toggle .metrics{margin-left:auto;color:var(--fg-2);font-weight:400;font-size:12px;white-space:nowrap}
 .metrics em{color:var(--danger);font-style:normal}
@@ -1981,6 +1984,7 @@ button:not(:disabled){-webkit-tap-highlight-color:transparent}
 .item .tools .icon-btn,.tp-header .icon-btn{width:24px;height:24px}
 .item .tools .cancel:hover{background:var(--danger-soft);color:var(--danger)}
 .item .filemeta{display:flex;grid-column:2/-1;align-items:center;justify-content:space-between;font-size:11.5px;line-height:17px;color:var(--fg-2);margin-top:3px}
+.item .attempt-note{grid-column:2/-1;margin:2px 4px 0 0;font-size:11.5px;line-height:17px;color:var(--fg-2);overflow-wrap:anywhere}
 .item .meter{height:4px;overflow:hidden;border-radius:3px;background:var(--surface-inset);grid-column:2/-1;margin:6px 4px 0 0}
 .item .meter i{display:block;background:var(--accent);height:100%;border-radius:inherit;transition:width 140ms linear}
 .item.paused .meter i{background:var(--fg-3)}
@@ -4336,6 +4340,10 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
   const batch=(direction,items,expanded=true)=>({id:'b'+(++seq),direction,items,expanded,original:items.length,runMs:items.some(t=>t.state==='run'&&t.p>=30)?43000:0,example:!items.some(active)});
   const active=t=>t.state==='run'||t.state==='pause', problem=t=>['error','skip'].includes(t.state);
   const all=()=>groups.flatMap(b=>b.items),find=id=>all().find(t=>t.id===id);
+  const linkedActive=b=>b.items.some(t=>t.link&&active(find(t.link)||{}));
+  const batchEnded=b=>!b.items.some(active)&&!linkedActive(b);
+  const batchHasIssue=b=>b.items.some(t=>problem(t)||t.state==='cancel');
+  const canClearBatchRecord=b=>batchEnded(b)&&batchHasIssue(b);
   const sum=(a,p)=>a.reduce((n,r)=>n+p(r),0);
   const toMB=t=>parseFloat(t.size)*(/GB/.test(t.size)?1024:/KB/.test(t.size)?1/1024:/ B$/.test(t.size)?1/1048576:1);
   const qty=(n,s)=>n?`${n} ${s}`:'';
@@ -4348,6 +4356,8 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
       make('product-assets.zip','86.2 MB','error',0,{retry:true,reason:'连接超时，文件未保存。'}),
       make('brand-guidelines.pdf','12.6 MB','error',0,{reason:'当前账号没有读取权限，请检查空间授权。',code:'HTTP 403 · RequestId 65F0A9C2-4F0E-4B6C'}),
       one(),make('cover@2x.png','2.4 MB')
+    ]),batch('上传',[
+      make('design-system.fig','18.6 MB','error',0,{reupload:true,sourcePath:'~/Documents/设计稿/design-system.fig',targetPath:'report-history-version/assets/exports/design-system.fig',reason:'源文件在读取期间发生变化，请确认当前文件和目标后重新上传。'})
     ])];
     return [batch('下载',[
       make('intro-film.mov','186.4 MB','run',64,{speed:.27}),
@@ -4359,28 +4369,41 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
   function fileRow(t,b){
     const label=esc(t.name), cls=active(t)?'active':problem(t)?t.state:t.state==='retried'?'retried':t.state==='cancel'?'cancelled':'finished';
     const paused=t.state==='pause', pct=Math.floor(t.p);
+    const single=b.original===1&&!b.folder&&!b.source;
+    const rowClear=batchEnded(b)&&single&&(problem(t)||t.state==='cancel')?btn('remove','x','清除记录（不删除文件）',t.id):'';
     let tools='',sub='';
     if(active(t)){
       tools=btn(paused?'resume':'pause',paused?'circle-play':'circle-pause',(paused?'继续 ':'暂停 ')+t.name,t.id,'pause',16)+btn('cancel','circle-x','取消 '+t.name,t.id,'cancel',16);
       if(t.isSave)tools=status(sim.edit.state==='waiting'?'等待上传':'正在上传','plain','info');
+      const prior=paused?`<div class="attempt-note">继续时将从头${b.direction}</div>`:
+        t.lastInterrupted?`<div class="attempt-note">本次从头${b.direction} · 上次中断于 ${esc(t.lastInterrupted.amount)} · ${t.lastInterrupted.pct}%</div>`:'';
       sub=`<div class="meter" role="progressbar" aria-label="${label}" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${t.p}%"></i></div>
-        <div class="filemeta"><span class="bytes">${amount(t)}</span><span class="percent">${paused?'已暂停 · ':''}${pct}%</span></div>`;
+        <div class="filemeta"><span class="bytes">${amount(t)}</span><span class="percent">${paused?'已暂停 · ':''}${pct}%</span></div>${prior}`;
     }else if(t.state==='retried'){
       const linked=find(t.link);
       tools=linked&&active(linked)?status('正在重试','plain','info'):linked?.state==='cancel'?status('重试已取消','plain',''):linked?.state==='done'||t.retryDone?status('重试成功','success','ok'):status('已发起重试','plain','');
     }else if(problem(t)){
-      tools=status(t.state==='skip'?'已跳过':'失败',t.state==='skip'?'warn':'bad',t.state==='skip'?'warn':'err')+(t.editFailure?button('edit-again','查看草稿','secondary sm'):t.retry?`<button class="btn secondary sm retry" data-act="retry" data-id="${t.id}">重试</button>`:btn('remove','x','移除这条记录',t.id));
+      const action=t.editFailure?button('edit-again','查看草稿','secondary sm'):t.reupload?button('reupload-open','重新上传…','secondary sm','',`data-id="${t.id}"`):t.retry?`<button class="btn secondary sm retry" data-act="retry" data-id="${t.id}">重试</button>`:'';
+      tools=status(t.state==='skip'?'已跳过':'失败',t.state==='skip'?'warn':'bad',t.state==='skip'?'warn':'err')+action+rowClear;
       sub=`<div class="tp-err-line">${esc(t.reason)}${t.code?'<code>'+esc(t.code)+'</code>':''}</div>`;
     }else if(t.state==='cancel'){
-      tools=status('已取消','plain','')+btn('remove','x','移除这条记录',t.id);
+      tools=status('已取消','plain','')+rowClear;
     }else{
       tools=`<span class="filesize">${esc(t.size)}</span>`+status('已完成','success','ok')+(b.direction==='下载'?btn('reveal','search','在 Finder 中显示',t.id,'reveal'):'');
     }
-    return `<div class="item ${cls} ${paused?'paused':''}" data-item="${t.id}">${b.original===1&&!b.folder&&!b.source?`<span class="single-direction" title="${b.direction}" aria-label="${b.direction}">${ic(b.direction==='下载'?'download':'upload',15)}</span>`:ic(fileIcon(t.name),16)}<span class="filename" title="${esc(b.direction+' · '+t.name+(t.was?' · 原名 '+t.was:''))}">${label}</span><div class="tools">${tools}</div>${sub}</div>`;
+    return `<div class="item ${cls} ${paused?'paused':''}" data-item="${t.id}">${single?`<span class="single-direction" title="${b.direction}" aria-label="${b.direction}">${ic(b.direction==='下载'?'download':'upload',15)}</span>`:ic(fileIcon(t.name),16)}<span class="filename" title="${esc(b.direction+' · '+t.name+(t.was?' · 原名 '+t.was:''))}">${label}</span><div class="tools">${tools}</div>${sub}</div>`;
   }
   function amount(t){
     const matched=t.size.match(/([\d.]+)\s*(.+)/);
     return `${(parseFloat(matched[1])*t.p/100).toFixed(1)} / ${t.size}`;
+  }
+  function rememberInterrupted(t){
+    t.lastInterrupted={pct:Math.floor(t.p),amount:amount(t)};
+  }
+  function resumeAttempt(t){
+    if(t.state!=='pause')return;
+    rememberInterrupted(t);
+    t.p=0;t.state='run';
   }
 
   function shortResult(b){
@@ -4399,12 +4422,13 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
     if(!visible.length)return '';
     const single=b.original===1&&!b.folder&&!b.source,expanded=single||b.expanded;
     const lbl=b.folder?esc(b.folder):`${b.source?'重试 · ':''}${b.direction} ${b.original} 项`;
-    const head=single?'':`<button class="batch-toggle" data-act="expand" data-id="${b.id}" aria-expanded="${expanded}">${ic(expanded?'chevron-down':'chevron-right',14)}${ic(b.folder?'folder':b.direction==='下载'?'download':'upload',14)}<span class="batch-label">${lbl}</span><span class="metrics">${shortResult(b)}</span></button>`;
+    const toggle=single?'':`<button class="batch-toggle" data-act="expand" data-id="${b.id}" aria-expanded="${expanded}">${ic(expanded?'chevron-down':'chevron-right',14)}${ic(b.folder?'folder':b.direction==='下载'?'download':'upload',14)}<span class="batch-label">${lbl}</span><span class="metrics">${shortResult(b)}</span></button>`;
+    const head=single?'':`<div class="batch-head">${toggle}${canClearBatchRecord(b)?btn('clear-batch','x','清除本批记录（不删除文件）',b.id,'batch-clear'):''}</div>`;
     const retryN=visible.filter(t=>t.state==='error'&&t.retry).length;
     let bulk=retryN>1?`<div class="batch-tools"><span>仅重试网络错误</span><button data-act="retry-group" data-id="${b.id}" class="btn secondary sm">${ic('refresh',12)}重试这 ${retryN} 项</button></div>`:'';
     if(b.prior&&!filtering)bulk+='<div class="batch-tools"><span>上次 '+[qty(b.priorOK,'项成功'),qty(b.priorCancelled,'项取消'),qty(b.priorFailed,'项失败'),qty(b.priorSkipped,'项跳过')].filter(Boolean).join('、')+'，以下只列出恢复的任务。</span></div>';
     if(b.folder&&b.items.some(active))bulk+=`<div class="batch-tools"><span>保留已下载的文件</span>${button('cancel-dir','取消其余任务','ghost sm','',`data-id="${b.id}"`)}</div>`;
-    if(!filtering&&b.direction==='下载'&&!b.items.some(active)&&b.items.some(t=>t.state==='done')&&!single){
+    if(!filtering&&b.direction==='下载'&&batchEnded(b)&&b.items.some(t=>t.state==='done')&&!single){
       bulk+=`<div class="batch-tools folder-tools">${button('finder-folder','打开下载目录','text-link','folder-open',`data-id="${b.id}"`)}</div>`;
     }
     if(!filtering&&b.items.some(t=>t.state==='retried')){
@@ -4419,7 +4443,7 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
   function queueHTML(){
     const grant=sim.offer&&!filtering?`<div class="offer">${ic('bell',16)}<div><b>离开窗口后提醒我</b><p>长传输结束时，只为整批任务发一条通知。</p><div>${button('grant','开启通知','primary sm')}${button('no-offer','暂不开启','ghost sm')}</div></div></div>`:'';
     const latest=groups.map(groupView).join('');
-    const past=sim.past.length&&!filtering?`<div class="past"><div class="past-head"><b>上次会话</b><span>仅保留摘要</span></div>${sim.past.map(h=>`<div class="past-row">${ic(h.dir==='上传'?'upload':'download')}<div><b>${h.dir} ${h.n} 项</b><small>${h.time}</small></div><span>${h.ok} 项成功${h.failed?` · <em>${h.failed} 项失败</em>`:''}${h.skipped?` · ${h.skipped} 项跳过`:''}${h.cancelled?` · ${h.cancelled} 项取消`:''}</span></div>`).join('')}<p>仅本机保留 24 小时，最多 20 批。旧记录不能直接重试。</p></div>`:'';
+    const past=sim.past.length&&!filtering?`<div class="past"><div class="past-head"><b>上次会话</b><span>仅保留摘要</span></div>${sim.past.map((h,i)=>`<div class="past-row">${ic(h.dir==='上传'?'upload':'download')}<div><b>${h.dir} ${h.n} 项</b><small>${h.time}</small></div><span>${h.ok} 项成功${h.failed?` · <em>${h.failed} 项失败</em>`:''}${h.skipped?` · ${h.skipped} 项跳过`:''}${h.cancelled?` · ${h.cancelled} 项取消`:''}</span>${h.failed||h.skipped||h.cancelled?btn('clear-history','x','清除此批记录，不删除文件',i):''}</div>`).join('')}<p>仅本机保留 24 小时，最多 20 批。旧记录不能直接重试。</p></div>`:'';
     return grant+((latest+past)||emptyView());
   }
   function startRetry(rows){
@@ -4434,6 +4458,13 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
   }
 
   function cancelTask(t){
+    if(t.originalSourceIssue){
+      const original=t.originalSourceIssue;
+      delete t.originalSourceIssue;
+      delete t.lastInterrupted;
+      Object.assign(t,original);
+      return;
+    }
     t.state='cancel';
     const source=groups.find(b=>b.items.some(r=>r.link===t.id));
     if(!source)return;
@@ -4468,11 +4499,11 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
   function extraTransferAction(act,id){
     if(act==='reveal'){showFile(find(id));return true}
     if(act==='clear'){
-      sim.past=sim.past.filter(b=>b.failed||b.skipped);
+      sim.past=sim.past.filter(b=>b.failed||b.skipped||b.cancelled);
       for(const g of groups){
         for(const t of g.items)if(t.link&&find(t.link)?.state==='done')t.retryDone=true;
       }
-      for(const g of groups)if(!g.items.some(active)){
+      for(const g of groups)if(batchEnded(g)){
         const old=g.items.length;
         g.items=g.items.filter(t=>!t.retryDone);
         g.cleared=(g.cleared||0)+old-g.items.length;
@@ -4563,7 +4594,7 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
         b.runMs+=200;
         for(const t of running){
           t.p=Math.min(100,t.p+t.speed*.2);
-          if(t.p>=100){t.state='done';ended.add(b)}
+          if(t.p>=100){delete t.originalSourceIssue;t.state='done';ended.add(b)}
         }
       }
       if(ended.size){onSettlement(ended);render();$('aria-msg').textContent='有传输任务已完成'}else progress();
@@ -4589,14 +4620,16 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
     if(!tp.hidden)closePanel();else openPanel();
   }
   topBtn.addEventListener('click',togglePanel);
-  function menuRow(act,label,disabled,icon){
-    return `<button class="menu-item" data-act="${act}" ${disabled?'disabled':''}>${icon?ic(icon):''}<span class="grow">${label}</span></button>`;
+  function menuRow(act,label,disabled,icon,hint){
+    return `<button class="menu-item" data-act="${act}" ${disabled?'disabled':''}${hint?` title="${esc(hint)}"`:''}>${icon?ic(icon):''}<span class="grow">${label}</span></button>`;
   }
   function menuContents(){
     const items=all(),canPause=items.some(t=>t.state==='run'),canResume=items.some(t=>t.state==='pause');
-    const drop=sim.past.some(b=>!b.failed&&!b.skipped)||groups.some(b=>!b.items.some(active)&&b.items.some(t=>t.state==='done'));
+    const drop=sim.past.some(b=>!b.failed&&!b.skipped&&!b.cancelled)||groups.some(b=>batchEnded(b)&&b.items.some(t=>t.state==='done'));
+    const dropEnded=sim.past.length>0||groups.some(batchEnded);
     return menuRow('pause-all','暂停全部',!canPause)+menuRow('resume-all','继续全部',!canResume)+
-      '<div class="menu-sep"></div>'+menuRow('clear','清除成功项',!drop);
+      '<div class="menu-sep"></div>'+menuRow('clear','清除成功项',!drop)+
+      menuRow('clear-ended','清除已结束记录',!dropEnded,'','按批次清除成功、失败、跳过与取消记录。保留活动和暂停的批次，不删除文件。');
   }
   function buildActions(){actions.innerHTML=menuContents();injectIcons(actions);position();}
   function perform(act,id){
@@ -4616,21 +4649,41 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
     }
     if(act==='expand'&&g)g.expanded=!g.expanded;
     if(act==='pause'&&t?.state==='run')t.state='pause';
-    if(act==='resume'&&t?.state==='pause')t.state='run';
+    if(act==='resume'&&t?.state==='pause')resumeAttempt(t);
     if(act==='cancel'&&t&&active(t))cancelTask(t);
     if(act==='pause-all'||act==='resume-all'){
-      for(const row of all())if(active(row))row.state=act==='pause-all'?'pause':'run';
+      for(const row of all()){
+        if(act==='pause-all'&&row.state==='run')row.state='pause';
+        else if(act==='resume-all'&&row.state==='pause')resumeAttempt(row);
+      }
     }
     if(act==='clear'){
-      sim.past=sim.past.filter(b=>b.failed||b.skipped);
-      for(const b of groups)if(!b.items.some(active)){
+      sim.past=sim.past.filter(b=>b.failed||b.skipped||b.cancelled);
+      for(const b of groups)if(batchEnded(b)){
         b.cleared=(b.cleared||0)+b.items.filter(t=>t.state==='done').length;
         b.items=b.items.filter(t=>t.state!=='done');
       }
     }
-    if(act==='remove'&&t&&!active(t))for(const b of groups)if(b.items.includes(t)){
-      b.items=b.items.filter(r=>r!==t);b.original--;
-      if(!b.items.length)b.cleared=0;
+    if(act==='clear-ended'&&(sim.past.length||groups.some(batchEnded))){
+      sim.past=[];
+      groups=groups.filter(b=>!batchEnded(b));
+      message('已清除已结束记录，未删除本地或云端文件。');
+    }
+    if(act==='clear-history'){
+      const h=sim.past[Number(id)];
+      if(h&&(h.failed||h.skipped||h.cancelled))sim.past.splice(Number(id),1);
+    }
+    if(act==='clear-batch'&&g&&canClearBatchRecord(g)){
+      groups=groups.filter(b=>b!==g);
+      message('已清除本批记录，未删除本地或云端文件。');
+    }
+    if(act==='remove'&&t&&groups.some(b=>b.items.includes(t)&&b.original===1&&canClearBatchRecord(b))){
+      let removed=false;
+      for(const b of groups)if(b.items.includes(t)){
+        b.items=b.items.filter(r=>r!==t);b.original--;removed=true;
+        if(!b.items.length)b.cleared=0;
+      }
+      if(removed)message('已清除记录，未删除本地或云端文件。');
     }
     groups=groups.filter(b=>b.items.length);
     if(act==='retry'||act==='retry-group'){
@@ -5458,6 +5511,32 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
   }
   const whereButton=()=>button('choose-dest','另选目录…','secondary');
   const localPath=(name,dir=sim.dest||sim.dir)=>`~/${dir}/${name}`;
+  function openReupload(t){
+    if(!t||t.state!=='error'||!t.reupload||t.editFailure)return;
+    sim.reuploadId=t.id;
+    const source=t.sourcePath||`~/Documents/${t.name}`;
+    const target=t.targetPath||`report-history-version/assets/exports/${t.name}`;
+    const info=box(line('当前文件',esc(source)+' · '+esc(t.size),'file-text')+line('目标位置',esc(target),'cloud'));
+    modal('reupload','重新上传',confirmBody(`重新上传“${esc(t.name)}”？`,
+      '将重新读取当前文件并核对原目标。若目标已存在同名对象，将停止上传，不会覆盖。',
+      info,
+      button('close','取消','ghost')+button('reupload-confirm','重新上传','primary')),
+      462,'confirmation',()=>{delete sim.reuploadId;openPanel()});
+  }
+  handlers['reupload-open']=el=>{const t=find(el.dataset.id);if(t)openReupload(t)};
+  handlers['reupload-confirm']=()=>{
+    const t=sim.reuploadId&&find(sim.reuploadId);
+    delete sim.reuploadId;
+    if(!t||t.state!=='error'||!t.reupload||t.editFailure){openPanel();return}
+    t.originalSourceIssue={...t};
+    t.state='run';t.p=0;t.speed=12;t.retry=false;t.reupload=false;t.reason='';t.code='';t.seen=false;
+    const b=groups.find(g=>g.items.includes(t));
+    if(b){b.settled=false;b.expanded=true;b.runMs=0}
+    filtering=false;
+    openPanel();
+    const text='已模拟重新核对当前文件与目标，开始上传；不会覆盖同名对象。';
+    message(text);$('aria-msg').textContent=text;
+  };
   function duplicateName(n,taken=reservedFor()){
     if(!taken.has(n))return n;
     const i=n.lastIndexOf('.'),base=i<1?n:n.slice(0,i),ext=i<1?'':n.slice(i);
@@ -6023,6 +6102,10 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
       b.priorFailed=summary.failed;b.priorSkipped=summary.skipped;
       b.prior=summary.ok+summary.failed+summary.cancelled+summary.skipped;
       b.items=b.items.filter(active);b.expanded=true;b.cleared=b.priorOK;
+      for(const t of b.items)if(t.state==='run'&&t.p>0){
+        rememberInterrupted(t);
+        t.p=0;
+      }
 
     }
     sim.off='';sim.hold=false;filtering=false;off.hidden=true;win.classList.remove('offline');
