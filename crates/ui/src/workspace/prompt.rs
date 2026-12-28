@@ -205,7 +205,7 @@ impl WorkspaceView {
             h_flex()
                 .w_full()
                 .items_start()
-                .gap(px(14.))
+                .gap(tokens::pad_card())
                 .child(alert_icon(theme.mode.is_dark()))
                 .child(copy.flex_1())
         } else {
@@ -213,10 +213,8 @@ impl WorkspaceView {
         };
         let mut content = v_flex()
             .w_full()
-            .px(px(20.))
-            .pt(px(20.))
-            .pb(px(16.))
-            .gap(px(10.))
+            .p(tokens::pad_sheet())
+            .gap(tokens::gap_group())
             .child(header);
         if let Some(note) = note {
             let lines: Vec<String> = note.text.lines().map(str::to_string).collect();
@@ -227,9 +225,8 @@ impl WorkspaceView {
             content = content.child(
                 v_flex()
                     .w_full()
-                    .px(px(11.))
-                    .py(px(9.))
-                    .gap(px(5.))
+                    .p(tokens::pad_ctrl())
+                    .gap(tokens::gap_compact())
                     .rounded(px(7.))
                     .bg(bg)
                     .border_1()
@@ -253,9 +250,9 @@ impl WorkspaceView {
             .flex_wrap()
             .items_center()
             .justify_end()
-            .gap(px(8.))
-            .px(px(18.))
-            .py(px(11.))
+            .gap(tokens::gap_item())
+            .px(tokens::pad_sheet())
+            .py(tokens::pad_ctrl())
             .border_t_1()
             .border_color(c.border);
         let mut trailing = h_flex()
@@ -391,51 +388,60 @@ fn render_text_comparison(
             comparison.widest_draft,
         ),
     ];
-    h_flex().w_full().gap_3().children(columns.into_iter().map(
-        |(id, label, lines, other, widest)| {
-            let mono = mono.clone();
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(tokens::body())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(label),
-                )
-                .child(
-                    gpui::uniform_list(id, lines.len().max(other.len()), move |range, _, _| {
-                        range
-                            .map(|index| {
-                                let line = lines.get(index);
-                                let changed = line != other.get(index);
-                                div()
-                                    .h(tokens::text(22.))
-                                    .line_height(tokens::text(22.))
-                                    .px(px(8.))
-                                    .text_size(tokens::label())
-                                    .font_family(mono.clone())
-                                    .text_color(colors.foreground)
-                                    .when(changed, |row| row.bg(colors.warning_soft))
-                                    .child(line.cloned().unwrap_or_default())
-                                    .whitespace_nowrap()
-                            })
-                            .collect()
-                    })
-                    .h(px(166.))
-                    .w_full()
-                    .with_horizontal_sizing_behavior(
-                        gpui::ListHorizontalSizingBehavior::Unconstrained,
-                    )
-                    .with_width_from_item(widest)
-                    .rounded(tokens::radius())
-                    .bg(colors.surface_subtle)
-                    .border_1()
-                    .border_color(colors.border),
-                )
-        },
-    ))
+    h_flex()
+        .w_full()
+        .gap(tokens::gap_group())
+        .children(
+            columns
+                .into_iter()
+                .map(|(id, label, lines, other, widest)| {
+                    let mono = mono.clone();
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(tokens::gap_item())
+                        .child(
+                            div()
+                                .text_size(tokens::body())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                        .child(
+                            gpui::uniform_list(
+                                id,
+                                lines.len().max(other.len()),
+                                move |range, _, _| {
+                                    range
+                                        .map(|index| {
+                                            let line = lines.get(index);
+                                            let changed = line != other.get(index);
+                                            div()
+                                                .h(tokens::text(22.))
+                                                .line_height(tokens::text(22.))
+                                                .px(px(8.))
+                                                .text_size(tokens::label())
+                                                .font_family(mono.clone())
+                                                .text_color(colors.foreground)
+                                                .when(changed, |row| row.bg(colors.warning_soft))
+                                                .child(line.cloned().unwrap_or_default())
+                                                .whitespace_nowrap()
+                                        })
+                                        .collect()
+                                },
+                            )
+                            .h(px(166.))
+                            .w_full()
+                            .with_horizontal_sizing_behavior(
+                                gpui::ListHorizontalSizingBehavior::Unconstrained,
+                            )
+                            .with_width_from_item(widest)
+                            .rounded(tokens::radius())
+                            .bg(colors.surface_subtle)
+                            .border_1()
+                            .border_color(colors.border),
+                        )
+                }),
+        )
 }
 
 #[cfg(test)]

@@ -134,10 +134,10 @@ impl SettingsSection {
 
     pub fn window_size(self) -> gpui::Size<gpui::Pixels> {
         let height = match self {
-            Self::General => 434.,
-            Self::Appearance => 390.,
-            Self::CodeFont => 334.,
-            Self::Transfer => 562.,
+            Self::General => 486.,
+            Self::Appearance => 418.,
+            Self::CodeFont => 358.,
+            Self::Transfer => 602.,
         };
         gpui::size(
             tokens::text(566.).max(px(540.)),
@@ -839,9 +839,9 @@ impl SettingsModal {
         h_flex()
             .w_full()
             .justify_center()
-            .gap(px(6.))
+            .gap(tokens::gap_tight())
             .flex_shrink_0()
-            .py(px(7.))
+            .py(tokens::pad_ctrl_sm())
             .border_b_1()
             .border_color(c.border)
             .children(SettingsSection::ALL.map(|section| {
@@ -863,14 +863,14 @@ impl SettingsModal {
                 .accessibility_label(section.title())
                 .aria_selected(selected)
                 .h(tokens::text(52.))
-                .px(px(10.))
+                .px(tokens::pad_ctrl())
                 .min_w(tokens::text(66.))
                 .when(selected, |b| b.bg(c.accent_soft))
                 .child(
                     v_flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(3.))
+                        .gap(tokens::gap_tight())
                         .child(
                             section
                                 .icon()
@@ -905,11 +905,11 @@ impl SettingsModal {
         let second = rows.split_off(split);
         v_flex()
             .id(("settings-page", section as usize))
-            .gap(px(12.))
+            .gap(tokens::sec_md())
             .flex_1()
             .min_h_0()
-            .px(px(20.))
-            .py(px(14.))
+            .px(tokens::pad_sheet())
+            .py(tokens::pad_card())
             .overflow_y_scroll()
             .children(
                 [rows, second]
@@ -946,7 +946,7 @@ impl SettingsModal {
                     "签名链接有效期",
                     Some("适用于新复制的签名链接。"),
                     h_flex()
-                        .gap_2()
+                        .gap(tokens::gap_item())
                         .child(field_input(Input::new(&self.ttl)))
                         .child("秒"),
                     theme,
@@ -957,7 +957,7 @@ impl SettingsModal {
                     "自动清除剪贴板",
                     Some("复制签名链接后计时，0 表示不清除。"),
                     h_flex()
-                        .gap_2()
+                        .gap(tokens::gap_item())
                         .child(field_input(Input::new(&self.clipboard)))
                         .child("秒"),
                     theme,
@@ -1051,7 +1051,7 @@ impl SettingsModal {
         ];
         h_flex()
             .items_start()
-            .gap(px(12.))
+            .gap(tokens::sec_md())
             .children(options.map(|(mode, label, id)| {
                 let selected = self.appearance_mode == mode;
                 let mut thumb = div()
@@ -1103,20 +1103,24 @@ impl SettingsModal {
                     .aria_selected(selected)
                     .w(px(92.))
                     .h(px(88.))
-                    .p_0()
+                    .p(px(0.))
                     .border_0()
                     .on_click(cx.listener(move |this, _, _, cx| this.set_appearance_mode(mode, cx)))
                     .child(
-                        v_flex().items_center().gap(px(6.)).child(thumb).child(
-                            div()
-                                .text_size(tokens::label())
-                                .when(selected, |el| {
-                                    el.text_color(c.foreground)
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                })
-                                .when(!selected, |el| el.text_color(c.muted_foreground))
-                                .child(label),
-                        ),
+                        v_flex()
+                            .items_center()
+                            .gap(tokens::gap_compact())
+                            .child(thumb)
+                            .child(
+                                div()
+                                    .text_size(tokens::label())
+                                    .when(selected, |el| {
+                                        el.text_color(c.foreground)
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                    })
+                                    .when(!selected, |el| el.text_color(c.muted_foreground))
+                                    .child(label),
+                            ),
                     )
             }))
             .into_any_element()
@@ -1160,8 +1164,8 @@ impl SettingsModal {
                 ))
                 .into_any_element(),
             div()
-                .px(px(12.))
-                .py(px(11.))
+                .px(tokens::pad_card())
+                .py(tokens::pad_ctrl())
                 .font_family(font)
                 .text_size(px(size.unwrap_or(self.initial.code_font_size) as f32))
                 .child(if size.is_some() {
@@ -1188,8 +1192,8 @@ impl SettingsModal {
         h_flex()
             .w_full()
             .max_w(tokens::text(CONTROL_WIDTH))
-            .p(px(2.))
-            .gap(px(2.))
+            .p(tokens::pad_slot())
+            .gap(tokens::gap_micro())
             .rounded(px(8.))
             .bg(c.surface_inset)
             .border_1()
@@ -1230,7 +1234,7 @@ impl SettingsModal {
                     } else {
                         54.
                     }))
-                    .px(px(4.))
+                    .px(tokens::pad_menu())
                     .rounded(px(6.))
                     .border_0();
                 if selected {
@@ -1286,15 +1290,15 @@ impl SettingsModal {
                     "默认下载目录",
                     Some("下载时先确认使用该目录，仍可另存。"),
                     v_flex()
-                        .gap_2()
+                        .gap(tokens::gap_item())
                         .child(
                             // 目录框：只读展示，宽度随页面（上限 400）
                             h_flex()
                                 .w_full()
                                 .max_w(tokens::text(400.))
                                 .h(tokens::text(32.))
-                                .px_2p5()
-                                .gap_2()
+                                .px(tokens::pad_ctrl_sm())
+                                .gap(tokens::gap_item())
                                 .rounded(tokens::radius())
                                 .bg(theme.sidebar)
                                 .border_1()
@@ -1308,7 +1312,7 @@ impl SettingsModal {
                         )
                         .child(
                             h_flex()
-                                .gap_1p5()
+                                .gap(tokens::gap_compact())
                                 .child(
                                     Button::new("settings-pick-download-dir")
                                         .track_focus(&self.directory_focus)
@@ -1339,7 +1343,7 @@ impl SettingsModal {
                     "传输通知",
                     Some("每批累计传输满 30 秒，结束时窗口不在前台才提醒。"),
                     v_flex()
-                        .gap_2()
+                        .gap(tokens::gap_item())
                         .child(self.render_notification_mode_picker(theme, cx)),
                     theme,
                 ))
@@ -1349,11 +1353,11 @@ impl SettingsModal {
                     "系统通知授权",
                     Some("获得授权后仅显示方向和数量。"),
                     v_flex()
-                        .gap_2()
+                        .gap(tokens::gap_item())
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(tokens::gap_compact())
                                 .child(ui::status_dot(status_color))
                                 .child(
                                     div()
@@ -1416,7 +1420,7 @@ impl SettingsModal {
             )
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(tokens::gap_item())
                     .child(
                         // 关闭按钮与其他表单的次操作保持一致。
                         ui::btn_ghost(cx, "settings-cancel", "关闭")
@@ -1571,8 +1575,8 @@ fn section_divider(theme: &gpui_component::Theme) -> gpui::Div {
         .border_b_1()
         .border_color(theme.border)
         .bg(theme.background)
-        .px(px(12.))
-        .py(px(9.))
+        .px(tokens::pad_card())
+        .py(tokens::pad_ctrl())
         .flex_shrink_0()
 }
 
@@ -1586,12 +1590,12 @@ fn field_row(
     h_flex()
         .w_full()
         .items_center()
-        .gap(px(10.))
+        .gap(tokens::gap_group())
         .child(
             v_flex()
                 .w(tokens::text(LABEL_WIDTH))
                 .flex_shrink_0()
-                .gap_0p5()
+                .gap(tokens::gap_micro())
                 .child(
                     div()
                         .text_size(tokens::body())

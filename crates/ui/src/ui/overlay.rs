@@ -22,7 +22,7 @@ pub(crate) fn mask(theme: &Theme) -> Div {
         .inset_0()
         .items_center()
         .justify_center()
-        .p_6()
+        .p(tokens::pad_stage())
         .bg(theme::app_colors(theme.mode).overlay)
 }
 
@@ -31,8 +31,8 @@ pub(crate) fn sheet_mask(theme: &Theme) -> Div {
     mask(theme)
         .occlude()
         .justify_start()
-        .pt(px(44.))
-        .pb(px(12.))
+        .pt(px(tokens::CONTENT_TOPBAR_HEIGHT))
+        .pb(tokens::pad_ctrl())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }

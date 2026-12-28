@@ -1,5 +1,7 @@
 //! 单行对象重命名。输入与焦点归工作区，网络操作只在提交后发起。
 
+use gpui::Focusable as _;
+
 use super::*;
 
 /// 原名直接退出，不执行云端操作。
@@ -153,7 +155,19 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.any_overlay_open() || self.renaming_busy || self.selected_object_keys.len() > 1 {
+        let filter_focused = self
+            .search_input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            || self
+                .path_input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        if self.any_overlay_open()
+            || filter_focused
+            || self.renaming_busy
+            || self.selected_object_keys.len() > 1
+        {
             return;
         }
         let Some(object) = self.selected_cloud_object() else {
@@ -185,7 +199,12 @@ impl WorkspaceView {
                     return;
                 }
                 match event {
-                    InputEvent::PressEnter { .. } => this.commit_rename(window, cx),
+                    InputEvent::PressEnter { .. }
+                        if !super::input_is_ime_composing(input, window, cx) =>
+                    {
+                        this.commit_rename(window, cx)
+                    }
+                    InputEvent::PressEnter { .. } => {}
                     InputEvent::Change => {
                         this.rename_error =
                             rename_validation_message(key, &input.read(cx).value(), &this.entries)
@@ -328,6 +347,7 @@ impl WorkspaceView {
 
     /// 保留已加载的页和滚动位置，排序引起的位移只滚动到最近的可见位置。
     fn apply_renamed_key(&mut self, old_key: &str, new_key: &str) {
+        self.upload_sync.forget_renamed_key(old_key);
         let Some(old) = self
             .entries
             .iter()
@@ -633,5 +653,171 @@ mod tests {
         });
         cx.simulate_keystrokes("space");
         view.read_with(cx, |v, _| assert!(v.preview_overlay_open));
+    }
+
+    #[gpui::test]
+    fn ime_composition_blocks_enter_submission_across_workspace_inputs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| WorkspaceView::for_test(services, cx));
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(1024.), px(680.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.selected_account_id = Some("test".into());
+                v.selected_bucket = Some("bucket".into());
+                v.current_prefix = Some("images/".into());
+                v.entries = vec![object("images/图片.jpg"), object("images/b.jpg")];
+                v.objects_state = AsyncState::Idle;
+                v.select_object_for_row_action("images/图片.jpg");
+                v.restore_workspace_focus(window, cx);
+                cx.notify();
+            });
+            _ = window.draw(cx);
+        });
+
+        // 1. 行内重命名：IME 组合态按回车不得提交或退出编辑。
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            let editor = view.read(cx).renaming.as_ref().unwrap().1.clone();
+            editor.update(cx, |state, cx| {
+                state.set_value("new.jpg", window, cx);
+                state.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+            });
+            assert!(super::input_is_ime_composing(&editor, window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            let v = view.read(cx);
+            assert!(v.renaming.is_some(), "组合态回车不得退出重命名");
+            assert!(v.rename_error.is_none(), "组合态回车不得触发错误");
+            assert!(!v.renaming_busy, "组合态回车不得发起远端重命名");
+            // 结束组合态并恢复为同名，再按回车应正常进入提交流程（同名直接退出编辑）。
+            let editor = v.renaming.as_ref().unwrap().1.clone();
+            editor.update(cx, |state, cx| {
+                state.unmark_text(window, cx);
+                state.set_value("图片.jpg", window, cx);
+            });
+            assert!(!super::input_is_ime_composing(&editor, window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.renaming.is_none(), "退出组合态后再按回车应正常提交并退出");
+            assert!(!v.renaming_busy);
+        });
+
+        // 2. 前缀搜索框（⌘F）：组合态回车不得提交搜索，且不会冒泡触发 RenameObject。
+        cx.update(|window, cx| {
+            let search = view.read(cx).search_input.clone().unwrap();
+            search.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.replace_and_mark_text_in_range(None, "tu", None, window, cx);
+            });
+            _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.search_prefix.is_none(), "组合态回车不得提交前缀搜索");
+            assert!(v.renaming.is_none(), "搜索框聚焦时回车不得误触行内重命名");
+        });
+        // 即使非组合态，在搜索框按回车提交空搜索也不得冒泡启动行内重命名。
+        cx.update(|window, cx| {
+            let search = view.read(cx).search_input.clone().unwrap();
+            search.update(cx, |state, cx| {
+                state.unmark_text(window, cx);
+                state.set_value("", window, cx);
+            });
+            _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx).renaming.is_none(),
+                "搜索框非组合态回车同样不得冒泡触发行内重命名"
+            );
+            view.update(cx, |v, cx| v.restore_workspace_focus(window, cx));
+            _ = window.draw(cx);
+        });
+
+        // 3. 路径直达框（⌘L）：组合态回车不得跳转或关闭路径输入。
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.handle_focus_path(&FocusPath, window, cx));
+            _ = window.draw(cx);
+            let path_input = view.read(cx).path_input.clone().unwrap();
+            path_input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "docs", None, window, cx);
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            let v = view.read(cx);
+            assert!(v.path_input.is_some(), "组合态回车不得关闭路径输入框");
+            assert_eq!(v.current_prefix.as_deref(), Some("images/"));
+            let path_input = v.path_input.clone().unwrap();
+            path_input.update(cx, |state, cx| {
+                state.unmark_text(window, cx);
+                state.set_value("/bad", window, cx);
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.path_input.is_none(), "退出组合态后回车应提交路径跳转");
+            assert!(
+                v.download_message
+                    .as_ref()
+                    .is_some_and(|m| m.is_error && m.text.contains("不能以 / 开头"))
+            );
+        });
+
+        // 4. 新建目录弹层：组合态回车不得触发创建或校验报错。
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_create_folder_overlay(window, cx));
+            _ = window.draw(cx);
+            let folder_input = view.read(cx).create_folder_input.clone().unwrap();
+            folder_input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            let v = view.read(cx);
+            assert!(v.create_folder_input.is_some());
+            assert!(!v.creating_folder, "组合态回车不得发起新建目录");
+            assert!(v.create_folder_error.is_none());
+            view.update(cx, |v, cx| v.close_create_folder_overlay(window, cx));
+            _ = window.draw(cx);
+        });
+
+        // 5. 复制/移动弹层过滤框：组合态回车不得触发提交。
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.open_copy_move_overlay(crate::workspace::CopyMoveMode::Copy, window, cx);
+            });
+            _ = window.draw(cx);
+            let filter = view.read(cx).copy_move.as_ref().unwrap().filter.clone();
+            filter.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "mu", None, window, cx);
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.copy_move.is_some(), "组合态回车不得关闭复制/移动弹层");
+            assert!(!v.copy_move_busy, "组合态回车不得发起复制/移动");
+        });
     }
 }

@@ -174,6 +174,8 @@ impl WorkspaceView {
         if self.transfer_panel.restoring {
             return;
         }
+        let uploads = self.engine.drain_uploaded_objects();
+        self.observe_uploads(uploads, cx);
         let saves = self.engine.drain_terminal_saves();
         if !saves.is_empty() {
             self.observe_preview_saves(&saves, cx);

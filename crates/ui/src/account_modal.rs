@@ -396,10 +396,10 @@ impl AccountModal {
         hint: &'static str,
     ) -> impl IntoElement {
         v_flex()
-            .gap(px(5.))
+            .gap(tokens::gap_compact())
             .child(
                 h_flex()
-                    .gap(px(4.))
+                    .gap(tokens::gap_tight())
                     .items_center()
                     .child(ui::field_label(theme, label))
                     .when(optional, |this| this.child(ui::field_hint(theme, "可选"))),
@@ -413,13 +413,13 @@ impl AccountModal {
     fn render_provider_picker(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let c = theme::app_colors(theme.mode);
         v_flex()
-            .gap(px(5.))
+            .gap(tokens::gap_compact())
             .child(ui::field_label(theme, "服务商"))
             .child(
                 h_flex()
                     .w_full()
-                    .p(px(2.))
-                    .gap(px(2.))
+                    .p(tokens::pad_slot())
+                    .gap(tokens::gap_micro())
                     .rounded(px(8.))
                     .bg(c.surface_inset)
                     .border_1()
@@ -510,9 +510,9 @@ impl AccountModal {
         };
         h_flex()
             .items_start()
-            .gap(px(8.))
-            .px(px(10.))
-            .py(px(8.))
+            .gap(tokens::gap_item())
+            .px(tokens::pad_ctrl())
+            .py(tokens::pad_ctrl_sm())
             .rounded(tokens::radius())
             .border_1()
             .border_color(c.danger_border)
@@ -565,10 +565,10 @@ impl AccountModal {
         let c = theme::app_colors(theme.mode);
         v_flex()
             .w_full()
-            .px(px(20.))
-            .pt(px(20.))
-            .pb(px(16.))
-            .gap(px(10.))
+            .px(tokens::pad_sheet())
+            .pt(tokens::pad_sheet())
+            .pb(tokens::pad_card())
+            .gap(tokens::gap_group())
             .child(
                 div()
                     .text_size(tokens::title())
@@ -592,9 +592,9 @@ impl AccountModal {
         }
         h_flex()
             .items_start()
-            .gap(px(6.))
-            .px(px(11.))
-            .py(px(9.))
+            .gap(tokens::gap_compact())
+            .px(tokens::pad_ctrl())
+            .py(tokens::pad_ctrl_sm())
             .rounded(px(7.))
             .border_1()
             .border_color(c.warning_border)
@@ -694,7 +694,7 @@ impl Render for AccountModal {
             .on_action(cx.listener(Self::handle_dismiss))
             .w_full()
             .max_w(px(460.))
-            .gap_0()
+            .gap(px(0.))
             .overflow_hidden();
 
         if self.confirming_discard {
@@ -753,7 +753,7 @@ impl Render for AccountModal {
             card.child(ui::modal_header(&theme, title, close))
                 .child(
                     ui::modal_body()
-                        .gap(px(14.))
+                        .gap(tokens::gap_group())
                         .child(self.render_provider_picker(&theme, cx))
                         .child(self.render_field(
                             &theme,

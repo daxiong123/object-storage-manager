@@ -250,14 +250,20 @@ impl WorkspaceView {
             return;
         }
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("输入或搜索目标目录…"));
-        cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, _, cx| {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
-            if let InputEvent::PressEnter { .. } = event {
-                this.commit_copy_move(cx);
-            }
-        })
+        cx.subscribe_in(
+            &filter,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+                if let InputEvent::PressEnter { .. } = event
+                    && !super::input_is_ime_composing(input, window, cx)
+                {
+                    this.commit_copy_move(cx);
+                }
+            },
+        )
         .detach();
         filter.update(cx, |state, cx| state.focus(window, cx));
         self.object_menu_open = None;
@@ -611,8 +617,8 @@ impl WorkspaceView {
                 h_flex()
                     .id("copy-move-dir-up")
                     .h(px(32.))
-                    .px(px(10.))
-                    .gap(px(9.))
+                    .px(tokens::pad_ctrl())
+                    .gap(tokens::gap_item())
                     .items_center()
                     .text_size(tokens::body())
                     .text_color(theme.foreground)
@@ -636,7 +642,7 @@ impl WorkspaceView {
                     .h(px(32.))
                     .items_center()
                     .justify_center()
-                    .gap_2()
+                    .gap(tokens::gap_item())
                     .text_color(theme.muted_foreground)
                     .text_size(tokens::label())
                     .child(Spinner::new())
@@ -647,8 +653,8 @@ impl WorkspaceView {
             list = list.child(
                 h_flex()
                     .h(px(32.))
-                    .px(px(10.))
-                    .gap_2()
+                    .px(tokens::pad_ctrl())
+                    .gap(tokens::gap_item())
                     .items_center()
                     .text_size(tokens::label())
                     .text_color(theme.danger)
@@ -689,8 +695,8 @@ impl WorkspaceView {
                 h_flex()
                     .id(("copy-move-dir", ix))
                     .h(px(32.))
-                    .px(px(10.))
-                    .gap(px(9.))
+                    .px(tokens::pad_ctrl())
+                    .gap(tokens::gap_item())
                     .items_center()
                     .text_size(tokens::body())
                     .text_color(theme.foreground)
@@ -738,10 +744,10 @@ impl WorkspaceView {
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap_3()
-                            .px(px(20.))
-                            .pt(px(16.))
-                            .pb(px(10.))
+                            .gap(tokens::gap_group())
+                            .px(tokens::pad_sheet())
+                            .pt(tokens::pad_card())
+                            .pb(tokens::pad_ctrl())
                             .child(
                                 div()
                                     .min_w_0()
@@ -765,18 +771,18 @@ impl WorkspaceView {
                     .child(
                         v_flex()
                             .w_full()
-                            .px(px(20.))
-                            .pb(px(12.))
-                            .gap(px(9.))
+                            .px(tokens::pad_sheet())
+                            .pb(tokens::pad_ctrl())
+                            .gap(tokens::gap_item())
                             .child(
                                 h_flex()
                                     .w_full()
                                     .min_w_0()
                                     .overflow_hidden()
                                     .items_center()
-                                    .gap(px(6.))
-                                    .px(px(10.))
-                                    .py(px(7.))
+                                    .gap(tokens::gap_compact())
+                                    .px(tokens::pad_ctrl())
+                                    .py(tokens::pad_ctrl_sm())
                                     .rounded(tokens::radius())
                                     .border_1()
                                     .border_color(theme.border)
@@ -817,7 +823,7 @@ impl WorkspaceView {
                             .children(validation_message.map(|message| {
                                 h_flex()
                                     .items_start()
-                                    .gap_1()
+                                    .gap(tokens::gap_tight())
                                     .text_size(tokens::label())
                                     .text_color(theme.danger)
                                     .child(
@@ -845,10 +851,10 @@ impl WorkspaceView {
                     .child(
                         ui::modal_footer(theme)
                             .justify_between()
-                            .gap(px(10.))
+                            .gap(tokens::gap_group())
                             .child(
                                 h_flex()
-                                    .gap_2()
+                                    .gap(tokens::gap_item())
                                     .items_center()
                                     .min_w_0()
                                     .text_size(tokens::label())
@@ -869,7 +875,7 @@ impl WorkspaceView {
                             .child(
                                 h_flex()
                                     .flex_shrink_0()
-                                    .gap_2()
+                                    .gap(tokens::gap_item())
                                     .children((!state.target_prefix.is_empty()).then(|| {
                                         Button::new("copy-move-go-up")
                                             .label("上一级")

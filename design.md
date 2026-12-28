@@ -87,4 +87,5 @@ Stratum 是面向 macOS 14+ 的对象存储工作台。界面设计以 Apple 人
 
 - 每条规则保留一个正文出处。数值查 §2，复用控件查 §3.1–3.7，页面行为查 §3.8–3.16。任务状态、持久化和错误恢复查[模块索引](docs/subsystems/README.md)。
 - 先改对应条款并链接 Apple 原文，保留编号与入口。分阶段交付时标清现状与目标，组件稿和实现验收后再更新现状。历史问题归[排障记录](docs/notes/lessons.md)。
+- 组件稿、预览示例与测试夹具统一使用贴近对象存储的真实文件名、大小、路径与错误格式，不用占位假文，也不在设计稿中虚构未规划的云端能力。
 - 实现前查 [GPUI 笔记](docs/notes/gpui-api-notes.md)和[视觉实现](docs/subsystems/visuals.md)。代码验证见[项目契约 §9](agents.md#9-验证)，实机复验按 [macOS 界面验收](docs/code-standards.md#macos-界面验收)执行。

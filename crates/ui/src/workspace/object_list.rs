@@ -43,9 +43,9 @@ impl WorkspaceView {
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(6.))
-            .px(px(12.))
-            .py(px(5.))
+            .gap(tokens::gap_compact())
+            .px(tokens::pad_ctrl())
+            .py(tokens::pad_menu())
             .bg(c.toolbar)
             .border_b_1()
             .border_color(c.border)
@@ -57,7 +57,7 @@ impl WorkspaceView {
                     .flex_wrap()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(tokens::gap_compact())
                     // 上传是高频操作，主按钮与右侧下拉箭头可独立点击。
                     .child(
                         div()
@@ -77,7 +77,8 @@ impl WorkspaceView {
                                             .primary()
                                             .with_size(Size::Small)
                                             .h(px(28.))
-                                            .px(px(9.))
+                                            .pl(tokens::pad_ctrl())
+                                            .pr(tokens::pad_ctrl_sm())
                                             .rounded_tl(tokens::radius())
                                             .rounded_bl(tokens::radius())
                                             .rounded_tr(px(0.))
@@ -106,7 +107,7 @@ impl WorkspaceView {
                                             .with_size(Size::Small)
                                             .w(px(24.))
                                             .h(px(28.))
-                                            .px(px(6.))
+                                            .px(tokens::gap_compact())
                                             .rounded_tr(tokens::radius())
                                             .rounded_br(tokens::radius())
                                             .rounded_tl(px(0.))
@@ -217,7 +218,7 @@ impl WorkspaceView {
                     .flex_grow_1()
                     .justify_end()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(tokens::gap_micro())
                     .child(self.render_object_search(cx))
                     .child(
                         ui::icon_button("toolbar-refresh", Icon::new(IconName::RefreshCw), "刷新")
@@ -346,7 +347,7 @@ impl WorkspaceView {
                             .flex_1()
                             .items_center()
                             .justify_center()
-                            .gap_2()
+                            .gap(tokens::gap_item())
                             .bg(theme.background)
                             .text_color(theme.muted_foreground)
                             .child(Icon::new(IconName::Inbox).size(tokens::icon_sm()))
@@ -389,9 +390,9 @@ impl WorkspaceView {
                             .flex_shrink_0()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .py(px(3.))
+                            .gap(tokens::gap_item())
+                            .px(tokens::pad_list_x())
+                            .py(tokens::pad_menu())
                             .bg(c.accent_soft)
                             .border_b_1()
                             .border_color(c.border)
@@ -437,7 +438,7 @@ impl WorkspaceView {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_2()
+                    .gap(tokens::gap_item())
                     .text_color(theme.muted_foreground)
                     .child(Spinner::new())
                     .child("加载对象列表中…"),
@@ -446,7 +447,7 @@ impl WorkspaceView {
         }
 
         if let AsyncState::Failed(msg) = &self.objects_state {
-            if self.entries.is_empty() {
+            if self.next_marker.is_none() {
                 content = content.child(
                     div()
                         .flex_1()
@@ -454,7 +455,7 @@ impl WorkspaceView {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap_2()
+                        .gap(tokens::gap_item())
                         .text_color(theme.muted_foreground)
                         .child(
                             Icon::new(IconName::TriangleAlert)
@@ -478,7 +479,7 @@ impl WorkspaceView {
                             Button::new("objects-retry")
                                 .label("重试")
                                 .with_size(Size::Small)
-                                .on_click(cx.listener(|this, _, _, cx| this.reload_objects(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.retry_first_page(cx))),
                         ),
                 );
                 return content.into_any_element();
@@ -486,11 +487,11 @@ impl WorkspaceView {
             // 翻页失败但已有数据：保留列表，顶部横幅提示
             content = content.child(
                 h_flex()
-                    .mx_3()
-                    .mt_2()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
+                    .mx(tokens::pad_ctrl())
+                    .mt(tokens::gap_item())
+                    .gap(tokens::gap_item())
+                    .px(tokens::pad_ctrl_sm())
+                    .py(tokens::pad_menu())
                     .rounded(tokens::radius())
                     .text_color(theme.danger)
                     .text_size(tokens::label())
@@ -610,10 +611,9 @@ impl WorkspaceView {
         .h_full()
         .min_h_0()
         .bg(background)
-        // 列表两侧和顶部预留 4px。行内有 12px 内边距
-        // 与 6px 圆角（选中/悬停底色是内嵌的圆角条，不再整行出血）。
-        .px_1()
-        .pt_1()
+        // 列表容器两侧 8px + 行内距 8px = 16px，与表头及状态条左沿齐平。
+        .px(tokens::pad_ctrl_sm())
+        .pt(tokens::pad_menu())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -646,7 +646,7 @@ impl WorkspaceView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_2()
+            .gap(tokens::gap_item())
             .text_color(theme.muted_foreground)
             .child(Icon::new(icon).size(tokens::icon_sm()))
             .child(
@@ -679,7 +679,7 @@ impl WorkspaceView {
             .w_full()
             .flex_shrink_0()
             .h(tokens::object_header_height())
-            .px_4()
+            .px(tokens::pad_list_x())
             .border_b_1()
             .border_color(theme.border)
             .text_size(tokens::label())
@@ -790,7 +790,7 @@ impl WorkspaceView {
         h_flex()
             .flex_1()
             .min_w_0()
-            .gap_2()
+            .gap(tokens::gap_item())
             .child(icon)
             .child(
                 div()
@@ -802,7 +802,7 @@ impl WorkspaceView {
                 row.child(
                     div()
                         .flex_shrink_0()
-                        .px(px(5.))
+                        .px(tokens::pad_menu())
                         .rounded(tokens::radius())
                         .bg(theme.muted)
                         .text_size(tokens::caption())
@@ -864,7 +864,7 @@ impl WorkspaceView {
                     .w_full()
                     .h(tokens::row_height())
                     .items_center()
-                    .px_3()
+                    .px(tokens::pad_ctrl_sm())
                     .rounded(tokens::radius())
                     .text_size(tokens::body())
                     .line_height(tokens::row_line_height())
@@ -927,7 +927,7 @@ impl WorkspaceView {
                         h_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_2()
+                            .gap(tokens::gap_item())
                             .child(
                                 Icon::new(IconName::Folder)
                                     .size(tokens::text(16.))
@@ -954,19 +954,24 @@ impl WorkspaceView {
                 // 才产生多选。因此行高亮与复选框读同一个 `checked`——不再出现
                 // 「行变蓝、复选框空、状态条不显示已选 1 项」的分裂态。
                 let checked = self.selected_object_keys.contains(&object.key);
+                let flash = self
+                    .upload_sync
+                    .highlight(&object.key)
+                    .filter(|_| !checked && !cx.reduce_motion());
+                let tint = crate::theme::app_colors(theme.mode).accent_soft;
                 let key = object.key.clone();
                 let check_key = object.key.clone();
                 let right_key = object.key.clone();
                 let dbl_key = object.key.clone();
                 let size = format_size(object.size);
                 let time = format_time(object.put_time_millis);
-                h_flex()
+                let row = h_flex()
                     .id(("object-row", ix))
                     .relative()
                     .w_full()
                     .h(tokens::row_height())
                     .items_center()
-                    .px_3()
+                    .px(tokens::pad_ctrl_sm())
                     .rounded(tokens::radius())
                     .text_size(tokens::body())
                     .line_height(tokens::row_line_height())
@@ -1042,8 +1047,20 @@ impl WorkspaceView {
                             .text_size(tokens::label())
                             .child(div().min_w_0().truncate().child(time)),
                     )
-                    .child(self.row_menu(&object.key, theme, cx))
-                    .into_any_element()
+                    .child(self.row_menu(&object.key, theme, cx));
+                match flash {
+                    None => row.into_any_element(),
+                    Some(false) => row.bg(tint).into_any_element(),
+                    Some(true) => {
+                        use gpui::AnimationExt as _;
+                        row.with_animation(
+                            ("uploaded-row", ix),
+                            gpui::Animation::new(ui::motion::UPLOAD_FADE),
+                            move |row, t| row.bg(tint.opacity(1. - t)),
+                        )
+                        .into_any_element()
+                    }
+                }
             }
         }
     }
@@ -1080,8 +1097,8 @@ impl WorkspaceView {
             .w_full()
             .flex_shrink_0() // 不被滚动区挤压，恒定钉底
             .h(px(tokens::STATUS_BAR_HEIGHT))
-            .px(px(14.))
-            .gap(px(8.))
+            .px(tokens::pad_list_x())
+            .gap(tokens::gap_item())
             .items_center()
             .bg(c.background)
             .border_t_1()
@@ -1101,8 +1118,46 @@ impl WorkspaceView {
         // 中段（弹性槽）：反馈消息优先，否则显示选中数量 + 清除入口。
         // 占满剩余宽度，右段才始终贴右、不随消息出现而平移。
         let mut middle = div().flex_1().min_w_0().truncate();
-        match (&self.download_message, self.selection_summary()) {
-            (Some(message), _) => {
+        match (
+            &self.upload_sync.error,
+            &self.download_message,
+            self.selection_summary(),
+        ) {
+            (Some(reason), _, _) => {
+                let reason = reason.clone();
+                let message = "文件已上传，列表刷新失败";
+                middle = middle.child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(tokens::gap_compact())
+                        .items_center()
+                        .child(
+                            div()
+                                .id("upload-sync-failure")
+                                .min_w_0()
+                                .truncate()
+                                .role(gpui::Role::Status)
+                                .aria_label(format!("{message}。{reason}"))
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(format!(
+                                        "{message}。{reason}"
+                                    ))
+                                    .build(window, cx)
+                                })
+                                .text_color(c.danger)
+                                .child(message),
+                        )
+                        .child(
+                            ui::btn_text_link(cx, "retry-upload-listing", "重试")
+                                .debug_selector(|| "retry-upload-listing".into())
+                                .accessibility_label("重新查询已上传的文件")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.retry_upload_listing(cx)),
+                                ),
+                        ),
+                );
+            }
+            (_, Some(message), _) => {
                 let tone = if message.is_error {
                     c.danger
                 } else {
@@ -1114,7 +1169,7 @@ impl WorkspaceView {
                         .id("object-operation-result")
                         .min_w_0()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(tokens::gap_compact())
                         .role(gpui::Role::Status)
                         .aria_label(detail.clone())
                         .tooltip(move |window, cx| {
@@ -1130,11 +1185,11 @@ impl WorkspaceView {
                         ),
                 );
             }
-            (None, Some(summary)) => {
+            (_, None, Some(summary)) => {
                 middle = middle.child(
                     h_flex()
                         .items_center()
-                        .gap(px(9.))
+                        .gap(tokens::gap_item())
                         .child(
                             div()
                                 .text_color(c.foreground)
@@ -1153,7 +1208,7 @@ impl WorkspaceView {
                         ),
                 );
             }
-            (None, None) => {}
+            (_, None, None) => {}
         }
         bar = bar.child(middle);
         // 每页条数选择框在末尾显示选择箭头。
@@ -1166,7 +1221,7 @@ impl WorkspaceView {
                         .ghost()
                         .with_size(Size::Small)
                         .h(px(22.))
-                        .px(px(7.))
+                        .px(tokens::pad_ctrl_sm())
                         .rounded(px(5.))
                         .border_1()
                         .border_color(c.border)
@@ -1186,7 +1241,7 @@ impl WorkspaceView {
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(3.))
+                                .gap(tokens::gap_tight())
                                 .child(format!("{} 条/页", self.page_limit))
                                 .child(
                                     // Apple HIG：Pop-up button 用双向上下箭头表意「可选列表」。

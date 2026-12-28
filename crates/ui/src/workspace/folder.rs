@@ -64,20 +64,28 @@ impl WorkspaceView {
             return;
         }
         let editor = cx.new(|cx| InputState::new(window, cx).placeholder("新建目录"));
-        cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
-            match event {
-                // 回车 = 创建（与「创建」按钮同一条路径）
-                InputEvent::PressEnter { .. } => this.commit_create_folder(cx),
-                // 输入变化必须重渲染：「创建」按钮的可用态与校验提示都是即时算的。
-                // 占位符取代默认值之后，弹层打开时输入为空、按钮初始禁用——少了
-                // 这一条，打字时视图不重绘，按钮会一直是灰的。
-                InputEvent::Change => {
-                    this.create_folder_error = None;
-                    cx.notify();
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                match event {
+                    // 回车 = 创建（与「创建」按钮同一条路径）；IME 组合态回车留给选词。
+                    InputEvent::PressEnter { .. }
+                        if !super::input_is_ime_composing(input, window, cx) =>
+                    {
+                        this.commit_create_folder(cx)
+                    }
+                    // 输入变化必须重渲染：「创建」按钮的可用态与校验提示都是即时算的。
+                    // 占位符取代默认值之后，弹层打开时输入为空、按钮初始禁用——少了
+                    // 这一条，打字时视图不重绘，按钮会一直是灰的。
+                    InputEvent::Change => {
+                        this.create_folder_error = None;
+                        cx.notify();
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-        })
+            },
+        )
         .detach();
         editor.update(cx, |state, cx| state.focus(window, cx));
         self.object_menu_open = None;
@@ -206,10 +214,10 @@ impl WorkspaceView {
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap_3()
-                            .px(px(20.))
-                            .pt(px(16.))
-                            .pb(px(10.))
+                            .gap(tokens::gap_group())
+                            .px(tokens::pad_sheet())
+                            .pt(tokens::pad_card())
+                            .pb(tokens::pad_ctrl())
                             .child(
                                 div()
                                     .min_w_0()
@@ -235,19 +243,19 @@ impl WorkspaceView {
                     .child(
                         v_flex()
                             .w_full()
-                            .px(px(20.))
-                            .pb(px(18.))
-                            .gap_3()
+                            .px(tokens::pad_sheet())
+                            .pb(tokens::pad_sheet())
+                            .gap(tokens::gap_group())
                             .child(
                                 v_flex()
-                                    .gap_1()
+                                    .gap(tokens::gap_compact())
                                     .child(field_label(theme, "所在目录："))
                                     .child(
                                         h_flex()
                                             .w_full()
                                             .h(px(28.))
-                                            .px_2()
-                                            .gap_1()
+                                            .px(tokens::pad_ctrl_sm())
+                                            .gap(tokens::gap_compact())
                                             .items_center()
                                             .rounded(tokens::radius())
                                             .border_1()
@@ -267,7 +275,7 @@ impl WorkspaceView {
                             )
                             .child(
                                 v_flex()
-                                    .gap_1()
+                                    .gap(tokens::gap_compact())
                                     .child(field_label(theme, "目录名："))
                                     .child(gpui::Styled::h(
                                         Input::new(editor).small().disabled(self.creating_folder),
@@ -279,7 +287,7 @@ impl WorkspaceView {
                                             .role(gpui::Role::Alert)
                                             .aria_label(message.clone())
                                             .items_start()
-                                            .gap_1()
+                                            .gap(tokens::gap_tight())
                                             .text_size(tokens::label())
                                             .text_color(theme.danger)
                                             .child(

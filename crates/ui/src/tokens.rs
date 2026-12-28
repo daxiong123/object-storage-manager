@@ -127,6 +127,107 @@ pub fn radius_win() -> Pixels {
     px(12.)
 }
 
+// ---- 间距刻度（逻辑点 pt：4pt 主阶梯 + 受控 2/6pt 微调档） ----
+
+/// 微槽与紧贴嵌套（分段底槽、展开账号内空间行间隙）。
+pub const SPACE_MICRO: f32 = 2.;
+/// 强绑定紧间隙、弹出菜单外壳内距、列表上下缓冲。
+pub const SPACE_1: f32 = 4.;
+/// 图标与文字、状态点与文案、表单标签与输入、工具栏紧凑组距。
+pub const SPACE_1_5: f32 = 6.;
+/// 同组常规元素间隙、紧凑按钮/输入框/列表行水平内距。
+pub const SPACE_2: f32 = 8.;
+/// 标准按钮与顶栏/工具栏水平内距、表单字段行距、卡片组内行距。
+pub const SPACE_3: f32 = 12.;
+/// 列表左沿对齐基准（容器 8 + 行内距 8）、设置分组卡内距与异组卡间距。
+pub const SPACE_4: f32 = 16.;
+/// 弹层、确认层与设置页标准外边距。
+pub const SPACE_5: f32 = 20.;
+/// 空态居中留白与预览大区块边距。
+pub const SPACE_6: f32 = 24.;
+
+// ---- 语义留白层（同组元素间隙 / 容器内边距 / 区块外边距） ----
+
+/// 同组微槽间隙（2 pt）。
+pub fn gap_micro() -> Pixels {
+    px(SPACE_MICRO)
+}
+
+/// 同组强绑定紧间隙（4 pt）。
+pub fn gap_tight() -> Pixels {
+    px(SPACE_1)
+}
+
+/// 图标-文字、状态点-文案、表单标签-输入及工具栏紧凑组距（6 pt）。
+pub fn gap_compact() -> Pixels {
+    px(SPACE_1_5)
+}
+
+/// 同组常规元素间隙（8 pt）。
+pub fn gap_item() -> Pixels {
+    px(SPACE_2)
+}
+
+/// 异组子块与表单字段行距（12 pt）。
+pub fn gap_group() -> Pixels {
+    px(SPACE_3)
+}
+
+/// 微槽容器内边距（2 pt，分段控件与开关底槽）。
+pub fn pad_slot() -> Pixels {
+    px(SPACE_MICRO)
+}
+
+/// 弹出菜单外壳与列表滚动缓冲内边距（4 pt）。
+pub fn pad_menu() -> Pixels {
+    px(SPACE_1)
+}
+
+/// 紧凑控件、输入框、列表行与菜单项内边距（8 pt）。
+pub fn pad_ctrl_sm() -> Pixels {
+    px(SPACE_2)
+}
+
+/// 标准按钮、顶栏与工具栏水平内边距（12 pt）。
+pub fn pad_ctrl() -> Pixels {
+    px(SPACE_3)
+}
+
+/// 表头、列表内容与状态条左沿齐平基准（16 pt = 容器 8 + 行 8）。
+pub fn pad_list_x() -> Pixels {
+    px(SPACE_4)
+}
+
+/// 卡片与设置分组容器内边距（16 pt）。
+pub fn pad_card() -> Pixels {
+    px(SPACE_4)
+}
+
+/// 弹层、确认层与设置页标准外边距（20 pt）。
+pub fn pad_sheet() -> Pixels {
+    px(SPACE_5)
+}
+
+/// 空态与画布居中内边距（24 pt）。
+pub fn pad_stage() -> Pixels {
+    px(SPACE_6)
+}
+
+/// 同页次级区块外边距（12 pt）。
+pub fn sec_sm() -> Pixels {
+    px(SPACE_3)
+}
+
+/// 异组卡片与表单分区外边距（16 pt）。
+pub fn sec_md() -> Pixels {
+    px(SPACE_4)
+}
+
+/// 大面板主区块外边距（20 pt）。
+pub fn sec_lg() -> Pixels {
+    px(SPACE_5)
+}
+
 // ---- 窗口布局尺寸 ----
 
 /// 贯通侧栏顶部 chrome 高度（红黄绿灯 + 折叠按钮），与内容区顶栏齐平。
@@ -397,6 +498,47 @@ mod tests {
             assert!(row_line_height() < row_height());
         }
         set_ui_font_scale(1.0);
+    }
+
+    #[test]
+    fn spacing_scale_converges_and_preserves_alignment_and_proximity() {
+        let ladder = [
+            SPACE_MICRO,
+            SPACE_1,
+            SPACE_1_5,
+            SPACE_2,
+            SPACE_3,
+            SPACE_4,
+            SPACE_5,
+            SPACE_6,
+        ];
+        assert!(
+            ladder.windows(2).all(|pair| pair[0] < pair[1]),
+            "间距刻度必须严格递增：{ladder:?}"
+        );
+        // 主阶梯（≥4 pt，排除受控微调档 6 pt）必须全部为 4 的倍数。
+        for step in ladder {
+            if step != SPACE_MICRO && step != SPACE_1_5 {
+                assert_eq!(step % 4., 0., "主阶梯刻度必须是 4 pt 的倍数：{step}");
+            }
+        }
+        // 对象表左沿对齐不变量：表头/状态条 16 pt == 列表容器 8 pt + 行内距 8 pt。
+        assert_eq!(pad_ctrl_sm() + pad_ctrl_sm(), pad_list_x());
+        // 亲密性层次：同组微间隙 < 紧凑间隙 < 常规项间隙 < 异组块间隙。
+        assert!(gap_micro() < gap_tight());
+        assert!(gap_tight() < gap_compact());
+        assert!(gap_compact() < gap_item());
+        assert!(gap_item() < gap_group());
+        // 容器内边距层级：槽 < 菜单 < 紧凑控件 < 标准控件 < 卡片 < 弹层 < 画布。
+        assert!(pad_slot() < pad_menu());
+        assert!(pad_menu() < pad_ctrl_sm());
+        assert!(pad_ctrl_sm() < pad_ctrl());
+        assert!(pad_ctrl() < pad_card());
+        assert!(pad_card() < pad_sheet());
+        assert!(pad_sheet() < pad_stage());
+        // 区块外边距单调递增。
+        assert!(sec_sm() < sec_md());
+        assert!(sec_md() < sec_lg());
     }
 
     #[test]

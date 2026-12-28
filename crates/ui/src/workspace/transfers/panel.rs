@@ -143,9 +143,9 @@ impl WorkspaceView {
             .h(px(46.))
             .flex_shrink_0()
             .items_center()
-            .pl(px(16.))
-            .pr(px(10.))
-            .gap(px(5.))
+            .pl(tokens::pad_list_x())
+            .pr(tokens::pad_ctrl())
+            .gap(tokens::gap_compact())
             .border_b_1()
             .border_color(c.border)
             .child(
@@ -159,8 +159,8 @@ impl WorkspaceView {
                 h_flex()
                     .rounded(tokens::radius())
                     .bg(c.surface_inset)
-                    .p(px(2.))
-                    .gap(px(1.))
+                    .p(tokens::pad_slot())
+                    .gap(tokens::gap_micro())
                     .children([(false, "全部"), (true, "需处理")].into_iter().map(
                         |(flag, label)| {
                             div()
@@ -227,9 +227,9 @@ impl WorkspaceView {
                 h_flex()
                     .flex_shrink_0()
                     .w_full()
-                    .gap(px(7.))
-                    .px(px(12.))
-                    .py(px(7.))
+                    .gap(tokens::gap_item())
+                    .px(tokens::pad_list_x())
+                    .py(tokens::pad_ctrl_sm())
                     .bg(c.warning_soft)
                     .child(
                         div()
@@ -271,9 +271,9 @@ impl WorkspaceView {
                 h_flex()
                     .w_full()
                     .flex_shrink_0()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .gap(px(4.))
+                    .px(tokens::pad_list_x())
+                    .py(tokens::pad_ctrl_sm())
+                    .gap(tokens::gap_tight())
                     .bg(c.surface_subtle)
                     .child(div().flex_1().child("离开窗口后提醒我"))
                     .child(
@@ -296,9 +296,9 @@ impl WorkspaceView {
                 h_flex()
                     .w_full()
                     .flex_shrink_0()
-                    .px(px(12.))
-                    .py(px(7.))
-                    .gap(px(8.))
+                    .px(tokens::pad_list_x())
+                    .py(tokens::pad_ctrl_sm())
+                    .gap(tokens::gap_item())
                     .bg(c.warning_soft)
                     .child(
                         div()
@@ -326,9 +326,9 @@ impl WorkspaceView {
             card = card.child(
                 v_flex()
                     .w_full()
-                    .py(px(30.))
+                    .py(tokens::pad_stage())
                     .items_center()
-                    .gap(px(9.))
+                    .gap(tokens::gap_item())
                     .text_color(c.muted_foreground)
                     .child(ui::transfer_icon().size(tokens::text(20.)))
                     .child(label),
@@ -476,14 +476,14 @@ impl WorkspaceView {
         let mut row = v_flex()
             .id(("transfer-batch", ix))
             .w_full()
-            .px(px(14.))
-            .py(px(11.))
-            .gap(px(6.))
+            .px(tokens::pad_list_x())
+            .py(tokens::pad_ctrl())
+            .gap(tokens::gap_compact())
             .when(!last, |el| el.border_b_1().border_color(c.border));
         let mut heading = h_flex()
             .w_full()
             .items_center()
-            .gap(px(8.))
+            .gap(tokens::gap_item())
             .child(
                 op_icon(group.op)
                     .size(tokens::text(15.))
@@ -524,7 +524,7 @@ impl WorkspaceView {
                     .ghost()
                     .with_size(Size::Small)
                     .w_full()
-                    .px_0()
+                    .px(px(0.))
                     .h(px(24.))
                     .accessibility_label(format!("{name}，{counts}"))
                     .aria_expanded(expanded)
@@ -538,18 +538,22 @@ impl WorkspaceView {
                     })),
             );
         }
-        let mut sub = h_flex().w_full().items_center().gap(px(4.)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(tokens::text(11.))
-                .text_color(if group.counts.has_issues() {
-                    c.warning
-                } else {
-                    c.muted_foreground
-                })
-                .child(counts),
-        );
+        let mut sub = h_flex()
+            .w_full()
+            .items_center()
+            .gap(tokens::gap_tight())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(tokens::text(11.))
+                    .text_color(if group.counts.has_issues() {
+                        c.warning
+                    } else {
+                        c.muted_foreground
+                    })
+                    .child(counts),
+            );
         if !self.transfer_panel.problems_only
             && let Some(index) = group.saved
             && group.active.is_empty()
@@ -669,10 +673,14 @@ impl WorkspaceView {
         let mut block = v_flex()
             .id(("transfer-row", id.0))
             .w_full()
-            .pl(px(if nested { 36. } else { 14. }))
-            .pr(px(14.))
-            .py(px(10.))
-            .gap(px(5.))
+            .pl(if nested {
+                px(36.)
+            } else {
+                tokens::pad_list_x()
+            })
+            .pr(tokens::pad_list_x())
+            .py(tokens::pad_ctrl_sm())
+            .gap(tokens::gap_compact())
             .when(!last, |el| el.border_b_1().border_color(c.border))
             .when(is_problem, |el| el.bg(color.opacity(0.035)));
         let label = match task_size(task) {
@@ -682,7 +690,7 @@ impl WorkspaceView {
         let mut row = h_flex()
             .w_full()
             .items_center()
-            .gap(px(7.))
+            .gap(tokens::gap_item())
             .child(
                 op_icon(op)
                     .size(tokens::text(15.))
@@ -693,7 +701,7 @@ impl WorkspaceView {
                 v_flex()
                     .min_w_0()
                     .flex_1()
-                    .gap(px(3.))
+                    .gap(tokens::gap_micro())
                     .child(
                         div()
                             .truncate()
@@ -812,7 +820,7 @@ impl WorkspaceView {
             let ratio = task.bytes_done.min(total) as f32 / total as f32;
             block = block.child(
                 div()
-                    .ml(px(22.))
+                    .ml(tokens::pad_stage())
                     .h(px(3.))
                     .rounded_full()
                     .bg(c.surface_inset)
@@ -828,7 +836,7 @@ impl WorkspaceView {
         if let Some(hint) = restart_hint(task) {
             block = block.child(
                 div()
-                    .ml(px(22.))
+                    .ml(tokens::pad_stage())
                     .text_color(c.muted_foreground)
                     .text_size(tokens::text(11.))
                     .child(hint),
@@ -838,8 +846,8 @@ impl WorkspaceView {
             let (text, request_id) = split_request_id(error);
             block = block.child(
                 v_flex()
-                    .ml(px(22.))
-                    .pl(px(8.))
+                    .ml(tokens::pad_stage())
+                    .pl(tokens::pad_ctrl_sm())
                     .border_l_2()
                     .border_color(if task.state == TransferState::Skipped {
                         c.warning_border
@@ -848,7 +856,7 @@ impl WorkspaceView {
                     })
                     .text_size(tokens::text(12.))
                     .text_color(color)
-                    .gap(px(3.))
+                    .gap(tokens::gap_micro())
                     .when(!text.is_empty(), |el| el.child(text.to_string()))
                     .when_some(request_id, |el, id| {
                         el.child(

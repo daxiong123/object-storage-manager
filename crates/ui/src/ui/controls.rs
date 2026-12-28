@@ -57,7 +57,7 @@ pub(crate) fn btn_primary(
         .primary()
         .with_size(Size::Small)
         .h(px(BTN_H_NORMAL))
-        .px(px(11.))
+        .px(tokens::pad_ctrl())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -114,7 +114,7 @@ pub(crate) fn btn_secondary(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    secondary_button(cx, id, label.into(), BTN_H_NORMAL, 11., false)
+    secondary_button(cx, id, label.into(), BTN_H_NORMAL, tokens::SPACE_3, false)
 }
 
 /// 紧凑 Secondary 按钮（24px 高）。
@@ -123,7 +123,7 @@ pub(crate) fn btn_secondary_sm(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    secondary_button(cx, id, label.into(), BTN_H_SM, 8., true)
+    secondary_button(cx, id, label.into(), BTN_H_SM, tokens::SPACE_2, true)
 }
 
 fn ghost_button(
@@ -163,7 +163,7 @@ pub(crate) fn btn_ghost(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    ghost_button(cx, id, label.into(), BTN_H_NORMAL, 11., false)
+    ghost_button(cx, id, label.into(), BTN_H_NORMAL, tokens::SPACE_3, false)
 }
 
 /// 紧凑 Ghost 按钮（24px 高）。
@@ -172,7 +172,7 @@ pub(crate) fn btn_ghost_sm(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    ghost_button(cx, id, label.into(), BTN_H_SM, 8., true)
+    ghost_button(cx, id, label.into(), BTN_H_SM, tokens::SPACE_2, true)
 }
 
 /// Danger 按钮：成熟深红 + 纯白文字（深浅两套都白字）。
@@ -187,7 +187,7 @@ pub(crate) fn btn_danger(
         .danger()
         .with_size(Size::Small)
         .h(px(BTN_H_NORMAL))
-        .px(px(11.))
+        .px(tokens::pad_ctrl())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -213,7 +213,7 @@ pub(crate) fn btn_danger_ghost(
         .custom(variant)
         .with_size(Size::Small)
         .h(px(BTN_H_NORMAL))
-        .px(px(11.))
+        .px(tokens::pad_ctrl())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -238,7 +238,7 @@ pub(crate) fn btn_text_link(
         .custom(variant)
         .with_size(Size::Small)
         .h(px(22.))
-        .px(px(4.))
+        .px(tokens::pad_menu())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -308,7 +308,7 @@ pub(crate) fn status_dot(color: Hsla) -> Div {
 pub(crate) fn status_dot_label(theme: &Theme, color: Hsla, text: impl Into<SharedString>) -> Div {
     h_flex()
         .items_center()
-        .gap(px(6.))
+        .gap(tokens::gap_compact())
         .child(status_dot(color))
         .child(
             div()
@@ -324,8 +324,8 @@ pub(crate) fn lang_tag(theme: &Theme, label: impl Into<SharedString>) -> Div {
     let c = theme::app_colors(theme.mode);
     div()
         .flex_shrink_0()
-        .px(px(6.))
-        .py(px(1.))
+        .px(tokens::gap_compact())
+        .py(tokens::pad_slot())
         .rounded(tokens::radius_chip())
         .bg(c.surface_inset)
         .border_1()
@@ -343,7 +343,7 @@ pub(crate) fn count_pill(theme: &Theme, count: usize) -> Div {
     div()
         .min_w(px(16.))
         .h(px(16.))
-        .px(px(5.))
+        .px(tokens::pad_menu())
         .flex()
         .items_center()
         .justify_center()
@@ -364,10 +364,10 @@ pub(crate) fn modal_header(theme: &Theme, title: impl Into<SharedString>, close:
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(12.))
-        .px(px(18.))
-        .pt(px(16.))
-        .pb(px(10.))
+        .gap(tokens::gap_group())
+        .px(tokens::pad_sheet())
+        .pt(tokens::pad_card())
+        .pb(tokens::pad_ctrl())
         // 头部没有独立底色（透明），但显式给顶圆角：将来若加背景也不会
         // 压出弹层卡片的 10px 圆角（与 `modal_footer` 同一纪律）。
         .rounded_tl(tokens::radius_lg())
@@ -384,25 +384,25 @@ pub(crate) fn modal_header(theme: &Theme, title: impl Into<SharedString>, close:
         .child(close)
 }
 
-/// 弹层主体的左右内边距为 18px，纵向间距为 14px。
+/// 弹层主体的左右内边距为 20px，纵向间距为 12px。
 pub(crate) fn modal_body() -> gpui::Div {
     v_flex()
         .w_full()
-        .px(px(18.))
-        .pt(px(4.))
-        .pb(px(18.))
-        .gap(px(14.))
+        .px(tokens::pad_sheet())
+        .pt(tokens::pad_menu())
+        .pb(tokens::pad_sheet())
+        .gap(tokens::gap_group())
 }
 
-/// 弹层页脚：`surface_subtle` 底 + 顶发丝线 + 左右 18px / 上下 11px。
+/// 弹层页脚：`surface_subtle` 底 + 顶发丝线 + 左右 20px / 上下 12px。
 pub(crate) fn modal_footer(theme: &Theme) -> Div {
     let c = theme::app_colors(theme.mode);
     h_flex()
         .w_full()
         .items_center()
-        .gap(px(10.))
-        .px(px(18.))
-        .py(px(11.))
+        .gap(tokens::gap_group())
+        .px(tokens::pad_sheet())
+        .py(tokens::pad_ctrl())
         .bg(c.surface_subtle)
         .border_t_1()
         .border_color(c.border)
@@ -437,7 +437,7 @@ pub(crate) fn divider_v(theme: &Theme, height: f32) -> Div {
         .w(px(1.))
         .h(px(height))
         .flex_shrink_0()
-        .mx(px(3.))
+        .mx(tokens::gap_tight())
         .bg(theme::app_colors(theme.mode).border)
 }
 

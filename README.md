@@ -7,11 +7,11 @@
 | | |
 |---|---|
 | 平台 | macOS 14 (Sonoma) 及以上，Apple Silicon (arm64) |
-| 版本 | 稳定版 1.0.0 · 本地候选版 1.1.0-rc.2 |
+| 版本 | 稳定版 1.0.0 · 本地候选版 1.1.0-rc.3 |
 | 支持的服务商 | 七牛 Kodo、阿里云 OSS、腾讯云 COS |
 | 技术栈 | Rust 2024（stable ≥ 1.100） · GPUI 0.3.0 (`gpui` + `gpui_platform`) · gpui-component 1.1.0 · gpui-kit-assets 1.1.0 · Tokio · reqwest + rustls · SQLite |
 
-> 1.1.0 已冻结功能，正在进行[本地 RC 验收](docs/qa/1.1.0-rc.2.md)。下文描述当前工作树，新增功能见[候选版更新说明](crates/app/src/release-v1.1.0-rc.2.md)。GitHub Releases 和 Homebrew 仍提供 1.0.0。
+> 1.1.0 已冻结功能，正在进行[本地 RC 验收](docs/qa/1.1.0-rc.3.md)。下文描述当前工作树，新增功能见[候选版更新说明](crates/app/src/release-v1.1.0-rc.3.md)。GitHub Releases 和 Homebrew 仍提供 1.0.0。
 
 ## 安装
 

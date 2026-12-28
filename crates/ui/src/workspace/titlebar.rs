@@ -80,8 +80,10 @@ impl WorkspaceView {
         cx.subscribe_in(
             &editor,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
+            |this, input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event
+                    && !super::input_is_ime_composing(input, window, cx)
+                {
                     this.commit_path_jump(window, cx);
                 }
             },
@@ -133,14 +135,12 @@ impl WorkspaceView {
             .w_full()
             .h_full()
             .items_center()
-            .gap(px(4.))
-            .pl(px(10.))
-            .pr(px(12.))
+            .gap(tokens::gap_item())
+            .px(tokens::pad_ctrl())
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(1.))
-                    .mr(px(4.))
+                    .gap(tokens::gap_micro())
                     .flex_shrink_0()
                     .child(
                         ui::icon_button_sm("nav-back", Icon::new(IconName::ArrowLeft), "后退 ⌘[")
@@ -175,8 +175,8 @@ impl WorkspaceView {
                     .ghost()
                     .with_size(Size::Small)
                     .h(px(26.))
-                    .px(px(8.))
-                    .gap(px(7.))
+                    .px(tokens::pad_ctrl_sm())
+                    .gap(tokens::gap_compact())
                     .rounded(tokens::radius())
                     .flex_shrink_0()
                     .text_color(c.muted_foreground)
@@ -195,7 +195,7 @@ impl WorkspaceView {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(tokens::gap_compact())
                             .text_size(tokens::text(12.))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(
@@ -404,9 +404,9 @@ impl WorkspaceView {
                 .id("breadcrumb-root")
                 .flex_shrink_0()
                 .h(px(26.))
-                .px(px(5.))
+                .px(tokens::pad_menu())
                 .items_center()
-                .gap(px(6.))
+                .gap(tokens::gap_compact())
                 .text_size(tokens::text(14.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(c.foreground)
@@ -428,8 +428,8 @@ impl WorkspaceView {
             .custom(variant)
             .with_size(Size::Small)
             .h(px(26.))
-            .px(px(7.))
-            .gap(px(6.))
+            .px(tokens::gap_compact())
+            .gap(tokens::gap_compact())
             .rounded(tokens::radius())
             .flex_shrink_0()
             .text_color(c.muted_foreground)
@@ -642,7 +642,7 @@ where
         .custom(variant)
         .with_size(Size::Small)
         .h(px(26.))
-        .px(px(7.))
+        .px(tokens::gap_compact())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .text_color(c.muted_foreground)
@@ -666,7 +666,7 @@ fn crumb_current(theme: &Theme, label: String) -> AnyElement {
     let c = crate::theme::app_colors(theme.mode);
     div()
         .flex_shrink_0()
-        .px(px(5.))
+        .px(tokens::pad_menu())
         .text_size(tokens::text(14.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(c.foreground)

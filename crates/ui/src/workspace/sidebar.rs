@@ -136,8 +136,8 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(8.))
-                    .pb(px(10.))
+                    .px(tokens::pad_ctrl_sm())
+                    .pb(tokens::pad_ctrl())
                     .child(self.render_sidebar_tree(theme, cx)),
             )
             .child(self.render_sidebar_footer(theme, cx))
@@ -211,9 +211,9 @@ impl WorkspaceView {
                 .with_size(Size::Small)
                 .w_full()
                 .h(px(tokens::SIDEBAR_ADD_ACCOUNT_HEIGHT))
-                .mt(px(4.))
-                .px(px(8.))
-                .gap(px(7.))
+                .mt(tokens::gap_item())
+                .px(tokens::pad_ctrl_sm())
+                .gap(tokens::gap_compact())
                 .justify_start()
                 .rounded(tokens::radius())
                 .text_color(c.faint_foreground)
@@ -224,7 +224,7 @@ impl WorkspaceView {
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(tokens::gap_compact())
                         .child(Icon::new(IconName::Plus).size(tokens::text(14.)))
                         .child(div().text_size(tokens::label()).child("添加账号")),
                 ),
@@ -250,8 +250,8 @@ impl WorkspaceView {
             .with_size(Size::Small)
             .w_full()
             .h(px(tokens::SIDEBAR_ACCOUNT_HEIGHT))
-            .px(px(7.))
-            .gap(px(8.))
+            .px(tokens::pad_ctrl_sm())
+            .gap(tokens::gap_item())
             .justify_start()
             .rounded(tokens::radius())
             .text_color(if expanded {
@@ -285,7 +285,15 @@ impl WorkspaceView {
                             .text_color(c.faint_foreground),
                     ),
             );
-        let mut group = v_flex().w_full().min_w_0().pb(px(6.)).child(head);
+        let mut group = v_flex()
+            .w_full()
+            .min_w_0()
+            .pb(if expanded {
+                tokens::sec_sm()
+            } else {
+                tokens::gap_tight()
+            })
+            .child(head);
         if expanded {
             group = group.child(self.render_account_children(theme, account, cx));
         }
@@ -307,10 +315,9 @@ impl WorkspaceView {
         let mut children = v_flex()
             .w_full()
             .min_w_0()
-            .pl(px(8.))
-            .pt(px(2.))
-            .pb(px(3.))
-            .gap(px(1.));
+            .pl(tokens::pad_ctrl_sm())
+            .pt(tokens::pad_slot())
+            .gap(tokens::gap_micro());
 
         match &node.state {
             AsyncState::Loading => {

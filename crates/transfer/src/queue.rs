@@ -336,6 +336,8 @@ impl TransferEngine {
                 s.task.id
             })
             .collect();
+        st.uploaded_objects
+            .retain(|object| object.account.id != account_id);
         st.settled.retain(|summary| {
             if summary.account_id == account_id {
                 removed.insert(summary.batch_id.clone());
@@ -456,6 +458,11 @@ impl TransferEngine {
 
     pub fn clear_finished(&self) -> usize {
         self.clear_completed()
+    }
+
+    /// 由工作区消费，独立于面板行和批次结算。清理历史或合并通知令牌均不影响投递。
+    pub fn drain_uploaded_objects(&self) -> Vec<UploadedObject> {
+        std::mem::take(&mut self.inner.lock().uploaded_objects)
     }
 
     pub fn drain_settled(&self) -> Vec<BatchSummary> {

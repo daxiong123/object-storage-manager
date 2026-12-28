@@ -205,6 +205,7 @@ async fn terminal_text_callbacks_survive_fast_clear_removal_and_account_deletion
     e.enqueue_batch(vec![item("text2").text_save()]).unwrap();
     complete(&rx.try_recv().unwrap(), Ok(4));
     assert_eq!(e.clear_completed(), 1);
+    assert!(e.drain_uploaded_objects().is_empty());
     e.enqueue_batch(vec![item("text3").text_save()]).unwrap();
     let req = rx.try_recv().unwrap();
     assert_eq!(e.remove_account("a").len(), 3);
@@ -265,6 +266,7 @@ async fn download_commit_rejects_stale_attempts_and_replaces_once() {
         .set_download_path(path.clone(), identity.clone());
     complete(&req, Ok(32));
     assert_eq!(e.snapshot()[0].downloaded, Some((path, identity)));
+    assert!(e.drain_uploaded_objects().is_empty());
     assert!(e.remove(id));
 }
 
@@ -522,6 +524,7 @@ async fn cancel_winning_before_final_chunk_refuses_remote_commit() {
     assert!(req.progress.begin_upload_commit().is_err());
     complete(&req, Ok(20));
     assert_eq!(e.snapshot()[0].state, TransferState::Cancelled);
+    assert!(e.drain_uploaded_objects().is_empty());
 }
 
 #[tokio::test]
@@ -855,4 +858,103 @@ async fn rebind_requires_source_issue_confirmation_and_cannot_bypass_a_commit() 
     save.progress.mark_upload_source_issue();
     complete(&save, Err("changed".into()));
     assert!(e.resubmit_upload(draft, &file).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn uploaded_objects_survive_coalescing_and_clear_without_replaying_stale_attempts() {
+    let (e, rx) = queued(2);
+    let account = Account {
+        id: "a".into(),
+        name: "test".into(),
+        provider: object_storage_domain::ProviderKind::Qiniu,
+        access_key: "test-only".into(),
+        created_at_millis: 1,
+    };
+    let ids = e
+        .enqueue_batch(vec![
+            item("folder/a (1).txt").for_account(&account),
+            item("b"),
+            item("skip").skipped("超限"),
+        ])
+        .unwrap();
+    let stale = rx.try_recv().unwrap();
+    let b = rx.try_recv().unwrap();
+    assert!(e.pause(ids[0]));
+    assert!(e.resume(ids[0]));
+    let a = rx.try_recv().unwrap();
+    a.progress.validate_region(Some("example")).unwrap();
+    complete(&stale, Ok(0));
+    assert!(e.drain_uploaded_objects().is_empty());
+    complete(&a, Ok(4));
+    complete(&a, Ok(4));
+    // 第一项在整批结算前已经可见。即使先有一次快照，进度快路径也不能跳过它。
+    assert!(e.drain_settled().is_empty());
+    e.take_snapshot();
+    b.progress.report(1, Some(10));
+    assert!(e.take_progress().is_none());
+    assert_eq!(
+        e.drain_uploaded_objects(),
+        vec![UploadedObject {
+            account: UploadAccount::from(&account),
+            bucket: "b".into(),
+            region: Some("example".into()),
+            key: "folder/a (1).txt".into(),
+            single: false,
+        }]
+    );
+    assert_eq!(e.take_progress().unwrap().len(), 1);
+    b.progress.mark_retryable();
+    complete(&b, Err("限流".into()));
+    assert!(e.drain_uploaded_objects().is_empty());
+    assert_eq!(e.retry_failed(&ids).unwrap().len(), 1);
+    complete(&rx.try_recv().unwrap(), Ok(10));
+    e.enqueue_batch(vec![item("other")]).unwrap();
+    complete(&rx.try_recv().unwrap(), Ok(0));
+    e.drain_settled();
+    assert!(e.clear_completed() > 0);
+    let events = e.drain_uploaded_objects();
+    assert_eq!(
+        events.iter().map(|v| v.key.as_str()).collect::<Vec<_>>(),
+        ["b", "other"]
+    );
+    assert!(events.iter().all(|v| v.single));
+    assert!(e.drain_uploaded_objects().is_empty());
+}
+
+#[tokio::test]
+async fn uploaded_objects_use_restored_batch_counts_and_never_replay_prior_successes() {
+    let (old, rx) = queued(2);
+    old.enqueue_batch(vec![item("one"), item("two")]).unwrap();
+    complete(&rx.try_recv().unwrap(), Ok(2));
+    let second = rx.try_recv().unwrap();
+    second.progress.validate_region(Some("region")).unwrap();
+    old.hold_for_exit();
+    let (fresh, restored) = queued(1);
+    fresh.restore(fresh.prepare_restore(old.checkpoints().unwrap()).unwrap());
+    assert!(fresh.drain_uploaded_objects().is_empty());
+    complete(&restored.try_recv().unwrap(), Ok(4));
+    let events = fresh.drain_uploaded_objects();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].key, "two");
+    assert_eq!(events[0].region.as_deref(), Some("region"));
+    assert!(!events[0].single);
+}
+
+#[tokio::test]
+async fn uploaded_objects_for_removed_account_exclude_pending_and_inflight_commits() {
+    let (e, rx) = queued(2);
+    e.enqueue_batch(vec![item("done"), item("committing")])
+        .unwrap();
+    e.enqueue_upload("other", "b", "keep", "source".into(), "keep")
+        .unwrap();
+    complete(&rx.try_recv().unwrap(), Ok(1));
+    let committing = rx.try_recv().unwrap();
+    committing.progress.begin_io().unwrap();
+    committing.progress.begin_upload_commit().unwrap();
+    complete(&rx.try_recv().unwrap(), Ok(2));
+    e.remove_account("a");
+    complete(&committing, Ok(3));
+    let events = e.drain_uploaded_objects();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].account.id, "other");
 }

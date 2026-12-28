@@ -12,7 +12,7 @@ pub mod updater;
 pub use account_service::{AccountError, AccountService, AccountUpdate};
 pub use object_storage_persistence::PersistedTransfer;
 pub use provider::BuiltProvider;
-pub use services::{AppServices, AppServicesError};
+pub use services::{AppServices, AppServicesError, UploadListing};
 pub use updater::{
     PreparedUpdate, UpdateCheck, UpdateError, UpdateManifest, update_unavailable_reason,
 };

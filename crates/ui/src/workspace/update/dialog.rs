@@ -438,8 +438,8 @@ impl WorkspaceView {
                 h_flex()
                     .w_full()
                     .items_center()
-                    .gap(px(9.))
-                    .p(px(20.))
+                    .gap(tokens::gap_item())
+                    .p(tokens::pad_sheet())
                     .text_size(tokens::text(13.))
                     .text_color(c.muted_foreground)
                     .child(Spinner::new().with_size(Size::Small))
@@ -470,9 +470,9 @@ impl WorkspaceView {
                         .w_full()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(20.))
-                        .py(px(10.))
+                        .gap(tokens::gap_item())
+                        .px(tokens::pad_sheet())
+                        .py(tokens::pad_ctrl())
                         .child(
                             div()
                                 .flex_1()
@@ -515,9 +515,9 @@ impl WorkspaceView {
                 };
                 card = card.child(
                     div()
-                        .mx(px(20.))
-                        .my(px(6.))
-                        .p(px(10.))
+                        .mx(tokens::pad_sheet())
+                        .my(tokens::gap_compact())
+                        .p(tokens::pad_ctrl())
                         .rounded(tokens::radius())
                         .border_1()
                         .border_color(c.warning_border)
@@ -541,9 +541,9 @@ impl WorkspaceView {
         let mut footer = h_flex()
             .w_full()
             .items_center()
-            .gap(px(8.))
-            .px(px(18.))
-            .py(px(12.))
+            .gap(tokens::gap_item())
+            .px(tokens::pad_sheet())
+            .py(tokens::pad_ctrl())
             .border_t_1()
             .border_color(c.border)
             .flex_shrink_0();
@@ -657,6 +657,7 @@ mod tests {
     fn github_destinations_distinguish_installed_and_prepared_versions() {
         assert!(!github_target("1.1.0-rc.1"));
         assert!(!github_target("1.1.0-rc.2"));
+        assert!(!github_target("1.1.0-rc.3"));
         assert!(github_target("1.1.0"));
         assert!(github_target("1.0.0"));
         let state = UpdateState::Ready {

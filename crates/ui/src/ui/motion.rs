@@ -22,3 +22,6 @@ pub(crate) fn overlay_enter() -> Animation {
     Animation::new(Duration::from_millis(OVERLAY_ENTER_MILLIS))
         .with_easing(cubic_bezier(0.2, 0.0, 0.0, 1.0))
 }
+
+pub(crate) const UPLOAD_HOLD: Duration = Duration::from_millis(1500);
+pub(crate) const UPLOAD_FADE: Duration = Duration::from_millis(150);

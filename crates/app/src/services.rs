@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 mod transfers;
+mod upload_listing;
 use crate::provider::BuiltProvider;
 use crate::updater::{
     self, PreparedUpdate, UPDATE_FEED_URL, UpdateCheck, UpdateError, UpdateManifest,
@@ -23,6 +24,7 @@ use object_storage_domain::{Account, Bucket, ListObjectsRequest, ObjectPage, Pro
 use object_storage_persistence::{PersistedTransfer, default_db_path};
 use object_storage_tencent::BucketRegions;
 use tokio::runtime::Runtime;
+pub use upload_listing::UploadListing;
 
 use crate::account_service::{AccountError, AccountService, AccountUpdate};
 

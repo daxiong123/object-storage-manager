@@ -281,6 +281,28 @@ impl EngineState {
         let batch = self.batches.get_mut(&batch_id).expect("缺失待结算批次");
         batch.remaining -= 1;
         batch.summary.counts.record(state);
+        // 按成功对象投递，不等待同批的慢任务，也不从可能被清除的面板快照反推。
+        if state == TransferState::Completed
+            && !slot.removed
+            && !task.is_text_save
+            && let TransferKind::Upload {
+                account_id,
+                bucket,
+                key,
+                ..
+            } = &task.kind
+        {
+            self.uploaded_objects.push(UploadedObject {
+                account: UploadAccount {
+                    id: account_id.clone(),
+                    binding: slot.binding.account,
+                },
+                bucket: bucket.clone(),
+                region: slot.binding.region.clone(),
+                key: key.clone(),
+                single: batch.remaining == 0 && batch.summary.counts.total() == 1,
+            });
+        }
         if state == TransferState::Completed && batch.summary.is_retry {
             batch.summary.retry_successes += 1;
         }

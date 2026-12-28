@@ -35,9 +35,9 @@ pub(crate) fn popup_with_width(theme: &Theme, width: Pixels) -> Div {
 /// 菜单组标题（11px faint）。
 pub(crate) fn header(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
     div()
-        .px(px(8.))
-        .pt(px(4.))
-        .pb(px(5.))
+        .px(tokens::pad_ctrl_sm())
+        .pt(tokens::gap_compact())
+        .pb(tokens::pad_menu())
         .text_size(tokens::caption())
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::app_colors(theme.mode).faint_foreground)

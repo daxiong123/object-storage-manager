@@ -1111,6 +1111,11 @@
   .obj-row:hover, .obj-row.is-hover { background: var(--hover); }
   .obj-row.selected { background: var(--row-sel); }
   .obj-row.selected:hover { background: var(--row-sel-hover); }
+  .obj-row.is-upload-new:not(.selected) { animation: upload-sync-flash 150ms ease-out 1.5s both; }
+  @keyframes upload-sync-flash {
+    from { background-color: var(--accent-soft); }
+    100% { background-color: transparent; }
+  }
   .obj-row .c-nm { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .obj-row .c-nm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .obj-row .c-sz, .obj-row .c-tm {
@@ -1138,6 +1143,10 @@
   }
   .app-status .sep-dot { color: var(--fg-3); }
   .app-status .sel-txt { color: var(--fg); font-weight: 500; }
+  .app-status .sync-status { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--danger); font-weight: 500; }
+  .app-status .sync-status .sync-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app-status .sync-status .btn { flex: none; }
+  #demo-window .app-status:has(.sync-status:not([hidden])) #status-sel-wrap { display: none !important; }
   .page-btn {
     margin-left: auto;
     height: 22px;
@@ -2941,6 +2950,857 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
 #main-window #scene-bar #scenes button{width:auto;flex:none}
 @media(max-width:840px){#crumb-edit>span{display:none!important}}
 </style>
+<style id="stratum-spacing-system">
+/* ==========================================================================
+   Stratum 间距体系（macOS 桌面密度）
+   1. 关系优先：同组收紧、异组拉开，视觉距离匹配信息关联度
+   2. 刻度收敛：4pt 主阶梯（4/8/12/16/20/24 + 外围画布 32/48）+ 受控微调档（2/6）
+   3. 留白分层：明确区分 同组元素间隙 / 容器内边距 / 区块外边距，保持视图左沿齐平
+   ========================================================================== */
+:root {
+  /* 基础刻度（pt） */
+  --sp-micro: 2px;
+  --sp-1: 4px;
+  --sp-1_5: 6px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-12: 48px;
+
+  /* 语义层 1：同组元素间隙（Item Gap） */
+  --gap-micro: var(--sp-micro);   /* 2pt: 分段槽、相邻微控件 */
+  --gap-tight: var(--sp-1);       /* 4pt: 强绑定紧间隙（面包屑/紧凑操作） */
+  --gap-compact: var(--sp-1_5);   /* 6pt: 图标+文字、状态点+文案、表单标签+输入 */
+  --gap-item: var(--sp-2);        /* 8pt: 同组常规元素间隙（按钮组、列表项内） */
+  --gap-group: var(--sp-3);       /* 12pt: 异组子块间隙（表单字段行距、控件分组） */
+
+  /* 语义层 2：容器内边距（Container Padding） */
+  --pad-slot: var(--sp-micro);    /* 2pt: 分段控件/开关底槽 */
+  --pad-menu: var(--sp-1);        /* 4pt: 弹出菜单外壳、列表滚动上下缓冲 */
+  --pad-ctrl-sm: var(--sp-2);     /* 8pt: 紧凑按钮、输入框、列表行、菜单项 */
+  --pad-ctrl: var(--sp-3);        /* 12pt: 标准按钮、顶栏/工具栏水平内距 */
+  --pad-bar-x: var(--sp-3);       /* 12pt: 顶栏与工具栏水平内距 */
+  --pad-list-x: var(--sp-4);      /* 16pt: 表头/列表内容/状态条左沿对齐基准（8+8） */
+  --pad-card: var(--sp-4);        /* 16pt: 卡片、分组框、工具条 */
+  --pad-sheet: var(--sp-5);       /* 20pt: 弹层、确认层、设置页标准边距（macOS HIG） */
+  --pad-stage: var(--sp-6);       /* 24pt: 空态与画布内距 */
+
+  /* 语义层 3：区块外边距（Section Margin） */
+  --sec-sm: var(--sp-3);          /* 12pt: 展开账号组间、次级区块分隔 */
+  --sec-md: var(--sp-4);          /* 16pt: 设置分组卡片间、表单分区 */
+  --sec-lg: var(--sp-5);          /* 20pt: 面板标题下距、弹层主区块 */
+  --sec-xl: var(--sp-6);          /* 24pt: 画布与大区块 */
+  --sec-page: var(--sp-12);       /* 48pt: 文档章节大板块间隔 */
+}
+
+/* ---------- 1. 基础控件（Controls） ---------- */
+.seg-macos {
+  padding: var(--pad-slot);
+  gap: var(--gap-micro);
+}
+.seg-macos button {
+  padding: 0 var(--pad-ctrl);
+  gap: var(--gap-compact);
+}
+.btn {
+  padding: 0 var(--pad-ctrl);
+  gap: var(--gap-compact);
+}
+.btn.sm {
+  padding: 0 var(--pad-ctrl-sm);
+}
+.btn.text-link {
+  padding: 0 var(--sp-1);
+}
+.split-btn .btn.primary {
+  padding: 0 var(--pad-ctrl-sm) 0 var(--pad-ctrl);
+}
+.split-btn .btn.primary.caret {
+  padding: 0 var(--sp-1_5);
+}
+.inp,
+.search-field {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-compact);
+}
+.stepper .v {
+  padding: 0 var(--pad-ctrl-sm);
+}
+.kbd {
+  padding: 0 var(--sp-1);
+}
+.status-dot-label {
+  gap: var(--gap-compact);
+}
+.upd-pill {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-compact);
+}
+.upd-list {
+  gap: var(--gap-item);
+}
+.upd-row {
+  padding: var(--sp-2) var(--sp-3);
+  gap: var(--gap-group);
+}
+
+/* ---------- 2. 贯通侧栏（关系优先：收起行 4pt，展开块上下 8/12pt，内部空间 2pt） ---------- */
+.side-chrome {
+  padding: 0 var(--pad-bar-x);
+}
+.traffic {
+  gap: var(--gap-item);
+}
+.side-scroll {
+  padding: var(--sp-2) var(--sp-2) var(--sp-3);
+}
+.side-group-hd {
+  padding: var(--sp-3) var(--sp-2) var(--sp-1);
+}
+.side-group-hd:first-child {
+  padding-top: var(--sp-1);
+}
+.acct-group {
+  margin-bottom: var(--sp-1);
+}
+.acct-group.is-open {
+  margin-bottom: var(--sec-sm);
+}
+.acct-group:not(.is-open) + .acct-group.is-open {
+  margin-top: var(--sp-2);
+}
+.acct-group:last-child {
+  margin-bottom: 0;
+}
+.acct-head {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-item);
+}
+.acct-children {
+  gap: var(--gap-micro);
+  padding: var(--sp-micro) 0 0;
+}
+.bucket-item {
+  padding: 0 var(--pad-ctrl-sm) 0 var(--pad-ctrl);
+  gap: var(--gap-item);
+}
+.bucket-item .b-dot {
+  margin: 0 var(--sp-micro);
+}
+.side-add-acct {
+  margin-top: var(--sp-2);
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-compact);
+}
+.side-foot,
+#main-window .app-sidebar:not(.collapsed) .side-foot {
+  padding: var(--sp-2);
+  gap: var(--gap-tight);
+}
+.side-foot-btn,
+#main-window .app-sidebar:not(.collapsed) .side-foot-btn {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-item);
+}
+.app-sidebar.collapsed .side-scroll {
+  padding: var(--sp-2);
+}
+.app-sidebar.collapsed .acct-group {
+  margin-bottom: var(--sp-1);
+}
+.app-sidebar.collapsed .side-foot {
+  padding: var(--sp-2);
+}
+
+/* ---------- 3. 内容区顶栏、面包屑、工具栏、对象表与状态条（统一 16pt 左沿基准线） ---------- */
+.app-topbar {
+  padding: 0 var(--pad-bar-x);
+  gap: var(--gap-item);
+}
+.nav-arrows {
+  gap: var(--gap-micro);
+  margin-right: 0;
+}
+.crumb-bar {
+  gap: var(--gap-micro);
+}
+.crumb-seg {
+  padding: 0 var(--sp-1_5);
+  gap: var(--gap-compact);
+}
+.crumb-seg.current {
+  padding: 0 var(--sp-1);
+}
+.crumb-seg.ellipsis {
+  padding: 0 var(--sp-1_5);
+}
+.crumb-copy {
+  margin-left: var(--sp-micro);
+}
+.tb-transfer,
+#main-window #top-transfer-btn {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-compact);
+}
+#main-window #update-trigger {
+  margin: 0;
+}
+.app-toolbar {
+  padding: 0 var(--pad-bar-x);
+  gap: var(--gap-compact);
+}
+.tb-sep {
+  margin: 0 var(--sp-1);
+}
+#main-window .prefix-status {
+  padding: var(--sp-1) var(--pad-list-x);
+  gap: var(--gap-item);
+}
+/* 表头 16pt = 列表容器 8pt + 行内距 8pt，与状态条/前缀栏严格对齐 */
+.tbl-head {
+  padding: 0 var(--pad-list-x);
+}
+.tbl-body {
+  padding: var(--sp-1) var(--sp-2);
+}
+.obj-row {
+  padding: 0 var(--sp-2);
+}
+.obj-row .c-nm {
+  gap: var(--gap-item);
+}
+#main-window #obj-list .c-nm {
+  padding-right: var(--sp-2);
+}
+.obj-row .c-sz,
+.obj-row .c-tm,
+.tbl-head .r {
+  padding-right: var(--sp-1);
+}
+.app-status {
+  padding: 0 var(--pad-list-x);
+  gap: var(--gap-item);
+}
+.page-btn {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-tight);
+}
+
+/* ---------- 4. 菜单、弹层、确认层与命令面板 ---------- */
+.menu {
+  padding: var(--pad-menu);
+}
+.menu.float {
+  top: calc(100% + var(--sp-1));
+}
+.menu-hd {
+  padding: var(--sp-1_5) var(--sp-2) var(--sp-1);
+}
+.menu-item {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-item);
+}
+.menu-sep {
+  margin: var(--sp-1);
+}
+#macmenu {
+  padding: var(--pad-menu);
+}
+#macmenu button {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--sp-6);
+}
+#macmenu hr {
+  margin: var(--sp-1) var(--sp-2);
+}
+
+/* 常规表单弹层：20pt 外边距 / 字段间 12pt / 字段内 label-input 6pt */
+.m-hd,
+#main-window .mask .m-hd {
+  padding: var(--sp-4) var(--pad-sheet) var(--sp-3);
+  gap: var(--gap-group);
+}
+.m-body,
+#main-window .mask .m-body {
+  padding: var(--sp-1) var(--pad-sheet) var(--pad-sheet);
+  gap: var(--gap-group);
+}
+.m-ft,
+#main-window .mask .m-ft {
+  padding: var(--sp-3) var(--pad-sheet);
+  gap: var(--gap-group);
+}
+.m-actions {
+  gap: var(--gap-item);
+}
+.fld {
+  gap: var(--gap-compact);
+}
+.fld-err {
+  gap: var(--gap-tight);
+}
+
+/* 确认层与警告框 */
+.sheet-in,
+#main-window .mask .sheet-in {
+  padding: var(--pad-sheet);
+  gap: var(--gap-group);
+}
+#main-window .decision-alert .sheet-in {
+  gap: var(--sp-2) var(--sp-4);
+}
+.sheet-box {
+  padding: var(--sp-3);
+  gap: var(--gap-compact);
+}
+.sheet-box .li {
+  gap: var(--gap-item);
+}
+.sheet-box .li-l {
+  gap: var(--gap-compact);
+}
+.sheet-ft,
+#main-window .mask .sheet-ft {
+  padding: var(--sp-3) var(--pad-sheet);
+  gap: var(--gap-item);
+}
+#main-window .inline-msg {
+  gap: var(--gap-item);
+}
+
+/* 命令面板 */
+.pal-hd {
+  padding: var(--sp-3) var(--sp-4);
+  gap: var(--gap-item);
+}
+.pal-list {
+  padding: var(--sp-2);
+}
+.pal-grp {
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+}
+.pal-row {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-item);
+}
+.pal-ft {
+  padding: var(--sp-2) var(--sp-4);
+  gap: var(--gap-group);
+}
+#main-window #commands {
+  padding: var(--sp-2);
+}
+#main-window .command-search {
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
+  margin-bottom: var(--sp-1);
+  gap: var(--gap-item);
+}
+#main-window #no-command {
+  padding: var(--pad-stage);
+}
+
+/* ---------- 5. 传输面板与系统通知（统一 16pt 左沿，兼容 batch-head 清除按钮） ---------- */
+#main-window .tp-header {
+  padding: 0 var(--sp-3) 0 var(--sp-4);
+  gap: var(--gap-compact);
+}
+#main-window #filters button {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-tight);
+}
+#main-window .batch {
+  padding: var(--sp-2) 0;
+}
+#main-window .batch.single {
+  padding: var(--sp-1_5) 0;
+}
+#main-window .batch-toggle {
+  width: calc(100% - 16px);
+  margin: 0 var(--sp-2);
+  padding: 0 var(--sp-2);
+  gap: var(--gap-item);
+}
+#main-window .batch-head {
+  padding-right: var(--sp-2);
+  gap: var(--gap-tight);
+}
+#main-window .batch-head .batch-toggle {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  margin: 0 0 0 var(--sp-2);
+}
+#main-window .batch-head .batch-clear {
+  margin-top: 0;
+}
+#main-window .batch-tools {
+  padding: var(--sp-1_5) var(--sp-4);
+  gap: var(--gap-compact);
+}
+#main-window .batch-tools.folder-tools {
+  padding: var(--sp-1) var(--sp-4);
+}
+#main-window .item {
+  padding: var(--sp-2) var(--sp-4);
+  column-gap: var(--gap-item);
+}
+#main-window .item .tools {
+  gap: var(--gap-tight);
+}
+#main-window .item .filemeta {
+  margin-top: var(--sp-1);
+}
+#main-window .item .attempt-note {
+  margin: var(--sp-micro) var(--sp-1) 0 0;
+}
+#main-window .item .meter {
+  margin: var(--sp-1_5) var(--sp-1) 0 0;
+}
+#main-window .item .filesize {
+  margin-right: var(--sp-2);
+}
+#main-window .item .status-dot-label {
+  margin-right: var(--sp-1);
+}
+#main-window .item .status-dot-label.bad {
+  margin-right: var(--sp-2);
+}
+#main-window .item .reveal {
+  margin-left: var(--sp-1);
+}
+/* 异常卡片外缩 8pt + 内距 8pt = 16pt，与普通传输行文字左沿严格齐平 */
+#main-window .item.error,
+#main-window .item.skip {
+  margin: var(--sp-1) var(--sp-2);
+  padding: var(--sp-2);
+}
+#main-window .item .tp-err-line {
+  margin: var(--sp-1_5) var(--sp-1) var(--sp-micro) 0;
+  padding: var(--sp-micro) 0 var(--sp-micro) var(--sp-2);
+}
+#main-window .empty {
+  padding: var(--sp-8) var(--sp-4);
+  gap: var(--gap-item);
+}
+#main-window .offer {
+  gap: var(--gap-group);
+  padding: var(--sp-3) var(--sp-4);
+}
+#main-window .offer > div > div {
+  gap: var(--gap-item);
+  margin-top: var(--sp-2);
+}
+#main-window .past {
+  padding: var(--sp-2) var(--sp-4) var(--sp-4);
+}
+#main-window .past-head,
+#main-window .past-row {
+  padding: var(--sp-2) 0;
+  gap: var(--gap-item);
+}
+#main-window .past p {
+  padding-top: var(--sp-2);
+}
+#main-window #notification {
+  top: var(--sp-2);
+  right: var(--sp-3);
+  padding: var(--sp-1);
+  gap: var(--gap-tight);
+}
+#main-window #notice-body {
+  padding: var(--sp-2);
+  gap: var(--gap-group);
+}
+#main-window .notice-txt {
+  gap: var(--gap-micro);
+}
+#main-window #notice-x {
+  margin-top: var(--sp-micro);
+}
+#main-window .demo-msg {
+  padding: var(--sp-2) var(--sp-4);
+}
+
+/* ---------- 6. 设置窗口（HIG Settings & Legacy Settings） ---------- */
+.hig-settings .hs-chrome {
+  padding: 0 var(--sp-3) var(--sp-2);
+}
+.hig-settings .hs-tabs {
+  gap: var(--gap-tight);
+}
+.hig-settings .hs-tabs button {
+  padding: var(--sp-1_5) var(--sp-3);
+  gap: var(--gap-tight);
+}
+.hig-settings .hs-page {
+  padding: var(--sp-4) var(--pad-sheet);
+}
+.hig-settings .hs-group {
+  padding: 0 var(--pad-card);
+}
+/* 异组卡片拉开 16pt，与组内 12pt 行内距形成清晰层次 */
+.hig-settings .hs-group + .hs-group {
+  margin-top: var(--sec-md);
+}
+.hig-settings .hs-row {
+  padding: var(--sp-3) 0;
+  gap: var(--gap-group);
+}
+.hig-settings .hs-pair {
+  gap: var(--gap-item);
+}
+.hig-settings .hs-num,
+.hig-settings .hs-font {
+  padding: 0 var(--pad-ctrl-sm);
+}
+.hig-settings .hs-foot {
+  padding: var(--sp-3) var(--pad-sheet);
+  gap: var(--gap-item);
+}
+.hig-settings .hs-thumbs {
+  gap: var(--sp-4);
+  padding: var(--sp-1);
+}
+/* 缩略图与自身文字标签收紧 6pt，缩略图之间拉开 16pt */
+.hig-settings .hs-thumbs button {
+  gap: var(--gap-compact);
+}
+.hig-settings .hs-sample,
+.hs-readonly {
+  padding: var(--sp-3);
+  margin-top: var(--sec-sm);
+}
+.hig-settings .hs-auth {
+  gap: var(--gap-item);
+  padding: var(--sp-3) 0;
+}
+.set-nav {
+  padding: var(--sp-2);
+  gap: var(--gap-micro);
+}
+.set-nav-item {
+  padding: 0 var(--pad-ctrl-sm);
+  gap: var(--gap-item);
+}
+.set-page {
+  padding: var(--pad-sheet) var(--sp-6);
+}
+.set-page-d {
+  margin-bottom: var(--sec-md);
+}
+.set-row {
+  padding: var(--sp-3) 0;
+  gap: var(--sp-4);
+}
+#main-window .native-text,
+#main-window .num-setting input {
+  padding: 0 var(--pad-ctrl-sm);
+}
+#main-window .font-demo {
+  padding: var(--sp-4);
+}
+#main-window .os-sample,
+#main-window .os-toggle {
+  padding: var(--sp-3) var(--sp-4);
+  gap: var(--gap-group);
+}
+#main-window .location-box {
+  padding: var(--sp-2) var(--sp-3);
+  gap: var(--gap-item);
+}
+#main-window .version-setting {
+  padding: var(--sp-4) 0;
+  gap: var(--gap-group);
+}
+#main-window .set-product {
+  gap: var(--gap-group);
+}
+
+/* ---------- 7. 预览、代码编辑、更新日志与下载定位 ---------- */
+.code-bar {
+  padding: 0 var(--sp-3);
+  gap: var(--gap-group);
+}
+.code-lines {
+  padding: var(--sp-3) 0;
+}
+.code-ln {
+  padding: 0 var(--sp-4) 0 var(--sp-3);
+  gap: var(--gap-group);
+}
+.code-diag {
+  padding: var(--sp-2) var(--sp-3);
+  gap: var(--gap-item);
+}
+.img-stage {
+  padding: var(--sp-4);
+}
+.pv-fallback {
+  padding: var(--pad-stage);
+  gap: var(--gap-item);
+}
+#main-window .picture-body {
+  padding: 0 var(--pad-sheet) var(--sp-4);
+}
+#main-window .finder-hd,
+#main-window .edit-head {
+  padding: 0 var(--sp-4);
+}
+#main-window .edit-tools,
+#main-window .folder-path {
+  padding: var(--sp-2) var(--sp-4);
+}
+#main-window .finder-list {
+  padding: var(--sp-1) var(--sp-2) var(--sp-3);
+}
+#main-window .finder-row {
+  padding: 0 var(--sp-2);
+  gap: var(--gap-compact);
+}
+#main-window .finder-row > span:first-child {
+  gap: var(--gap-item);
+}
+#main-window #ln,
+#main-window #text-content {
+  padding: var(--sp-3) var(--sp-4);
+}
+#main-window #ln {
+  padding-right: var(--sp-3);
+}
+#main-window #diagnostic {
+  padding: var(--sp-2) var(--sp-4);
+}
+#main-window .side-code {
+  gap: var(--gap-group);
+}
+#main-window .side-code pre {
+  padding: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+#main-window #release-tip {
+  right: var(--sp-3);
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  gap: var(--gap-group);
+}
+#main-window .release-hd {
+  padding: var(--pad-sheet) var(--pad-sheet) var(--sp-4);
+}
+#main-window .release-scroll {
+  padding: 0 var(--pad-sheet);
+}
+#main-window .note-list {
+  padding: var(--sp-2) 0 var(--sp-3);
+}
+#main-window .note-row {
+  gap: var(--gap-group);
+  padding: var(--sp-2) 0;
+}
+#main-window .install-info {
+  gap: var(--gap-item);
+  padding: var(--sp-3) var(--pad-sheet) var(--sp-4);
+}
+#main-window .github-body {
+  padding: var(--sp-4) 0 var(--pad-sheet);
+}
+#main-window .github-body h3,
+#main-window .github-body h4 {
+  margin: var(--sp-5) 0 var(--sp-2);
+}
+#main-window .github-body ul,
+#main-window .github-body p,
+#main-window .github-body li + li {
+  margin-top: var(--sp-2);
+}
+#main-window .migration-window .migration-copy {
+  padding: var(--sp-4) var(--pad-sheet) var(--pad-sheet);
+}
+#main-window .migration-copy ol {
+  margin: var(--sp-5) 0;
+  gap: var(--sp-4);
+}
+#main-window .nothing-listed {
+  gap: var(--gap-item);
+  padding: var(--pad-stage);
+}
+#main-window .nothing-listed .btn {
+  margin-top: var(--sp-2);
+}
+#main-window .inactive-view {
+  padding: var(--pad-stage);
+}
+#main-window .inactive-view h2 {
+  margin: var(--sp-3) 0 var(--sp-2);
+}
+#main-window .inactive-view p {
+  margin: 0 0 var(--sp-5);
+}
+
+/* ---------- 8. 文档壳层与示例画廊（Editorial Shell） ---------- */
+.topbar-doc-in {
+  gap: var(--sp-5);
+}
+.brand-mark {
+  gap: var(--gap-item);
+}
+.brand-mark .ver {
+  margin-left: var(--sp-1);
+  padding-left: var(--sp-3);
+}
+.doc-links {
+  gap: var(--gap-tight);
+}
+.doc-links a {
+  padding-inline: var(--sp-3);
+}
+.studio-prefs {
+  gap: var(--gap-item);
+}
+#stress-panel {
+  padding: var(--pad-card);
+}
+.accent-picker {
+  margin: var(--sp-2) 0;
+  padding-bottom: var(--sp-3);
+}
+.wrap {
+  padding-top: var(--sp-6);
+  padding-bottom: 64px;
+}
+#main-window .preview {
+  gap: var(--sp-3);
+}
+#main-window .labbar {
+  gap: var(--sp-3);
+}
+#main-window #paths {
+  gap: var(--gap-tight);
+  padding: var(--pad-slot);
+}
+#main-window #paths button {
+  gap: var(--gap-compact);
+  padding: 0 var(--sp-3);
+}
+#main-window #scenes {
+  gap: var(--gap-tight);
+  padding: var(--sp-1) var(--sp-micro);
+  margin: calc(-1 * var(--sp-1)) calc(-1 * var(--sp-micro));
+}
+#main-window #scenes button {
+  padding-inline: var(--sp-3);
+}
+/* 阴影裁切内外分层：#studio-desktop 留足外扩余量；#demo-window 自身不裁切浮层投影，圆角裁切下沉至侧栏/主内容区/遮罩内层 */
+#studio-desktop {
+  padding: var(--sp-12) max(var(--sp-8), 2.7%) var(--sp-8);
+}
+#main-window #demo-window {
+  overflow: visible;
+  box-shadow: 0 12px 28px -8px #1627573d, 0 4px 12px -4px #06123924, 0 0 0 1px #0013352b;
+}
+#main-window #demo-window > #demo-sidebar {
+  border-radius: 15px 0 0 15px;
+  overflow: hidden;
+}
+#main-window #demo-window > .app-main {
+  border-radius: 0 15px 15px 0;
+  overflow: hidden;
+}
+#main-window #demo-window > .mask,
+#main-window #demo-window > #window-off,
+#main-window #demo-window > #commandbox {
+  border-radius: inherit;
+  overflow: hidden;
+}
+#macbar {
+  padding: 0 var(--sp-4);
+  gap: var(--gap-group);
+}
+#app-menus button {
+  padding: 0 var(--sp-2);
+}
+.mac-status {
+  gap: var(--gap-group);
+}
+#main-window + div + section,
+.sec {
+  margin-top: var(--sec-page);
+}
+.sec-hd {
+  padding-bottom: var(--sp-3);
+  margin-bottom: var(--sec-lg);
+  gap: var(--sp-4);
+}
+.gallery-stage {
+  padding: var(--sp-8);
+}
+.gallery-stage.compact {
+  padding: var(--pad-stage);
+}
+.gallery-stage.col {
+  gap: var(--sp-5);
+}
+.panel {
+  padding: var(--pad-sheet);
+}
+.panel-hd {
+  gap: var(--gap-group);
+  margin-bottom: var(--sec-md);
+}
+.panel-note {
+  margin-top: var(--sec-md);
+  padding-top: var(--sp-3);
+}
+.grid-2,
+.grid-3 {
+  gap: var(--sp-4);
+}
+.delta-grid {
+  gap: var(--sp-5) var(--sp-6);
+  margin-top: var(--sp-6);
+  padding-top: var(--sp-5);
+}
+.swatch-grid {
+  gap: var(--sp-3);
+}
+#live-swatches .sw-info,
+.sw-info {
+  padding: var(--sp-3) var(--sp-4);
+}
+.icon-tiers {
+  gap: var(--sp-3);
+  margin-bottom: var(--sec-md);
+}
+.icon-tier {
+  padding: var(--pad-card);
+  gap: var(--gap-item);
+}
+.icon-grid {
+  gap: var(--sp-3);
+}
+.icon-cell {
+  padding: var(--sp-3) var(--sp-2);
+  gap: var(--gap-compact);
+}
+.demo-row,
+.demo-col {
+  gap: var(--gap-group);
+}
+.state-list {
+  gap: var(--sp-4);
+}
+.st-cell {
+  gap: var(--gap-compact);
+}
+.settings-examples {
+  padding: var(--pad-sheet);
+  gap: var(--sp-4);
+}
+.settings-examples p {
+  margin-top: var(--sp-1_5);
+}
+</style>
 </head>
 <body>
 
@@ -3134,7 +3994,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
                 <span class="ic" data-icon="database" data-size="14" style="color:var(--fg-3)"></span>
                 <input id="hig-location" class="grow" type="text" aria-label="目录路径" autocomplete="off">
               </div>
-              <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--fg-3)">
+              <span style="display:inline-flex;align-items:center;gap:var(--gap-tight);font-size:11px;color:var(--fg-3)">
                 <span class="kbd">↵</span> 跳转 <span class="kbd">Esc</span> 取消
               </span>
             </div>
@@ -3282,6 +4142,10 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
               <span class="sep-dot">·</span>
               <span class="sel-txt" id="status-sel-text">已选 1 个文件</span>
               <button class="btn text-link" id="btn-clear-sel">清除</button>
+            </span>
+            <span id="sync-status" class="sync-status" role="status" hidden>
+              <span class="sync-msg">文件已上传，列表刷新失败</span>
+              <button class="btn text-link" id="sync-retry" data-go="uploadsync-retry">重试</button>
             </span>
             <button class="page-btn tabular">100 条/页 <span class="ic" data-icon="chevrons-up-down" data-size="12"></span></button>
           </div>
@@ -3458,7 +4322,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
             <span class="st-lab">Danger Ghost</span>
           </div>
         </div>
-        <div class="state-list" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
+        <div class="state-list" style="margin-top:var(--sec-md);padding-top:var(--sec-md);border-top:1px solid var(--border)">
           <div class="st-cell"><button class="btn primary is-hover">悬停</button><span class="st-lab">Hover</span></div>
           <div class="st-cell"><button class="btn primary is-focus">焦点</button><span class="st-lab">Focus Ring</span></div>
           <div class="st-cell"><button class="btn primary is-disabled">禁用</button><span class="st-lab">Disabled</span></div>
@@ -3483,7 +4347,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
             </div>
           </div>
 
-          <div class="demo-row" style="gap:14px;align-items:flex-end">
+          <div class="demo-row" style="gap:var(--sp-4);align-items:flex-end">
             <div class="fld">
               <span class="fld-lab">内嵌图标前缀搜索</span>
               <div class="search-field" style="width:220px">
@@ -3508,10 +4372,10 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
           </div>
 
           <div class="demo-row" style="gap:20px;padding-top:4px">
-            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="check on"><span class="ic" data-icon="check" data-size="10"></span></span>已勾选</span>
-            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="check"></span>未勾选</span>
-            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="radio on"></span>跟随系统</span>
-            <span style="display:inline-flex;align-items:center;gap:7px;font-size:13px"><span class="radio"></span>浅色</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--gap-compact);font-size:13px"><span class="check on"><span class="ic" data-icon="check" data-size="10"></span></span>已勾选</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--gap-compact);font-size:13px"><span class="check"></span>未勾选</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--gap-compact);font-size:13px"><span class="radio on"></span>跟随系统</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--gap-compact);font-size:13px"><span class="radio"></span>浅色</span>
             <span class="status-dot-label"><i class="dot ok"></i>已完成</span>
             <span class="status-dot-label"><i class="dot warn"></i>等待网络</span>
             <span class="status-dot-label" style="color:var(--danger)"><i class="dot err"></i>失败</span>
@@ -3533,7 +4397,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
         <div class="demo-col" style="gap:16px">
           <div>
             <div class="st-lab" style="margin-bottom:6px">根目录（Bucket 即当前段）</div>
-            <div style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--topbar)">
+            <div style="padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:8px;background:var(--topbar)">
               <div class="crumb-bar">
                 <span class="crumb-seg bucket current"><span class="ic" data-icon="database" data-size="14" style="color:var(--fg-2)"></span><span>report-history-version</span></span>
                 <button class="crumb-copy"><span class="ic" data-icon="link" data-size="14"></span></button>
@@ -3543,7 +4407,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
 
           <div>
             <div class="st-lab" style="margin-bottom:6px">多级目录折叠（点击 … 弹出折叠上级）</div>
-            <div style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--topbar)">
+            <div style="padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:8px;background:var(--topbar)">
               <div class="crumb-bar">
                 <button class="crumb-seg bucket"><span class="ic" data-icon="database" data-size="14"></span><span>report-history-version</span></button>
                 <span class="crumb-chev"><span class="ic" data-icon="chevron-right" data-size="12"></span></span>
@@ -3561,12 +4425,12 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
 
           <div>
             <div class="st-lab" style="margin-bottom:6px">⌘L 路径直达编辑态</div>
-            <div style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--topbar);display:flex;align-items:center;gap:8px">
+            <div style="padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:8px;background:var(--topbar);display:flex;align-items:center;gap:var(--gap-item)">
               <div class="inp is-focus" style="flex:1;height:26px">
                 <span class="grow">report-history-version/2026/q4/design/</span>
                 <span class="caret-line"></span>
               </div>
-              <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--fg-3);white-space:nowrap">
+              <span style="display:inline-flex;align-items:center;gap:var(--gap-tight);font-size:11px;color:var(--fg-3);white-space:nowrap">
                 <span class="kbd">↵</span> 跳转 <span class="kbd">Esc</span>
               </span>
             </div>
@@ -3577,7 +4441,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
 
       <div class="panel">
         <div class="panel-hd"><span class="panel-title">账号-空间展开树与折叠 Rail</span><span class="panel-meta">手风琴展开/收起 · 加载/失败/空态 · 50px Rail</span></div>
-        <div style="display:flex;gap:18px;align-items:flex-start">
+        <div style="display:flex;gap:var(--sp-4);align-items:flex-start">
           <div class="rail-demo">
             <div class="rail-btn"><span class="prov-badge kodo" style="width:20px;height:20px">Q</span></div>
             <div class="rail-btn active"><span class="prov-badge oss" style="width:20px;height:20px">A</span></div>
@@ -3628,14 +4492,14 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
     </div>
 
     <!-- Context Menus & Popover Menus -->
-    <div class="grid-2" style="margin-bottom:18px">
+    <div class="grid-2" style="margin-bottom:var(--sec-md)">
       <!-- Object Right-Click Menu in List Context -->
       <div class="panel">
         <div class="panel-hd">
           <span class="panel-title">对象右键菜单（列表行上下文）</span>
           <span class="panel-meta">单选 7 项 · 删除置底 · 主窗口可直接右键体验</span>
         </div>
-        <div style="position:relative;border:1px solid var(--border);border-radius:9px;background:var(--bg);padding:6px;min-height:318px;overflow:hidden">
+        <div style="position:relative;border:1px solid var(--border);border-radius:9px;background:var(--bg);padding:var(--sp-2);min-height:344px;overflow:hidden">
           <div class="obj-row" style="grid-template-columns:26px 1fr 78px">
             <span><span class="check"></span></span>
             <span class="c-nm"><span class="ic ic-folder" data-icon="folder" data-size="16"></span><span>release-bundles</span></span>
@@ -3679,7 +4543,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
           <span class="panel-title">工具栏下拉与分页菜单</span>
           <span class="panel-meta">上传 ▾ · 更多 ▾ · 每页条数</span>
         </div>
-        <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;min-height:300px;padding:14px;border:1px solid var(--border);border-radius:9px;background:var(--canvas-bg)">
+        <div style="display:flex;flex-wrap:wrap;gap:var(--sp-4);align-items:flex-start;min-height:300px;padding:var(--sp-4);border:1px solid var(--border);border-radius:9px;background:var(--canvas-bg)">
           <div style="display:flex;flex-direction:column;gap:12px">
             <div class="menu" style="min-width:176px">
               <div class="menu-hd">上传选项</div>
@@ -3838,11 +4702,11 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
       </div>
 
       <!-- Image & File Preview Modal (Unified 316px Viewport) -->
-      <div class="panel span-2" style="padding:20px 22px">
-        <div class="panel-hd" style="margin-bottom:14px">
+      <div class="panel span-2">
+        <div class="panel-hd">
           <div>
             <span class="panel-title">图片与文件预览弹层</span>
-            <span class="panel-meta" style="margin-left:10px">316px 固定视口 · 缩放、透明棋盘格与相邻切换</span>
+            <span class="panel-meta" style="margin-left:var(--sp-2)">316px 固定视口 · 缩放、透明棋盘格与相邻切换</span>
           </div>
           <div class="seg-macos" id="sample-img-mode-seg">
             <button data-img="photo" class="active">图片预览</button>
@@ -3868,7 +4732,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
               </div>
             </div>
 
-            <div style="padding:0 18px 14px">
+            <div style="padding:0 var(--pad-sheet) var(--sp-4)">
               <div class="img-pv-box">
                 <div class="code-bar" id="sample-img-pv-bar">
                   <div class="code-bar-l">
@@ -3960,11 +4824,11 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
       </div>
 
       <!-- Preview Editor (Redesigned with Code Formatting) -->
-      <div class="panel span-2" style="padding:20px 22px">
-        <div class="panel-hd" style="margin-bottom:14px">
+      <div class="panel span-2">
+        <div class="panel-hd">
           <div>
             <span class="panel-title">文本预览与代码格式化编辑器</span>
-            <span class="panel-meta" style="margin-left:10px">支持 JSON / XML / HTML / YAML / TOML / CSS / SQL 一键格式化 · 可直接点击体验</span>
+            <span class="panel-meta" style="margin-left:var(--sp-2)">支持 JSON / XML / HTML / YAML / TOML / CSS / SQL 一键格式化 · 可直接点击体验</span>
           </div>
           <div class="seg-macos" id="ed-mode-seg">
             <button data-ed="formatted" class="active">格式化后</button>
@@ -3984,7 +4848,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
               <button class="icon-btn sm" aria-label="关闭"><span class="ic" data-icon="x" data-size="16"></span></button>
             </div>
 
-            <div style="padding:0 18px 14px">
+            <div style="padding:0 var(--pad-sheet) var(--sp-4)">
               <div class="code-box">
                 <div class="code-bar">
                   <div class="code-bar-l">
@@ -4054,11 +4918,11 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
         <div class="demo-row"><button class="btn secondary" data-example="settingsdemo">外观设置</button><button class="btn secondary" data-example="preferences">传输与下载</button></div>
       </div>
       <!-- Update Check & Install Flow -->
-      <div class="panel span-2" id="updates" style="padding:20px 22px;scroll-margin-top:74px">
-        <div class="panel-hd" style="margin-bottom:14px">
+      <div class="panel span-2" id="updates" style="scroll-margin-top:74px">
+        <div class="panel-hd">
           <div>
             <span class="panel-title">检测更新与安装确认</span>
-            <span class="panel-meta" style="margin-left:10px">顶栏右端 26px 紧凑入口（空闲不占位）· 菜单 / ⌘K 手动触发 · 后台 30min 静默检查</span>
+            <span class="panel-meta" style="margin-left:var(--sp-2)">顶栏右端 26px 紧凑入口（空闲不占位）· 菜单 / ⌘K 手动触发 · 后台 30min 静默检查</span>
           </div>
           <div class="seg-macos" id="upd-mode-seg">
             <button data-upd="ready" class="active">待安装 Ready</button>
@@ -4323,6 +5187,7 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
       if (crumbBucketName && bucketBtn.dataset.bucket) {
         crumbBucketName.textContent = bucketBtn.dataset.bucket;
       }
+      clearUploadSync();
     }
   });
 
@@ -4898,6 +5763,7 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
     for(const el of [notice,command,tp,$('message'),updateBtn])el.hidden=true;
     win.classList.remove('offline');
     closeMenus();hideOptions();queue.scrollTop=0;filtering=false;
+    clearUploadSync();
     resetListing();
     nTarget=null;consumed=false;
   }
@@ -4947,6 +5813,7 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
   }
   const listingSnapshot=()=>({path:folderPath,scroll:objList.scrollTop,selected:query?[]:[...objList.querySelectorAll('.obj-row.selected')].map(x=>x.dataset.idx)});
   function renderListing(snapshot,notify=true){
+    clearUploadSync();
     folderPath=snapshot.path;
     closeMenus();
     query=snapshot.term||'';search.value=query;
@@ -6262,7 +7129,7 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
 
 
   const paths={
-    workspace:['文件管理','folder',{browse:'浏览文件',rename:'行内改名',contextsingle:'单选菜单',contextmulti:'多选菜单',contextdir:'目录菜单',editpath:'编辑路径',settingsdemo:'设置窗口'}],
+    workspace:['文件管理','folder',{browse:'浏览文件',uploadsync:'上传后更新',rename:'行内改名',contextsingle:'单选菜单',contextmulti:'多选菜单',contextdir:'目录菜单',editpath:'编辑路径',settingsdemo:'设置窗口'}],
     transfers:['传输面板','arrow-up-down',{active:'传输中',one:'单项完成',mixed:'部分失败',history:'重启后记录',empty:'空列表'}],
     notifications:['传输通知','bell',{offer:'首次引导',preferences:'通知设置',denied:'系统拒绝',notice:'后台通知',parallel:'两批并行',silent:'静默条件',expired:'记录已清除'}],
     updates:['版本更新','package',{release:'本版日志',migration:'旧版迁移',install:'安装演示',onboard:'更新后提示',nonotes:'说明缺失',badpackage:'校验失败',installfail:'保存队列失败'}],
@@ -6334,7 +7201,10 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
       if(currLive().length&&!$('quit-warning')?.textContent)controls=opt('quit-fail-queue','模拟队列保存失败');
     }
     else if(path==='workspace'&&!visiblePanel){
-      hint=activeScene==='rename'?'Return 确认文件名，Esc 取消。扩展名也可以编辑。':activeScene==='editpath'?'输入目录，按 Return 前往，按 Esc 取消。':'单击选择，Space 预览，Return 改名。右键查看可用操作。';
+      if(activeScene==='uploadsync'){
+        hint='“模拟上传成功”就地插入新文件并保留选择、滚动和搜索；批量上传不闪烁，减少动态效果时跳过提示。“模拟刷新失败”后底栏可重试。';
+        controls=opt('uploadsync-success','模拟上传成功','upload')+opt('uploadsync-batch','模拟批量上传','upload')+opt('uploadsync-fail','模拟刷新失败','refresh');
+      }else hint=activeScene==='rename'?'Return 确认文件名，Esc 取消。扩展名也可以编辑。':activeScene==='editpath'?'输入目录，按 Return 前往，按 Esc 取消。':'单击选择，Space 预览，Return 改名。右键查看可用操作。';
     }
     else if(!releaseTip.hidden){hint='「查看本版更新」直达 GitHub v'+sim.version+' 发布页。帮助菜单仍可离线回看。';controls=opt('whats-new','帮助 · 本版本更新内容','book-open')}
     else if(visiblePanel){
@@ -6406,6 +7276,7 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
     renderUpdateButton();render(true);
     if(path==='workspace'){
       selectObject(3);
+      if(scene==='uploadsync')objList.scrollTop=0;
       if(scene==='rename')window.higObjects.startRename();
       if(scene.startsWith('context'))window.higObjects.showContext(scene==='contextdir'?'directory':scene.slice(7));
       if(scene==='settingsdemo')window.higSettings.open('appearance');
@@ -6959,8 +7830,132 @@ Object.assign(ICONS,{"cloud": "\n  <path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.
       return true;
     }
     newButton.onclick=()=>run('new-folder');
-    return {startRename,showContext,selection,invoke:run,sync,reset,showRows,contents,hasFolder:path=>store.has(keyOf(path))};
+    function uploadNames(){
+      if(!Array.isArray(listedPath)||!store.has(keyOf(listedPath)))return [];
+      return store.get(keyOf(listedPath)).map(nameOf);
+    }
+    function insertUploads(items){
+      if(!Array.isArray(listedPath)||!store.has(keyOf(listedPath)))return [];
+      const src=store.get(keyOf(listedPath)),scroll=objList.scrollTop;
+      const listTop=objList.getBoundingClientRect().top;
+      const topRow=scroll>0&&rows().find(r=>r.getBoundingClientRect().bottom>listTop);
+      const previousTop=topRow&&topRow.offsetTop;
+      let lastDir=-1;
+      for(let i=0;i<src.length;i++)if(dir(src[i]))lastDir=i;
+      const at=lastDir+1;
+      let anchor=null;
+      for(const row of objList.querySelectorAll('.obj-row'))if(dir(row))anchor=row;
+      const added=[];
+      for(const item of items){
+        const row=document.createElement('div');
+        row.className='obj-row';row.dataset.idx=String(nextId++);row.dataset.uploadSync='new';
+        row.innerHTML=`<span><span class="check"></span></span><span class="c-nm"><span class="ic ic-file" data-icon="${fileIcon(item.name)}" data-size="16"></span><span>${esc(item.name)}</span></span><span class="c-sz">${esc(item.size)}</span><span class="c-tm">${esc(item.time)}</span>`;
+        injectIcons(row);
+        src.splice(at+added.length,0,row.cloneNode(true));
+        if(anchor){anchor.after(row);anchor=row}else{objList.prepend(row);anchor=row}
+        added.push(row);
+      }
+      searchFiles();
+      objList.scrollTop=scroll+(topRow?topRow.offsetTop-previousTop:0);
+      return added;
+    }
+    return {startRename,showContext,selection,invoke:run,sync,reset,showRows,contents,hasFolder:path=>store.has(keyOf(path)),names:uploadNames,insertUploads};
   })();
+
+  const uploadSyncState={pending:[],flashRow:null,flashTimer:0};
+  function clearUploadFlash(){
+    if(uploadSyncState.flashTimer){clearTimeout(uploadSyncState.flashTimer);uploadSyncState.flashTimer=0}
+    if(uploadSyncState.flashRow)uploadSyncState.flashRow.classList.remove('is-upload-new');
+    uploadSyncState.flashRow=null;
+  }
+  function clearUploadSync(){
+    uploadSyncState.pending=[];
+    clearUploadFlash();
+    const status=document.getElementById('sync-status');
+    if(status)status.hidden=true;
+  }
+  function uploadMotionOff(){
+    return document.documentElement.hasAttribute('data-motion')||matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  function uploadTaken(){
+    const taken=new Set(window.higObjects.names());
+    for(const item of uploadSyncState.pending)taken.add(item.name);
+    return taken;
+  }
+  function uniqueUploadName(base,ext,taken){
+    let n=1,name=`${base}${ext}`;
+    while(taken.has(name)){n++;name=`${base}-${n}${ext}`}
+    return name;
+  }
+  function makeUploadItem(name,size='48.2 KB'){
+    return {name,size,time:'2026-12-28 10:24'};
+  }
+  function flashUploadRow(row){
+    if(!row||row.hidden||row.classList.contains('selected')||uploadMotionOff())return;
+    const frame=objList.getBoundingClientRect(),box=row.getBoundingClientRect();
+    if(!box.height||box.bottom<=frame.top||box.top>=frame.bottom)return;
+    row.classList.add('is-upload-new');
+    uploadSyncState.flashRow=row;
+    uploadSyncState.flashTimer=setTimeout(()=>{
+      if(uploadSyncState.flashRow===row)uploadSyncState.flashRow=null;
+      uploadSyncState.flashTimer=0;
+      row.classList.remove('is-upload-new');
+    },1650);
+  }
+  function uploadSyncSuccess(){
+    if(activeScene!=='uploadsync'||path!=='workspace')return;
+    clearUploadFlash();
+    const taken=uploadTaken();
+    const item=makeUploadItem(uniqueUploadName('upload-preview','.md',taken));
+    const [row]=window.higObjects.insertUploads([item]);
+    if(row)flashUploadRow(row);
+    $('aria-msg').textContent=`已同步新文件 ${item.name}`;
+  }
+  function uploadSyncBatch(){
+    if(activeScene!=='uploadsync'||path!=='workspace')return;
+    clearUploadFlash();
+    const taken=uploadTaken(),items=[];
+    for(let i=0;i<3;i++){
+      const name=uniqueUploadName('batch-upload','.md',taken);
+      taken.add(name);
+      items.push(makeUploadItem(name));
+    }
+    window.higObjects.insertUploads(items);
+    $('aria-msg').textContent=`已同步 ${items.length} 个新文件`;
+  }
+  function uploadSyncFail(){
+    if(activeScene!=='uploadsync'||path!=='workspace')return;
+    clearUploadFlash();
+    const taken=uploadTaken();
+    const item=makeUploadItem(uniqueUploadName('upload-pending','.md',taken));
+    uploadSyncState.pending.push(item);
+    const status=document.getElementById('sync-status');
+    if(status)status.hidden=false;
+    $('aria-msg').textContent='文件已上传，列表刷新失败';
+  }
+  function uploadSyncRetry(){
+    if(activeScene!=='uploadsync'||path!=='workspace')return;
+    const status=document.getElementById('sync-status');
+    const refocus=!!status&&status.contains(document.activeElement);
+    const pending=uploadSyncState.pending.splice(0);
+    clearUploadFlash();
+    if(status)status.hidden=true;
+    if(pending.length)window.higObjects.insertUploads(pending);
+    if(pending.length)$('aria-msg').textContent=`已同步 ${pending.length} 个文件`;
+    if(refocus){
+      const target=objList.querySelector('.obj-row.selected')||objList;
+      target.focus({preventScroll:true});
+    }
+  }
+  Object.assign(handlers,{
+    'uploadsync-success':uploadSyncSuccess,
+    'uploadsync-batch':uploadSyncBatch,
+    'uploadsync-fail':uploadSyncFail,
+    'uploadsync-retry':uploadSyncRetry
+  });
+  $('tools').addEventListener('mousedown',e=>{
+    if(activeScene==='uploadsync'&&e.target.closest('[data-go^="uploadsync-"]'))e.preventDefault();
+  });
 
   // Keep example-only shortcuts out of the component catalogue.
   // The path and context views are also used by the navigation specimens below.

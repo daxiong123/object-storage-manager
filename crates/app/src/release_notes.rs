@@ -23,6 +23,7 @@ pub fn local_candidate_notes(version: &str) -> Option<&'static str> {
     match version {
         "1.1.0-rc.1" => Some(include_str!("release-v1.1.0-rc.1.md")),
         "1.1.0-rc.2" => Some(include_str!("release-v1.1.0-rc.2.md")),
+        "1.1.0-rc.3" => Some(include_str!("release-v1.1.0-rc.3.md")),
         _ => None,
     }
 }
@@ -320,12 +321,12 @@ mod tests {
     #[test]
     fn local_candidate_has_exact_notes_without_a_public_release() {
         let services = AppServices::open_at(":memory:").unwrap();
-        for version in ["1.1.0-rc.1", "1.1.0-rc.2"] {
+        for version in ["1.1.0-rc.1", "1.1.0-rc.2", "1.1.0-rc.3"] {
             let notes = services.release_notes(version).unwrap();
             assert!(notes.body.starts_with(&format!("## Stratum v{version}\n")));
             assert!(notes.offline_reason.is_none());
         }
-        for other in ["1.0.0", "1.1.0", "1.1.0-rc.3"] {
+        for other in ["1.0.0", "1.1.0", "1.1.0-rc.4"] {
             assert!(local_candidate_notes(other).is_none());
         }
     }

@@ -90,10 +90,10 @@ impl Paragraph {
         h_flex()
             .w_full()
             .items_start()
-            .px(px(20.))
-            .gap(px(7.))
-            .pb(px(7.))
-            .pt(if heading { px(8.) } else { px(0.) })
+            .px(tokens::pad_sheet())
+            .gap(tokens::gap_item())
+            .pb(tokens::gap_item())
+            .pt(if heading { tokens::gap_item() } else { px(0.) })
             .text_size(tokens::text(if self.kind == Kind::Title {
                 15.
             } else {

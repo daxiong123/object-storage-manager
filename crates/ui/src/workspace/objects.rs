@@ -2,6 +2,15 @@
 
 use super::*;
 
+pub(super) mod upload_sync;
+
+fn listing_key(entry: &ListingEntry) -> &str {
+    match entry {
+        ListingEntry::CommonPrefix(prefix) => prefix,
+        ListingEntry::Object(file) => &file.key,
+    }
+}
+
 /// 把查询解析成服务端使用的完整键前缀。普通输入相对当前目录，
 /// 前导斜杠从空间根目录开始。保留用户的尾斜杠，不将文件前缀转为目录。
 pub(super) fn normalize_prefix_query(directory: Option<&str>, raw: &str) -> Option<String> {
@@ -39,11 +48,11 @@ pub(super) fn append_object_page(loaded: &mut Vec<ListingEntry>, page: Vec<Listi
     let mut incoming: HashMap<_, _> = page
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| object_key(e).map(|key| (key, i)))
+        .map(|(i, e)| (listing_key(e), i))
         .collect();
     let mut replaced = vec![false; page.len()];
     for entry in loaded.iter_mut() {
-        if let Some(i) = object_key(entry).and_then(|key| incoming.remove(key)) {
+        if let Some(i) = incoming.remove(listing_key(entry)) {
             *entry = page[i].clone();
             replaced[i] = true;
         }
@@ -58,6 +67,7 @@ pub(super) fn append_object_page(loaded: &mut Vec<ListingEntry>, page: Vec<Listi
 impl WorkspaceView {
     /// 从头（当前前缀的第一页）重新加载对象。
     pub(super) fn reload_objects(&mut self, cx: &mut Context<Self>) {
+        self.upload_sync.reset();
         self.entries.clear();
         self.next_marker = None;
         self.loading_more = false;
@@ -65,6 +75,13 @@ impl WorkspaceView {
         self.breadcrumb_menu_open = false;
         self.clear_object_selection();
         self.download_message = None;
+        self.objects_state = AsyncState::Loading;
+        cx.notify();
+        self.request_objects(None, cx);
+    }
+
+    /// 当前位置未变。保留首次加载期间已确认的上传，等首页可用后再合并。
+    pub(super) fn retry_first_page(&mut self, cx: &mut Context<Self>) {
         self.objects_state = AsyncState::Loading;
         cx.notify();
         self.request_objects(None, cx);
@@ -92,7 +109,11 @@ impl WorkspaceView {
                     return;
                 }
                 match event {
-                    InputEvent::PressEnter { .. } => this.commit_prefix_search(window, cx),
+                    InputEvent::PressEnter { .. }
+                        if !super::input_is_ime_composing(editor, window, cx) =>
+                    {
+                        this.commit_prefix_search(window, cx)
+                    }
                     InputEvent::Change => {
                         // 清除按钮和手动删除都发出 Change；只有清空时退出已提交的搜索。
                         if editor.read(cx).value().is_empty() {
@@ -273,7 +294,7 @@ impl WorkspaceView {
                             })
                             .collect();
                         if is_more {
-                            append_object_page(&mut this.entries, entries);
+                            this.append_listing_page(entries, cx);
                         } else {
                             this.entries = entries;
                         }
@@ -288,6 +309,7 @@ impl WorkspaceView {
                         this.objects_state = AsyncState::Failed(e.to_string());
                     }
                 }
+                this.flush_uploads(cx);
                 cx.notify();
             })
             .ok();

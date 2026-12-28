@@ -183,8 +183,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", SelectObjectNext, Some("Overlay")),
         KeyBinding::new("shift-left", SelectObjectPrev, Some("Overlay")),
         KeyBinding::new("shift-right", SelectObjectNext, Some("Overlay")),
-        // Return 在 Workspace 上下文启动行内重命名，
-        // 命令面板输入框聚焦时 Return 由面板自己的 PressEnter 处理，不受影响。
+        // Return 在 Workspace 上下文启动行内重命名。
+        // 单行 InputState::enter 会调用 cx.propagate()，这里保留 Workspace 级绑定以吸收
+        // 冒泡的回车（防止 GPUI 回落为文本输入删掉选区），并在 handle_rename_object 内
+        // 排除搜索框、路径框与弹层聚焦态。
         KeyBinding::new("enter", RenameObject, Some("Workspace")),
         // ⌘F 聚焦前缀搜索框。在 Workspace 上下文绑定，输入框聚焦时
         // 不触发（输入组件原生响应链优先）。

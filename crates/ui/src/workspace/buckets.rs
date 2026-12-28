@@ -199,6 +199,7 @@ impl WorkspaceView {
 
     /// 清空对象区（切换账号/桶时）。
     pub(super) fn clear_bucket_selection(&mut self) {
+        self.upload_sync.reset();
         self.entries.clear();
         self.objects_state = AsyncState::Idle;
         self.loading_more = false;

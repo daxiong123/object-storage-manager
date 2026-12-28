@@ -759,7 +759,10 @@ impl WorkspaceView {
             ("上传时间", format_time(object.put_time_millis), false),
         ];
 
-        let mut content = v_flex().w_full().px(px(18.)).pb(px(18.));
+        let mut content = v_flex()
+            .w_full()
+            .px(tokens::pad_sheet())
+            .pb(tokens::pad_sheet());
         for (ix, (label, value, mono)) in rows.into_iter().enumerate() {
             let mut value_el = div().flex_1().min_w_0().truncate().child(value);
             if mono {
@@ -769,8 +772,8 @@ impl WorkspaceView {
             }
             content = content.child(
                 h_flex()
-                    .py(px(10.))
-                    .gap_4()
+                    .py(tokens::pad_ctrl())
+                    .gap(tokens::pad_card())
                     .items_start()
                     .when(ix > 0, |row| row.border_t_1().border_color(c.border))
                     .text_size(tokens::body())

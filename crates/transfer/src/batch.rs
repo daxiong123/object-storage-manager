@@ -67,7 +67,7 @@ pub enum RetryStatus {
 }
 
 /// 仅绑定服务商与 AK。SK 不经过本模块，验证走 Keychain 与实际服务端鉴权。
-fn account_binding(account: &Account) -> [u8; 32] {
+pub(super) fn account_binding(account: &Account) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(account.provider.as_str());
     digest.update([0]);
@@ -78,8 +78,8 @@ fn account_binding(account: &Account) -> [u8; 32] {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Binding {
-    region: Option<String>,
-    account: Option<[u8; 32]>,
+    pub(super) region: Option<String>,
+    pub(super) account: Option<[u8; 32]>,
     source: Option<UploadIdentity>,
 }
 

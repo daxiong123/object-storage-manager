@@ -320,6 +320,7 @@ pub struct WorkspaceView {
     display_order: Vec<usize>,
     /// 对象列表的虚拟滚动句柄（`uniform_list` 绑定；键盘导航用它把选中行滚进视野）。
     object_list_scroll: UniformListScrollHandle,
+    upload_sync: objects::upload_sync::UploadSync,
     /// 每页条数（底栏右下角选择器；默认 `OBJECTS_PAGE_LIMIT`）。
     page_limit: u32,
     /// 「每页条数」菜单是否展开，以及触发点的窗口坐标。
@@ -643,10 +644,10 @@ impl Render for WorkspaceView {
         if self.exit_busy {
             root = root.child(
                 overlay::mask(&theme).occlude().child(
-                    overlay::surface(&theme).p(px(20.)).child(
+                    overlay::surface(&theme).p(tokens::pad_sheet()).child(
                         h_flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(tokens::gap_group())
                             .child(Spinner::new().with_size(Size::Small))
                             .child(if self.release.open() {
                                 "正在保存队列并准备安装…"
@@ -659,6 +660,21 @@ impl Render for WorkspaceView {
         }
         root
     }
+}
+
+/// 输入框是否处于 IME 组合态（存在未确认的预编辑文本）。
+///
+/// macOS 原生拼音下 AppKit 通常会先拦截组合态回车，但第三方输入法回流或测试
+/// 派发仍可能让单行 `InputState::enter` 直接发射 `InputEvent::PressEnter`；在
+/// 业务提交入口再检查 `marked_text_range`，避免选词回车误触发远端操作或跳转。
+pub(super) fn input_is_ime_composing(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    input.update(cx, |state, cx| {
+        gpui::EntityInputHandler::marked_text_range(state, window, cx).is_some()
+    })
 }
 
 impl WorkspaceView {
@@ -817,6 +833,7 @@ impl WorkspaceView {
             object_sort: ObjectSort::default(),
             display_order: Vec::new(),
             object_list_scroll: UniformListScrollHandle::new(),
+            upload_sync: Default::default(),
             page_limit: OBJECTS_PAGE_LIMIT,
             page_limit_menu_open: false,
             page_limit_menu_at: None,

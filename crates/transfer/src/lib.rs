@@ -219,6 +219,34 @@ pub type TaskRunner = Arc<
         + Sync,
 >;
 
+/// 与提交时同一服务商和凭据身份，防止本地记录被编辑后误用旧上传结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadAccount {
+    pub id: String,
+    binding: Option<[u8; 32]>,
+}
+
+impl From<&Account> for UploadAccount {
+    fn from(value: &Account) -> Self {
+        Self {
+            id: value.id.clone(),
+            binding: Some(batch::account_binding(value)),
+        }
+    }
+}
+
+/// 单个普通上传确认成功时的列表同步事件，仅供工作区在内存中消费。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedObject {
+    pub account: UploadAccount,
+    pub bucket: String,
+    pub region: Option<String>,
+    /// 实际提交的对象键，包含冲突处理后的名称。
+    pub key: String,
+    /// 本次提交只有一个成员，恢复批次计入上次运行已结束的成员。
+    pub single: bool,
+}
+
 /// 传输任务（对外只读快照）。
 #[derive(Debug, Clone)]
 pub struct TransferTask {
@@ -278,6 +306,7 @@ struct EngineState {
     running: usize,
     settled: Vec<BatchSummary>,
     terminal_saves: Vec<TransferTask>,
+    uploaded_objects: Vec<UploadedObject>,
     /// 进度订阅与状态变更共用 watch。令牌可以合并，结构变化不能被后来的进度覆盖。
     needs_snapshot: bool,
     changed_progress: BTreeSet<TransferId>,
@@ -551,7 +580,11 @@ impl TransferEngine {
     /// 返回 None，调用方必须取全量快照。普通进度不克隆不相关行及其路径和错误。
     pub fn take_progress(&self) -> Option<Vec<ProgressUpdate>> {
         let mut st = self.inner.lock();
-        if st.needs_snapshot || !st.terminal_saves.is_empty() || !st.settled.is_empty() {
+        if st.needs_snapshot
+            || !st.terminal_saves.is_empty()
+            || !st.settled.is_empty()
+            || !st.uploaded_objects.is_empty()
+        {
             return None;
         }
         std::mem::take(&mut st.changed_progress)
