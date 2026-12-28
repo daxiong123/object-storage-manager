@@ -1,4 +1,4 @@
-//! 系统 Quick Look 面板（规范 §12/§13：复杂格式不自建 Preview Engine）
+//! 复杂格式交由系统 Quick Look 预览。
 //!
 //! 使用 `QLPreviewPanel`（QuickLookUI.framework）。NSURL 已实现
 //! `QLPreviewItem`，数据源只负责返回当前文件 URL。

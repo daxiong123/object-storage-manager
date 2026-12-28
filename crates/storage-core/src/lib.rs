@@ -1,7 +1,6 @@
 //! Provider abstraction：对象存储 Provider trait 与公共错误类型
 //!
-//! 抽象原则（agents.md §3 / spec §63）：为真实需求抽象——七牛 Kodo、阿里云 OSS、
-//! 腾讯云 COS 三个真实 Provider 需要统一接口，而不是为不存在的平台做抽象。因此本 crate 只有：
+//! 七牛 Kodo、阿里云 OSS 和腾讯云 COS 通过同一接口处理对象操作和错误。
 //! - `StorageProvider` trait（async，按服务商枚举分发，不需要 dyn）
 //! - `StorageError` 统一错误
 //!
@@ -19,52 +18,12 @@ use std::sync::Arc;
 /// 调用方（传输引擎）负责节流通知 UI，本层每块都可回调。
 pub type ByteProgress = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 
-/// 下载落盘守卫：数据先写到**本次尝试专属**的同目录临时文件，成功后原子 rename 到目标。
-///
-/// - 暂停/取消/挂起时传输引擎靠 `JoinHandle::abort()` 丢弃 future，守卫的 Drop 只删自己的
-///   临时文件，半截数据不会留在目标路径上；
-/// - 临时名带进程内唯一序号：两个下载共用同一目标路径时，取消较旧的一个不会误删较新一个
-///   已完成（或进行中）的产物，目标路径上的既有文件在成功前也不会被截断。
-pub struct PartialFileGuard {
-    dest: std::path::PathBuf,
-    temp: std::path::PathBuf,
-    armed: bool,
-}
-
-impl PartialFileGuard {
-    pub fn new(dest: &std::path::Path) -> Self {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // 临时名只含进程号 + 序号，与目标文件名长度无关：目标名接近文件系统单段上限
-        // （255 字节）时，在其后追加后缀会让原本可创建的下载在写入前就 ENAMETOOLONG。
-        let temp = dest.with_file_name(format!(".osm-{}-{seq}.part", std::process::id()));
-        Self {
-            dest: dest.to_path_buf(),
-            temp,
-            armed: true,
-        }
-    }
-
-    /// 本次尝试写入的临时文件路径。
-    pub fn temp_path(&self) -> &std::path::Path {
-        &self.temp
-    }
-
-    /// 下载完整成功：把临时文件原子地换到目标路径。
-    pub fn commit(mut self) -> std::io::Result<()> {
-        std::fs::rename(&self.temp, &self.dest)?;
-        self.armed = false;
-        Ok(())
-    }
-}
-
-impl Drop for PartialFileGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.temp);
-        }
-    }
-}
+mod download;
+mod upload;
+pub use download::{
+    DownloadIdentity, DownloadPlan, StagedDownload, download_name_key, numbered_path,
+};
+pub use upload::{UploadBody, UploadCommit};
 
 /// 含独立 `.` / `..` 路径段的 key 无法被 HTTP 客户端按字面寻址：URL 点段归一化会把
 /// `a/../b` 改写成 `/b`，请求（以及签名）打到别的对象上。联网前拒绝，三家共用。
@@ -132,15 +91,40 @@ pub trait StorageProvider: Send + Sync {
 
     /// 流式下载对象到本地文件，返回写入的字节数。
     ///
-    /// 内存红线（agents.md §2）：分块写盘，**绝不把整个对象读进内存**。
-    /// 实现方按需覆盖本地文件（`dest` 已存在时截断重写）。
+    /// 大对象必须分块写盘，禁止整个读入内存。
+    /// 预览和云上搬运使用独占的临时路径，遇已有文件报错，禁止读到旧内容。
     fn download_object_to_file(
         &self,
         bucket: &str,
         key: &str,
         dest: &std::path::Path,
         progress: Option<ByteProgress>,
-    ) -> impl Future<Output = Result<u64, StorageError>> + Send;
+    ) -> impl Future<Output = Result<u64, StorageError>> + Send {
+        async move {
+            let parent = dest
+                .parent()
+                .ok_or_else(|| StorageError::InvalidInput("下载目标缺少目录".into()))?;
+            let name = dest
+                .file_name()
+                .ok_or_else(|| StorageError::InvalidInput("下载目标缺少文件名".into()))?;
+            let absolute = std::fs::canonicalize(parent)
+                .map_err(|e| StorageError::Io(format!("下载目录不可用：{e}")))?
+                .join(name);
+            self.stage_download(bucket, key, &absolute, &DownloadPlan::default(), progress)
+                .await?
+                .commit_exact()
+        }
+    }
+
+    /// 用户下载只完成暂存，交由传输引擎核对尝试代号后同步提交。
+    fn stage_download(
+        &self,
+        bucket: &str,
+        key: &str,
+        dest: &std::path::Path,
+        plan: &DownloadPlan,
+        progress: Option<ByteProgress>,
+    ) -> impl Future<Output = Result<StagedDownload, StorageError>> + Send;
 
     /// 流式上传本地文件到对象，返回上传的字节数。
     ///
@@ -151,6 +135,28 @@ pub trait StorageProvider: Send + Sync {
         key: &str,
         source: &std::path::Path,
         progress: Option<ByteProgress>,
+    ) -> impl Future<Output = Result<u64, StorageError>> + Send {
+        async move {
+            if bucket.is_empty() || key.is_empty() {
+                return Err(StorageError::InvalidInput("空间或对象名称为空".into()));
+            }
+            let file = tokio::fs::File::open(source)
+                .await
+                .map_err(|e| StorageError::Io(format!("打开上传源失败：{e}")))?;
+            self.upload_open_file(bucket, key, file, false, progress, Arc::new(|_| Ok(())))
+                .await
+        }
+    }
+
+    /// 普通上传、改名和云端搬运使用 create_only，只有明确确认的覆盖才允许替换。
+    fn upload_open_file(
+        &self,
+        bucket: &str,
+        key: &str,
+        file: tokio::fs::File,
+        create_only: bool,
+        progress: Option<ByteProgress>,
+        commit: UploadCommit,
     ) -> impl Future<Output = Result<u64, StorageError>> + Send;
 
     /// 删除远端对象。成功即对象已不存在；对象本就不存在时由实现方报错（不静默）。
@@ -186,7 +192,6 @@ mod tests {
 
 #[cfg(test)]
 mod guard_tests {
-    use super::PartialFileGuard;
 
     #[test]
     fn dot_segments_are_rejected_only_as_whole_segments() {
@@ -194,43 +199,6 @@ mod guard_tests {
         assert!(super::dot_segment_error("./x").is_some());
         assert!(super::dot_segment_error("a/b/..").is_some());
         assert!(super::dot_segment_error("a/..b/c.d/.hidden").is_none());
-    }
-
-    #[test]
-    fn guard_writes_to_private_temp_and_commit_publishes_atomically() {
-        let dir = std::env::temp_dir().join(format!("osm-guard-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dest = dir.join("a.bin");
-        std::fs::write(&dest, b"old").unwrap();
-
-        // 被丢弃（abort）的尝试：只删自己的临时文件，目标路径上的既有文件原样保留
-        let aborted = PartialFileGuard::new(&dest);
-        std::fs::write(aborted.temp_path(), b"partial").unwrap();
-        let aborted_temp = aborted.temp_path().to_path_buf();
-        // 另一个并发尝试：临时名必须不同
-        let other = PartialFileGuard::new(&dest);
-        assert_ne!(aborted.temp_path(), other.temp_path());
-        std::fs::write(other.temp_path(), b"new").unwrap();
-        drop(aborted);
-        assert!(!aborted_temp.exists());
-        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
-
-        // 成功的尝试：commit 后目标内容为新内容，临时文件消失
-        let other_temp = other.temp_path().to_path_buf();
-        other.commit().unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
-        assert!(!other_temp.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn guard_temp_name_does_not_depend_on_destination_length() {
-        let long = "a".repeat(255);
-        let dest = std::path::Path::new("/tmp").join(long);
-        let guard = PartialFileGuard::new(&dest);
-        let name = guard.temp_path().file_name().unwrap().to_string_lossy();
-        assert!(name.len() < 64, "临时名过长：{name}");
-        assert_eq!(guard.temp_path().parent(), dest.parent());
     }
 }
 

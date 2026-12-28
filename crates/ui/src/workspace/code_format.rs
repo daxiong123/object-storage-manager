@@ -1,4 +1,4 @@
-//! 本地纯 Rust 代码格式化（design.md §3.12）：JSON / XML(HTML/SVG) / YAML / TOML / CSS / SQL。
+//! 本地格式化 JSON、XML、HTML、SVG、YAML、TOML、CSS 和 SQL。
 //!
 //! 格式化只改编辑器缓冲（不直接写云端）；解析失败返回行列诊断，由预览层内联展示，
 //! 不弹窗、不丢编辑内容。每个 formatter 都是纯函数，单测锁住常见输入与错误路径。

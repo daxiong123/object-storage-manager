@@ -722,20 +722,16 @@ impl WorkspaceView {
             );
         }
 
-        let mask = overlay::mask(theme)
-            .occlude()
+        let mask = overlay::sheet_mask(theme)
             .key_context("Renaming")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.close_copy_move_overlay(window, cx);
-                }),
-            )
+            .tab_group()
+            .focus_trap("copy-move-sheet", &self.overlay_focus)
             .child(
                 overlay::surface(theme)
                     .w_full()
                     .max_w(px(600.))
-                    .h(px(520.))
+                    .h_full()
+                    .max_h(px(520.))
                     .overflow_hidden()
                     .child(
                         h_flex()

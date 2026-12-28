@@ -15,13 +15,16 @@ pub(crate) mod overlay;
 
 pub(crate) use controls::*;
 
-use gpui::{Entity, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
+};
 use gpui_component::{
-    Icon, IconName, Sizable as _, Theme, input::Input, input::InputState, kbd::Kbd,
+    Icon, IconName, Sizable as _, Theme, button::Button, button::ButtonVariants as _, input::Input,
+    input::InputState, kbd::Kbd,
 };
 
-/// 设计稿用到、但不在 `gpui-kit-assets` 默认图标集合里的 Lucide 图标：
-/// 按 AGENTS §5.7 走 `Icon::data` 嵌入，不另维护 AssetSource。
+/// `gpui-kit-assets` 未提供的 Lucide 图标
+/// 通过 `Icon::data` 嵌入，无需额外的 AssetSource。
 pub(crate) fn database_icon() -> Icon {
     Icon::default().data(include_bytes!("../../assets/icons/lucide-database.svg"))
 }
@@ -58,7 +61,7 @@ pub(crate) fn checkerboard_icon() -> Icon {
     Icon::default().data(include_bytes!("../../assets/icons/lucide-grid-2x2.svg"))
 }
 
-/// 传输图标（Lucide `arrow-up-down`）：侧栏底栏 / Rail / 顶栏传输胶囊 /
+/// 传输图标（Lucide `arrow-up-down`）：顶栏唯一传输入口 /
 /// 设置「传输与下载」页统一用它，不再混用 `ChevronsUpDown` 或 `ArrowDown`。
 pub(crate) fn transfer_icon() -> Icon {
     Icon::default().data(include_bytes!(
@@ -71,7 +74,7 @@ pub(crate) fn pencil_icon() -> Icon {
     Icon::default().data(include_bytes!("../../assets/icons/lucide-pencil.svg"))
 }
 
-// 统一图标尺寸档位（design.md 图标体系），一律用 `.size(...)` 而非 `.text_size(...)`：
+// 图标尺寸由 `.size(...)` 控制，避免使用 `.text_size(...)` 改变父级文字。
 // - 12px 微型辅助符号（面包屑 `›`、下拉 `▾`、每页条数 `↕`、小错误提示）
 // - 14px 标准界面图标（顶栏 / 侧栏 / 工具栏 / 菜单 / 弹层关闭）
 // - 16px 列表文件类型图标
@@ -82,8 +85,7 @@ pub(crate) fn pencil_icon() -> Icon {
 
 /// 前缀搜索：macOS `NSSearchField` 形态（内嵌左侧放大镜，右侧未输入时显示 `⌘F`）。
 ///
-/// **宽度由调用方给（212px），本控件铺满它**。`Input::prefix` 承载放大镜，
-/// 不再有框外独立按钮；回车与 Esc（`ObjectFilter` → `DismissFilter`）语义不变。
+/// 宽度由工具栏分配。`Input::prefix` 中的放大镜与回车走同一提交路径。
 ///
 /// `show_kbd_hint` 由调用方按输入框当前是否为空给出（未输入显示 `⌘F` Kbd，
 /// 已输入由 `cleanable` 显示清除 `×`）。
@@ -91,18 +93,31 @@ pub fn compact_search_field(
     input: &Entity<InputState>,
     theme: &Theme,
     show_kbd_hint: bool,
-    _on_submit: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_submit: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let c = crate::theme::app_colors(theme.mode);
     let search_icon = Icon::new(IconName::Search)
         .size(crate::tokens::text(14.))
         .text_color(c.faint_foreground);
+    let search_input = input.clone();
+    let submit = Button::new("object-search-submit")
+        .debug_selector(|| "objects-search-submit".into())
+        .ghost()
+        .icon(search_icon)
+        .size(px(22.))
+        .tab_stop(false)
+        .accessibility_label("提交前缀搜索")
+        .tooltip("在当前目录搜索，输入 / 从空间根目录搜索")
+        .on_click(move |event, window, cx| {
+            search_input.update(cx, |state, cx| state.focus(window, cx));
+            on_submit(event, window, cx);
+        });
     let mut field = Input::new(input)
         .small()
         .cleanable(true)
         .bg(c.ctrl_bg)
         .rounded(crate::tokens::radius())
-        .prefix(search_icon);
+        .prefix(submit);
     if show_kbd_hint {
         field = field.suffix(
             Kbd::label("⌘F")
@@ -119,7 +134,7 @@ pub fn compact_search_field(
     )
 }
 
-/// 内嵌搜索框的宽度（design.md §2.3 / §3.10：212px）。
+/// 内嵌搜索框的宽度随界面字号缩放。
 pub fn search_field_width() -> gpui::Pixels {
     crate::tokens::text(212.)
 }
@@ -131,6 +146,12 @@ mod icon_system_tests {
     #[test]
     fn embedded_lucide_svgs_use_a_single_stroke_width() {
         const ICONS: &[(&str, &str)] = &[
+            ("code", include_str!("../../assets/icons/lucide-code.svg")),
+            (
+                "sliders-vertical",
+                include_str!("../../assets/icons/lucide-sliders-vertical.svg"),
+            ),
+            ("sun", include_str!("../../assets/icons/lucide-sun.svg")),
             (
                 "align-left",
                 include_str!("../../assets/icons/lucide-align-left.svg"),
@@ -228,7 +249,7 @@ mod icon_system_tests {
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "svg"))
             .count();
         assert_eq!(
-            count, 20,
+            count, 23,
             "assets/icons 的 SVG 数量与 icon_system_tests 清单不一致"
         );
     }

@@ -11,7 +11,7 @@
 | 支持的服务商 | 七牛 Kodo、阿里云 OSS、腾讯云 COS |
 | 技术栈 | Rust 2024（stable ≥ 1.100） · GPUI 0.3.0 (`gpui` + `gpui_platform`) · gpui-component 1.1.0 · gpui-kit-assets 1.1.0 · Tokio · reqwest + rustls · SQLite |
 
-> 项目仍在活跃开发中：账号、浏览、传输、预览、设置等主链路已可用；尚未完成的部分集中列在下面的[已知边界](#已知边界)。
+> 当前发布基线为 1.0.0。以下功能按此工作树说明，传输通知、文件夹下载、草稿保护、双指缩放与应用内更新日志将在后续版本提供。
 
 ## 安装
 
@@ -79,17 +79,17 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 
 - 前缀下钻 + 面包屑导航，长路径中段自动折叠成 `…`
 - 桶内前进 / 后退（⌘[ / ⌘]）；⌘L 直接输入路径跳转
-- **服务端前缀搜索**：回车或点 🔍 提交，把输入当作前缀重新列举 —— 因此能查到「还没加载出来」的对象
+- **服务端前缀搜索**支持查找尚未加载的对象。⌘F 聚焦搜索框，回车或点击放大镜搜索当前目录，输入以 `/` 开头的前缀可从空间根目录搜索。清空输入或按 Esc 回到原目录
 - 排序：原序 / 名称 / 大小 / 修改时间，**目录恒排在文件前**（Finder 语义）
 - 分页：每页 50 / 100 / 200 / 500 条可选，底部「加载更多」续取
 - 虚拟列表：只渲染可见区间，几十万对象的 Bucket 也不会把整表驻留内存
 
 ### 选择与交互
 
-- 完整的 macOS 选择语义：单击、⌘Click 增删、⇧Click 范围、⌘A 全选
-- **点行只移动「当前行」，不会顺手勾上复选框** —— 勾选集合只由复选框、⌘Click、⇧Click、⌘A 改变
+- 完整的 macOS 选择语义：单击、⌘Click 增删、⇧Click 范围、⌘A 全选已加载的文件
+- 单击文件只选中该文件，行高亮和复选框同步。双击文件打开预览
 - 方向键移动当前行并自动滚进视野；⇧ + 方向键范围选择
-- 行内动作：下载、更多（⋯）；右键菜单与行末菜单共用同一份动作
+- 右键已选文件保留多选，右键未选文件只操作该文件。单击或勾选文件夹可单独下载，双击进入目录
 - 单击空白处清空选择
 
 ### 对象操作
@@ -97,7 +97,8 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 - 上传文件（⌘U，可多选）、上传文件夹（递归入队）
 - 上传/拖放目标目录已有同名对象时自动改名为 `name (1).ext`（与复制/移动同一规则），不再静默覆盖
 - 从 Finder 拖入文件或目录直接上传（拖入时显示虚线框提示）
-- 下载：单选走「另存为」，多选先选目标目录再逐项入队
+- 下载多个文件时可选目标目录。已有同名文件默认保留，新文件加编号。单文件「另存为」可以明确选择替换，落盘前再次检查原件
+- 选中一个目录后点工具栏「下载」或右键「下载文件夹…」，先查看扫描结果和总大小，再按原层级保存。取消扫描不会下载文件
 - 重命名：Return 打开弹层，只改最后一段路径，校验即时反馈
 - 复制 / 移动：选择目标前缀后在本桶内完成
 - 新建目录、删除（⌘⌫ 确认后执行；批量删除逐项报告结果，失败不中断）
@@ -107,14 +108,15 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 
 - 流式上传下载，字节级进度；并发数可在设置里调整（1–8）
 - 读写停滞 60 秒超时（下载用 HTTP 读超时；上传用进展看门狗，不会误杀长上传）
-- 传输面板集中在标题栏与侧栏底部（带进行中数量角标），可取消、重试（暂停或失败的任务）、清除已完成
-- **睡眠或断网时挂起，恢复后继续**，不会误报失败
-- ⌘Q 时若仍有任务在跑，可选择「暂停并退出」——任务落盘，下次启动自动恢复
+- 点击右上角的传输图标，展开批次或切到「需处理」。可暂停、继续、取消、重试可恢复的失败项，也可以在 Finder 中显示下载结果。点击外部或按 Esc 收起，文件列表位置和选择不变
+- 过去 24 小时最多保留 20 条已结束批次的只读摘要，隐藏文件名、本地路径和具体错误。删除账号时同步删除对应记录
+- 在「设置 → 传输与下载」选择「仅异常」或「完成和异常」并允许系统通知。默认关闭。单批实际传输累计满 30 秒，且结束时窗口不在前台才提醒。系统通知只含方向和计数，点击可回到该批次
+- 睡眠或断网时自动等待，网络恢复后继续。⌘W 收起窗口，后台任务继续。⌘Q 可选择暂停并退出，重启恢复未完成项，手动暂停的任务保持暂停。恢复时文件可能从头传输
 
 ### 预览与打开
 
-- 图片在应用内预览，按窗口尺寸等比完整显示
-- 文本在应用内查看与编辑，⌘S 保存并上传；内容无改动时保存按钮禁用
+- 图片默认完整显示。在画布上双指缩放，放大后拖动或双指滚动查看细节。也可以用 `+`、`−` 和 `0` 缩放或复位，双击切换适应与放大
+- 文本用 ⌘S 保存并上传。云端内容变更时可比较差异，再决定是否覆盖。关闭前可继续编辑、放弃修改，或保留本次运行的草稿。草稿不会自动上传，退出前请处理未保存内容
 - PDF、Office、视频等交给系统 Quick Look
 - ⌘O 用默认应用打开、在 Finder 中显示（需要时先下载到缓存目录）
 - 对象详情：大小、类型、ETag、上传时间
@@ -133,7 +135,9 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 - 启动 5 秒后自动检查，之后每 30 分钟检查一次；应用菜单「检查更新…」或命令面板可手动检查
 - 更新源是 GitHub Releases 的 `latest.json`（`releases/latest/download/latest.json`），避开 GitHub API 限流
 - 后台流式下载更新包，校验大小、SHA-256、`codesign --verify`、Bundle ID 与版本号匹配；ad-hoc 签名可通过签名结构校验（与 FlClash 相同：信任来源是 GitHub Release HTTPS + 清单 SHA-256）
-- 校验通过后标题栏出现「更新到 x.y.z」；用户确认后，有活动传输会先暂停并持久化，再由独立 helper 在当前进程退出后原子替换 `.app` 并重启（`/Applications` 不可写或从 App Translocation 运行时拒绝安装）
+- 校验通过后，点击标题栏的「查看更新」阅读对应版本的 GitHub Release 正文。「稍后」保留已校验的安装包。确认安装时会检查草稿并保存传输队列，失败则停止安装。安装程序在进程退出后替换应用并重启
+- 「完整更新日志」直达待安装版的 GitHub 页面。更新成功后首次启动的「查看本版更新」打开已安装版页面。「帮助」和「设置 → 通用」也可以重看本版说明。离线只使用同版副本
+- 旧版 CloudStorage 0.6.0 需要单独下载安装 Stratum。迁移前建议完成传输并备份重要文件，迁移后检查账号、队列与钥匙串授权
 - 大小、SHA-256、Bundle ID、版本或签名结构任一不符都会拒绝安装（fail closed）；不会静默自动安装
 
 ### 原生集成
@@ -154,7 +158,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 | `⌘U` | 上传文件… |
 | `⌘S` | 保存并上传（文本预览编辑中） |
 | `⌘O` | 用默认应用打开选中对象 |
-| `⌘A` | 全选当前对象列表 |
+| `⌘A` | 全选已加载的文件（不含文件夹） |
 | `⌘⌫` | 删除选中对象（需确认） |
 | `⌘R` | 刷新当前视图 |
 | `⌘[` / `⌘]` | 后退 / 前进 |
@@ -170,7 +174,8 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 
 - **签名与公证**：发布包目前是 ad-hoc 签名，尚未用 Developer ID 签名与公证
 - **已定稿 Bundle ID** `io.stratum.app`（Keychain service 名为 `io.stratum.app.credentials`，从旧版 `CloudStorage` 升级会自动兼容迁移）
-- 系统通知（UserNotifications）尚未接入；自动更新已接入并支持 ad-hoc 签名构建（不依赖 Developer ID / 公证），首次启动仍可能被 Gatekeeper 拦下（见上）
+- 系统通知需从 `Stratum.app` 运行且已获授权。直接 `cargo run` 时，系统通知与应用内安装不可用
+- 保存文本会核对云端内容，其他客户端仍可能在复核后至写入前修改对象。版本控制也会影响[阿里云 OSS](https://help.aliyun.com/zh/oss/developer-reference/putobject/) 和[腾讯云 COS](https://cloud.tencent.com/document/product/436/7749) 的禁止覆盖请求头。多人同时操作同一文件时，建议先保留副本
 - `crates/preview` 与 `crates/common` 目前是占位 crate，尚无实现
 - 七牛：**断点续传明确不做**；上传域名已按 Bucket 解析；拖出到 Finder 未做
 - 腾讯云 COS：**分块上传明确不做**，单个对象超过 5 GB（简单上传上限）会直接报错；暂不支持 STS 临时凭证
@@ -189,12 +194,16 @@ crates/
   provider-aliyun/  阿里云 OSS 实现（V1 签名）
   provider-tencent/ 腾讯云 COS 实现（签名 v5）
   transfer/         传输引擎：队列、状态机、并发上限、watch 事件订阅
-  persistence/      SQLite（账号 / 传输任务）与 settings.json
+  persistence/      SQLite（账号 / 传输队列 / 批次摘要）与 settings.json
   macos/            Keychain、系统事件、Quick Look、剪贴板、关于面板
   preview/          预览能力（占位）
   common/           小型共享工具（占位）
 
 docs/
+  design/                       视觉基础、通用组件、页面交互与可视化组件稿
+  code-standards.md             工程标准与验证边界
+  subsystems/README.md          按任务查模块、源码和测试
+  notes/lessons.md              按症状查排障记录
   spec/macos-platform-spec.md   完整平台规范（70 节）
   notes/gpui-api-notes.md       已在源码核实过的 GPUI API 事实与陷阱
   notes/qiniu-api-notes.md      七牛签名、上传域名与 API 行为
@@ -225,7 +234,7 @@ cargo test --workspace
 cargo build --release
 ```
 
-当前 `cargo test --workspace` 为 **275 passed / 2 ignored**——被忽略的两条是需要真实凭证的联网用例（七牛、腾讯云 COS），可这样单独跑：
+`cargo test --workspace` 默认跳过七牛和腾讯云 COS 的两条真实凭据用例。可用独立测试账号单独运行。
 
 ```bash
 QINIU_ACCESS_KEY=xxx QINIU_SECRET_KEY=yyy \
@@ -256,8 +265,8 @@ OSM_PREVIEW_VIEW=search cargo run -p object-storage-desktop --example view_previ
 
 | 内容 | 位置 |
 |---|---|
-| 账号元数据、传输任务、`settings.json` | `~/Library/Application Support/Stratum/` |
-| 缩略图、预览与临时下载缓存 | `~/Library/Caches/io.stratum.app/` |
+| 账号元数据、传输队列、批次摘要、`settings.json` | `~/Library/Application Support/Stratum/` |
+| 缩略图、预览、临时下载与发布说明缓存 | `~/Library/Caches/io.stratum.app/` |
 | Secret Key | macOS Keychain（`service = io.stratum.app.credentials`，`account = <账号 UUID>`） |
 
 - SQLite 表里**没有** Secret 列，并有回归测试把守；日志与错误信息不输出 Secret
@@ -266,9 +275,11 @@ OSM_PREVIEW_VIEW=search cargo run -p object-storage-desktop --example view_previ
 
 ## 文档
 
-- [`agents.md`](agents.md)：项目操作契约——平台与技术约束、关键决策及其根因、UX 硬标准、工程纪律
-- [`design.md`](design.md)：界面设计规范——基础 token、组件与弹层规范、全部页面与状态的设计约定（唯一规范来源）
-- [`docs/design/components.html`](docs/design/components.html)：组件设计稿——design.md 的可视化对照（深/浅主题，完整基础 token 与全组件状态）
+- [项目操作契约](agents.md)保留核心约束和按任务阅读入口
+- [模块索引](docs/subsystems/README.md)按功能定位实现、关键决策、失败路径和测试
+- [工程标准](docs/code-standards.md)说明性能、验证和交付要求，[排障记录](docs/notes/lessons.md)按症状列出原因与复验办法
+- [设计总纲](design.md)按任务指向[视觉基础](docs/design/foundations.md)、[通用组件](docs/design/controls.md)和[页面交互](docs/design/screens.md)
+- [组件稿](docs/design/components.html)可在本地浏览器切换浅色和深色，也可从[交互场景](design.md#4-交互场景)直接打开特定状态
 - [`docs/spec/macos-platform-spec.md`](docs/spec/macos-platform-spec.md)：完整 macOS 平台规范（与契约冲突时以规范为准）
 - [`docs/notes/gpui-api-notes.md`](docs/notes/gpui-api-notes.md)：GPUI / gpui-component 已验证的 API 事实与踩坑记录
 - [`docs/notes/qiniu-api-notes.md`](docs/notes/qiniu-api-notes.md)、[`docs/notes/aliyun-api-notes.md`](docs/notes/aliyun-api-notes.md)、[`docs/notes/tencent-cos-api-notes.md`](docs/notes/tencent-cos-api-notes.md)：三家服务商的签名与接口行为

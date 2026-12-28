@@ -2,6 +2,25 @@
 
 use super::*;
 
+// 窄窗口下给对象名称留出空间；表头、目录和对象行共用列宽。
+fn object_size_column() -> gpui::Div {
+    div()
+        .w(tokens::col_size_width())
+        .max_w(gpui::relative(0.20))
+        .flex_shrink_0()
+        .flex()
+        .justify_end()
+}
+
+fn object_time_column() -> gpui::Div {
+    div()
+        .w(tokens::col_time_width())
+        .max_w(gpui::relative(0.35))
+        .flex_shrink_0()
+        .flex()
+        .justify_end()
+}
+
 impl WorkspaceView {
     /// 表格上方的操作工具栏（对象区自己的 chrome）。
     ///
@@ -17,23 +36,29 @@ impl WorkspaceView {
         let c = crate::theme::app_colors(theme.mode);
         h_flex()
             .id("object-toolbar")
+            .debug_selector(|| "objects-toolbar".into())
             .w_full()
             .flex_shrink_0()
-            .h(px(tokens::TOOLBAR_HEIGHT))
+            .min_h(px(tokens::TOOLBAR_HEIGHT))
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(6.))
             .px(px(12.))
+            .py(px(5.))
             .bg(c.toolbar)
             .border_b_1()
             .border_color(c.border)
             .child(
                 h_flex()
+                    .debug_selector(|| "objects-toolbar-actions".into())
+                    .min_w_0()
+                    .max_w_full()
+                    .flex_wrap()
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(6.))
-                    // 上传是本区最常用的动作（Blob0 参照，2026-10 契约翻转）：
-                    // 实心主色分裂按钮（设计稿 2026-12：主按钮 + 独立 caret 段）。
+                    // 上传是高频操作，主按钮与右侧下拉箭头可独立点击。
                     .child(
                         div()
                             .relative()
@@ -133,9 +158,7 @@ impl WorkspaceView {
                     .child(
                         ui::btn_ghost(cx, "toolbar-download", "下载")
                             .icon(ui::download_icon())
-                            .disabled(
-                                self.downloading || self.selected_object_keys_vec().is_empty(),
-                            )
+                            .disabled(self.downloading || !self.can_download_selection())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_object_download(window, cx)
@@ -144,6 +167,7 @@ impl WorkspaceView {
                     .child(
                         div()
                             .relative()
+                            .debug_selector(|| "objects-toolbar-more".into())
                             .child(
                                 ui::btn_ghost(cx, "toolbar-more", "更多")
                                     .accessibility_label("更多操作")
@@ -183,12 +207,15 @@ impl WorkspaceView {
                             }),
                     ),
             )
-            // 右端是**一组**：搜索 + 刷新必须紧挨着。
-            // 工具栏是 `justify_between`——如果把刷新直接加成工具栏的第三个子项，
-            // 它会顶到最右、把搜索留在中间，中间就空出一大块（踩过）。
+            // 搜索与刷新保持一组。宽度不足时一起换行，刷新始终在搜索旁边。
             .child(
                 h_flex()
+                    .debug_selector(|| "objects-toolbar-search-group".into())
+                    .min_w_0()
+                    .max_w_full()
                     .flex_shrink_0()
+                    .flex_grow_1()
+                    .justify_end()
                     .items_center()
                     .gap(px(2.))
                     .child(self.render_object_search(cx))
@@ -247,7 +274,7 @@ impl WorkspaceView {
     ///
     /// 为什么必须丢选择：换页大小会整体换掉可见集，而 ⌘⌫ / 批量下载取的是选择**全集**
     /// （不含可见性判断）——留着旧选择就是「删掉看不见的对象」那个风险。
-    /// 与 ⌘F 过滤那边同一条纪律，见 agents.md 的 ⌘F 行。
+    /// 提交新的前缀搜索时也要清空旧选区。
     pub(super) fn set_page_limit(&mut self, limit: u32, cx: &mut Context<Self>) {
         self.page_limit_menu_open = false;
         if limit == self.page_limit {
@@ -261,13 +288,11 @@ impl WorkspaceView {
 
     /// 工具栏右端：**前缀搜索**（参照实现的「文件前缀搜索」）。
     ///
-    /// 常驻显示（不再是 ⌘F 开关的浮层），右侧一个 🔍 提交按钮——参照实现是
-    /// **显式提交**的查询，不是边打边筛。提交后把输入值当作列举前缀重新请求
-    /// （见 `commit_prefix_search`），所以能查到还没加载出来的对象。
-    /// 对象搜索：输入框 + 接合的放大镜按钮（形状与理由见 `ui::compact_search_field`）。
+    /// - 常驻控件：输入只是编辑，回车才把输入值当作服务端列举前缀重新请求
+    ///   （见 `commit_prefix_search`），所以能查到还没加载出来的对象。
+    /// - Esc（`ObjectFilter` → `DismissFilter`）与「清除搜索」共用清除路径。
     ///
-    /// 这里只管业务外壳：Esc 上下文（`ObjectFilter` → `DismissFilter`）、宽度、
-    /// 以及不让点击穿到列表（列表容器上的空白点击会清空选择）。
+    /// 这里只管业务外壳：宽度、点击不穿到列表（列表容器上的空白点击会清空选择）。
     pub(super) fn render_object_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(editor) = self.search_input.as_ref() else {
@@ -276,17 +301,12 @@ impl WorkspaceView {
         let empty = editor.read(cx).value().trim().is_empty();
         h_flex()
             .id("object-search")
+            .debug_selector(|| "objects-search".into())
             .key_context("ObjectFilter")
             .w(ui::search_field_width())
+            .min_w_0()
             .items_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // 双击 = 把焦点交还工作区根：否则焦点停在输入框（ObjectFilter context），
-            // 之后用鼠标打开任何弹出菜单，Esc / ↑↓ 都派发不到菜单导航（P1-3）。
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                if event.click_count() >= 2 {
-                    window.focus(&this.focus_handle, cx);
-                }
-            }))
             .child(ui::compact_search_field(
                 editor,
                 &theme,
@@ -357,7 +377,52 @@ impl WorkspaceView {
                 .bg(theme.background)
                 // 工具栏是对象区的常驻 chrome，不该随加载态出现/消失。
                 // 导航已经在标题栏里，这里不再叠一条地址栏。
-                .child(self.render_object_toolbar(theme, cx)),
+                .child(self.render_object_toolbar(theme, cx))
+                .when_some(self.search_prefix.clone(), |content, prefix| {
+                    let c = crate::theme::app_colors(theme.mode);
+                    let label = format!("前缀搜索：{prefix}");
+                    content.child(
+                        h_flex()
+                            .id("prefix-search-status")
+                            .w_full()
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .px(px(12.))
+                            .py(px(3.))
+                            .bg(c.accent_soft)
+                            .border_b_1()
+                            .border_color(c.border)
+                            .text_size(tokens::label())
+                            .text_color(c.muted_foreground)
+                            .child(
+                                div()
+                                    .id("prefix-search-status-text")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .role(gpui::Role::Status)
+                                    .aria_label(label.clone())
+                                    .child(label),
+                            )
+                            .child(
+                                ui::btn_text_link(cx, "clear-prefix-search", "清除搜索")
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_prefix_search(window, cx);
+                                        if let Some(editor) = this.search_input.as_ref() {
+                                            editor.update(cx, |state, cx| state.focus(window, cx));
+                                        } else {
+                                            this.focus_handle.focus(window, cx);
+                                        }
+                                    })),
+                            ),
+                    )
+                }),
             cx,
         );
         // 选中信息与下载动作在底部状态条里就地展示（见
@@ -453,7 +518,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.account_modal.is_some() || self.settings_modal.is_some() {
+        if self.palette.is_some() || self.account_modal.is_some() {
             return;
         }
         self.ensure_search_input(window, cx);
@@ -463,10 +528,9 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Esc：优先关 ⌘L 路径框，否则**清空**搜索框。
+    /// Esc：优先关 ⌘L 路径框，否则清除已提交的前缀搜索并返回原目录。
     ///
-    /// 搜索框是常驻控件，Esc 不该把它藏起来（参照实现也没有隐藏态），所以这里是清空
-    /// 而不是关闭；清空后列表保持当前前缀，需再回车才重新列举——与「显式提交」一致。
+    /// 搜索框是常驻控件，Esc 不隐藏它；与「清除搜索」按钮共用 `clear_prefix_search`。
     pub(super) fn handle_dismiss_filter(
         &mut self,
         _: &DismissFilter,
@@ -478,9 +542,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if let Some(editor) = self.search_input.clone() {
-            editor.update(cx, |state, cx| state.set_value("", window, cx));
-        }
+        self.clear_prefix_search(window, cx);
     }
 
     /// 对象列表本体：虚拟列表（`uniform_list`）+ 行级操作列。
@@ -501,6 +563,23 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.entries.is_empty() && self.objects_state == AsyncState::Idle {
+            if self.search_prefix.is_some() {
+                return if self.next_marker.is_some() {
+                    Self::object_list_placeholder(
+                        theme,
+                        IconName::Search,
+                        "当前页没有可见对象",
+                        "可加载更多继续查找，或清除搜索返回目录",
+                    )
+                } else {
+                    Self::object_list_placeholder(
+                        theme,
+                        IconName::Search,
+                        "没有匹配的对象",
+                        "试试其他前缀，或清除搜索返回目录",
+                    )
+                };
+            }
             return Self::object_list_placeholder(
                 theme,
                 IconName::Inbox,
@@ -531,15 +610,13 @@ impl WorkspaceView {
         .h_full()
         .min_h_0()
         .bg(background)
-        // 设计稿 2026-12：列表内容两侧 4px、顶部 4px 留白，行自带 12px 内边距
+        // 列表两侧和顶部预留 4px。行内有 12px 内边距
         // 与 6px 圆角（选中/悬停底色是内嵌的圆角条，不再整行出血）。
         .px_1()
         .pt_1()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                // 重命名已改为弹层：遮罩 `occlude` 之后列表收不到点击，
-                // 「点别处提交重命名」这一步随之取消（现由弹层自己的按钮/Esc/遮罩决定）。
                 if this.selected_object_keys.is_empty() && this.selected_object_key.is_none() {
                     return;
                 }
@@ -551,7 +628,7 @@ impl WorkspaceView {
         .into_any_element()
     }
 
-    /// 空态占位（整块居中）：目录为空 / 过滤无命中。
+    /// 空态占位（整块居中）：目录为空 / 搜索无匹配或当前页无可见对象。
     ///
     /// 原先它是滚动容器的子元素；`uniform_list` 不接受子元素，所以改成与列表
     /// **互换**的整块占位。视觉上仍是「内容区中央的一段提示」，只是不再可滚动
@@ -589,11 +666,14 @@ impl WorkspaceView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let visible_keys = visible_object_keys(&self.entries, &self.display_order);
-        let all_visible_selected = !visible_keys.is_empty()
-            && visible_keys
-                .iter()
-                .all(|k| self.selected_object_keys.contains(k));
+        let mut files = 0;
+        let mut selected_files = 0;
+        for entry in &self.entries {
+            if let ListingEntry::Object(file) = entry {
+                files += 1;
+                selected_files += usize::from(self.selected_object_keys.contains(&file.key));
+            }
+        }
         // 表头是列名，不是第二条工具栏：次要色、无底、与行同高同内边距。
         h_flex()
             .w_full()
@@ -605,9 +685,9 @@ impl WorkspaceView {
             .text_size(tokens::label())
             .text_color(theme.muted_foreground)
             .child(
-                // 全选框（参照实现的表格第一列）：勾上＝选中当前可见的全部对象，
-                // 取消＝清空；语义与 ⌘A 一致，走同一个 handler。
+                // 全选只覆盖已加载的文件，目录是独立的下载目标。
                 div()
+                    .debug_selector(|| "file-select-all".into())
                     .w(tokens::col_check_width())
                     .flex_shrink_0()
                     .flex()
@@ -615,7 +695,11 @@ impl WorkspaceView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Checkbox::new("header-select-all")
-                            .checked(all_visible_selected)
+                            .accessibility_label("全选已加载的文件")
+                            .tooltip("全选已加载的文件（不含文件夹）")
+                            .disabled(files == 0)
+                            .checked(files > 0 && selected_files == files)
+                            .indeterminate(selected_files > 0 && selected_files < files)
                             .on_click(cx.listener(|this, checked: &bool, window, cx| {
                                 if *checked {
                                     this.handle_select_all(&SelectObjectAll, window, cx);
@@ -629,6 +713,7 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("header-name")
+                    .debug_selector(|| "objects-header-name".into())
                     .flex_1()
                     .min_w_0()
                     .hover(|el| el.text_color(theme.foreground))
@@ -639,15 +724,16 @@ impl WorkspaceView {
                             cx.notify();
                         }),
                     )
-                    .child(format!("名称{}", self.object_sort.name_mark())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("名称{}", self.object_sort.name_mark())),
+                    ),
             )
             .child(
-                div()
+                object_size_column()
                     .id("header-size")
-                    .w(tokens::col_size_width())
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
                     .hover(|el| el.text_color(theme.foreground))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -656,15 +742,16 @@ impl WorkspaceView {
                             cx.notify();
                         }),
                     )
-                    .child(format!("大小{}", self.object_sort.size_mark())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("大小{}", self.object_sort.size_mark())),
+                    ),
             )
             .child(
-                div()
+                object_time_column()
                     .id("header-time")
-                    .w(tokens::col_time_width())
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
                     .hover(|el| el.text_color(theme.foreground))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -673,17 +760,31 @@ impl WorkspaceView {
                             cx.notify();
                         }),
                     )
-                    .child(format!("最新修改时间{}", self.object_sort.time_mark())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("最新修改时间{}", self.object_sort.time_mark())),
+                    ),
             )
     }
 
-    /// 名称单元格。重命名已改为弹层（见 `rename.rs`），所以这里恒为纯文本——
-    /// 行内编辑那套（行变 Input + 上方横幅提示）随之删除。
+    /// 图标始终可见。编辑态只替换名称，同一行内就地展示校验结果。
     pub(super) fn render_object_name_cell(
         &self,
         object: &CloudObject,
         theme: &Theme,
     ) -> AnyElement {
+        if let Some((_, editor)) = self.renaming.as_ref().filter(|(key, _)| key == &object.key) {
+            return inline_rename_field(
+                theme,
+                &object.key,
+                editor,
+                self.rename_error.as_deref(),
+                self.renaming_busy,
+            )
+            .into_any_element();
+        }
         let icon =
             crate::file_type::file_type_icon(&object.key, theme.mode).size(tokens::text(16.));
         h_flex()
@@ -697,6 +798,18 @@ impl WorkspaceView {
                     .truncate()
                     .child(display_name(&object.key).to_string()),
             )
+            .when(self.has_preview_draft(&object.key), |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(5.))
+                        .rounded(tokens::radius())
+                        .bg(theme.muted)
+                        .text_size(tokens::caption())
+                        .text_color(theme.muted_foreground)
+                        .child("草稿"),
+                )
+            })
             .into_any_element()
     }
 
@@ -740,6 +853,10 @@ impl WorkspaceView {
             ListingEntry::CommonPrefix(prefix) => {
                 let label = display_name(prefix).to_string();
                 let prefix_sel = prefix.clone();
+                let prefix_check = prefix.clone();
+                let prefix_menu = prefix.clone();
+                let selected = self.selected_object_key.as_deref() == Some(prefix.as_str())
+                    && self.selected_object_keys.is_empty();
                 let prefix_nav = prefix.clone();
                 h_flex()
                     .id(("object-row", ix))
@@ -751,17 +868,27 @@ impl WorkspaceView {
                     .rounded(tokens::radius())
                     .text_size(tokens::body())
                     .line_height(tokens::row_line_height())
-                    .hover(|row| row.bg(theme.list_hover))
+                    .when(selected, |row| row.bg(theme.selection))
+                    .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                            // 命中行 = 不再是空白点击：拦在列表容器之前，
-                            // 否则容器会把这次点击当成空白而清空刚做的选择
                             cx.stop_propagation();
                             this.handle_object_row_click(
-                                ix,
                                 ClickedEntry::CommonPrefix(prefix_sel.clone()),
                                 event.modifiers,
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_object_context_menu(
+                                &prefix_menu,
+                                event.position,
+                                window,
                                 cx,
                             );
                         }),
@@ -775,8 +902,27 @@ impl WorkspaceView {
                         }
                         this.open_prefix(prefix_nav.clone(), cx);
                     }))
-                    // 目录行不参与对象选择，但列要对齐：首尾留同宽占位
-                    .child(div().w(tokens::col_check_width()).flex_shrink_0())
+                    .child(
+                        div()
+                            .debug_selector(|| format!("directory-check-{ix}"))
+                            .w(tokens::col_check_width())
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Checkbox::new(("directory-selection", ix))
+                                    .accessibility_label(format!("选择文件夹 {label}"))
+                                    .tooltip("单独选择此文件夹以下载")
+                                    .checked(selected)
+                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                        if *checked {
+                                            this.select_download_directory(&prefix_check, cx);
+                                        } else {
+                                            this.clear_object_selection();
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
                     .child(
                         h_flex()
                             .flex_1()
@@ -790,27 +936,20 @@ impl WorkspaceView {
                             .child(div().min_w_0().truncate().child(label)),
                     )
                     .child(
-                        div()
-                            .w(tokens::col_size_width())
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
+                        object_size_column()
                             .text_color(theme.muted_foreground)
                             .child("-"),
                     )
                     .child(
-                        div()
-                            .w(tokens::col_time_width())
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
+                        object_time_column()
                             .text_color(theme.muted_foreground)
                             .child("-"),
                     )
+                    .child(self.row_menu(prefix, theme, cx))
                     .into_any_element()
             }
             ListingEntry::Object(object) => {
-                // 方案 A（单一选择真源，design.md §3.3）：勾选集合就是唯一真相。
+                // 高亮、复选框和批量操作共用同一选中集合。
                 // 普通单击 / ↑↓ 会把集合替换成 `{key}`；⌘Click / 复选框 / ⇧Click / ⌘A
                 // 才产生多选。因此行高亮与复选框读同一个 `checked`——不再出现
                 // 「行变蓝、复选框空、状态条不显示已选 1 项」的分裂态。
@@ -818,7 +957,6 @@ impl WorkspaceView {
                 let key = object.key.clone();
                 let check_key = object.key.clone();
                 let right_key = object.key.clone();
-                let menu_open_key = object.key.clone();
                 let dbl_key = object.key.clone();
                 let size = format_size(object.size);
                 let time = format_time(object.put_time_millis);
@@ -840,7 +978,6 @@ impl WorkspaceView {
                             // 命中行 = 不再是空白点击（见列表容器的清空处理器）
                             cx.stop_propagation();
                             this.handle_object_row_click(
-                                ix,
                                 ClickedEntry::Object(key.clone()),
                                 event.modifiers,
                                 cx,
@@ -850,6 +987,7 @@ impl WorkspaceView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
                             // event.position 是窗口坐标，菜单以它为锚点。
                             // 右键同时把当前行收敛到本行（行内操作列已删除，
                             // 右键是行级动作唯一贴着行的入口）。
@@ -879,63 +1017,52 @@ impl WorkspaceView {
                             // 复选框自己吃掉 mouse_down，否则行处理器会把它当成
                             // 「点行」而先做一次选择，再叠加一次切换
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(Checkbox::new(("row-check", ix)).checked(checked).on_click(
-                                cx.listener(move |this, _: &bool, _, cx| {
-                                    this.toggle_object_key_selection(&check_key.clone(), cx)
-                                }),
-                            )),
+                            .child(
+                                Checkbox::new(("row-check", ix))
+                                    .accessibility_label(format!(
+                                        "选择文件 {}",
+                                        display_name(&object.key)
+                                    ))
+                                    .checked(checked)
+                                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                                        this.toggle_object_key_selection(&check_key, cx)
+                                    })),
+                            ),
                     )
                     .child(self.render_object_name_cell(object, theme))
                     .child(
-                        div()
-                            .w(tokens::col_size_width())
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
+                        object_size_column()
                             .text_color(theme.muted_foreground)
                             .text_size(tokens::label())
-                            .child(size),
+                            .child(div().min_w_0().truncate().child(size)),
                     )
                     .child(
-                        div()
-                            .w(tokens::col_time_width())
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
+                        object_time_column()
                             .text_color(theme.muted_foreground)
                             .text_size(tokens::label())
-                            .child(time),
+                            .child(div().min_w_0().truncate().child(time)),
                     )
-                    .child(
-                        // 菜单按**右键的窗口坐标**定位，不挂在行上做相对锚定。
-                        //
-                        // `anchored()` 的默认行为（`position_mode` = Window 且未给
-                        // `position`）是拿「锚定元素自身所在容器的原点」当锚点
-                        // （anchored.rs 的 prepaint：anchor 角 + bounds.origin），
-                        // 而行身处滚动容器内（列表 `overflow_y_scroll`），行的
-                        // layout bounds 与视口不在同一坐标系，锚出来会偏；挂在整行
-                        // 上时锚点还会落在行的**左端**，菜单直接越过行左边界压到
-                        // 侧栏上。显式 `position()` + Window 模式是唯一不依赖
-                        // 容器原点与滚动坐标系的锚法。
-                        div().relative().when(
-                            self.object_menu_open.as_deref() == Some(menu_open_key.as_str()),
-                            |el| {
-                                let at = self.object_menu_at.unwrap_or(point(px(8.), px(8.)));
-                                el.child(deferred(
-                                    anchored()
-                                        // 光标点 = 菜单左上角
-                                        .anchor(Anchor::TopLeft)
-                                        .position_mode(AnchoredPositionMode::Window)
-                                        .position(at)
-                                        .snap_to_window_with_margin(px(8.))
-                                        .child(self.render_object_menu(theme, cx)),
-                                ))
-                            },
-                        ),
-                    )
+                    .child(self.row_menu(&object.key, theme, cx))
                     .into_any_element()
             }
         }
+    }
+
+    /// 两种行共用触发点的窗口坐标。相对滚动行定位会随视口移动而偏移。
+    fn row_menu(&self, key: &str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let at = self
+            .object_menu_at
+            .filter(|_| self.object_menu_open.as_deref() == Some(key));
+        div().relative().when_some(at, |el, at| {
+            el.child(deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .position_mode(AnchoredPositionMode::Window)
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(self.render_object_menu(theme, cx)),
+            ))
+        })
     }
 
     /// 对象区状态条：「共 N 项」+ 翻页。固定钉在内容区底部（Finder 语义），
@@ -949,6 +1076,7 @@ impl WorkspaceView {
         let c = crate::theme::app_colors(theme.mode);
         let visible_count = self.entries.len();
         let mut bar = h_flex()
+            .debug_selector(|| "objects-status".into())
             .w_full()
             .flex_shrink_0() // 不被滚动区挤压，恒定钉底
             .h(px(tokens::STATUS_BAR_HEIGHT))
@@ -973,22 +1101,36 @@ impl WorkspaceView {
         // 中段（弹性槽）：反馈消息优先，否则显示选中数量 + 清除入口。
         // 占满剩余宽度，右段才始终贴右、不随消息出现而平移。
         let mut middle = div().flex_1().min_w_0().truncate();
-        match &self.download_message {
-            Some(message) => {
+        match (&self.download_message, self.selection_summary()) {
+            (Some(message), _) => {
                 let tone = if message.is_error {
                     c.danger
                 } else {
                     c.success
                 };
+                let detail = message.text.clone();
                 middle = middle.child(
                     h_flex()
+                        .id("object-operation-result")
+                        .min_w_0()
                         .items_center()
                         .gap(px(6.))
+                        .role(gpui::Role::Status)
+                        .aria_label(detail.clone())
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+                        })
                         .child(ui::status_dot(tone))
-                        .child(div().text_color(tone).child(message.text.clone())),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(tone)
+                                .child(message.text.clone()),
+                        ),
                 );
             }
-            None if !self.selected_object_keys.is_empty() => {
+            (None, Some(summary)) => {
                 middle = middle.child(
                     h_flex()
                         .items_center()
@@ -997,7 +1139,7 @@ impl WorkspaceView {
                             div()
                                 .text_color(c.foreground)
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(format!("已选 {} 项", self.selected_object_keys.len())),
+                                .child(summary),
                         )
                         .child(
                             ui::btn_text_link(cx, "clear-object-selection", "清除")
@@ -1011,15 +1153,16 @@ impl WorkspaceView {
                         ),
                 );
             }
-            None => {}
+            (None, None) => {}
         }
         bar = bar.child(middle);
-        // 右段：每页条数选择器（设计稿 2026-12：描边选择框 + 尾随 chevron）。
+        // 每页条数选择框在末尾显示选择箭头。
         bar = bar.child(
             div()
                 .relative()
                 .child(
                     Button::new("page-limit")
+                        .debug_selector(|| "objects-page-limit".into())
                         .ghost()
                         .with_size(Size::Small)
                         .h(px(22.))
@@ -1076,11 +1219,172 @@ impl WorkspaceView {
                         "加载更多"
                     },
                 )
+                .debug_selector(|| "objects-load-more".into())
                 .loading(self.loading_more)
                 .disabled(self.loading_more)
                 .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
             );
         }
         bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Focusable;
+
+    fn seed_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<WorkspaceView>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| WorkspaceView::for_test(services, cx));
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(720.), px(520.)));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.selected_bucket = Some("isolated".into());
+                view.entries = vec![ListingEntry::Object(CloudObject {
+                    key: "notes.txt".into(),
+                    size: 10,
+                    mime_type: None,
+                    etag: None,
+                    put_time_millis: 0,
+                })];
+                view.objects_state = AsyncState::Idle;
+                view.restore_workspace_focus(window, cx);
+                cx.notify();
+            });
+            _ = window.draw(cx);
+        });
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn object_toolbar_and_name_column_fit_minimum_window(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = seed_workspace(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.next_marker = Some("page-2".into());
+                view.object_sort = ObjectSort::NameAsc;
+                view.select_object_for_row_action("notes.txt");
+                cx.notify();
+            });
+            _ = window.draw(cx);
+        });
+        let initial_toolbar = cx.debug_bounds("objects-toolbar").unwrap();
+        let divider = point(initial_toolbar.left(), px(180.));
+        let wider = point(px(431.), divider.y);
+        cx.simulate_mouse_down(divider, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(wider, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(wider, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let toolbar = cx.debug_bounds("objects-toolbar").unwrap();
+        let search_group = cx.debug_bounds("objects-toolbar-search-group").unwrap();
+        let name = cx.debug_bounds("objects-header-name").unwrap();
+        let actions = cx.debug_bounds("objects-toolbar-actions").unwrap();
+        assert!(
+            toolbar.left() > initial_toolbar.left(),
+            "synthetic sidebar resize must reach a narrower content pane: {initial_toolbar:?} -> {toolbar:?}",
+        );
+        assert!(
+            search_group.right() <= toolbar.right() && search_group.bottom() <= toolbar.bottom(),
+            "search and refresh must fit in the toolbar: {search_group:?} vs {toolbar:?}",
+        );
+        assert!(actions.right() <= toolbar.right() && actions.bottom() <= toolbar.bottom());
+        assert!(
+            name.size.width >= px(96.),
+            "reserve enough space for an object name: {name:?}",
+        );
+        let status = cx.debug_bounds("objects-status").unwrap();
+        let page_limit = cx.debug_bounds("objects-page-limit").unwrap();
+        let load_more = cx.debug_bounds("objects-load-more").unwrap();
+        assert!(
+            load_more.right() <= status.right() && page_limit.right() <= status.right(),
+            "paging controls must fit in the status bar: {page_limit:?}, {load_more:?} vs {status:?}",
+        );
+
+        cx.simulate_resize(gpui::size(px(1280.), px(680.)));
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        let search_group = cx.debug_bounds("objects-toolbar-search-group").unwrap();
+        let actions = cx.debug_bounds("objects-toolbar-actions").unwrap();
+        assert_eq!(
+            search_group.center().y,
+            actions.center().y,
+            "the toolbar should return to one row after widening"
+        );
+    }
+
+    #[gpui::test]
+    fn search_double_click_keeps_input_focus_and_search_icon_submits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = seed_workspace(cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("notes");
+        view.read_with(cx, |view, cx| {
+            assert!(view.search_prefix.is_none());
+            assert_eq!(
+                view.search_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "notes"
+            );
+        });
+        let search = cx.debug_bounds("objects-search").unwrap();
+        let text = point(search.left() + px(51.), search.center().y);
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: text,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: text,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+        });
+        cx.update(|window, cx| {
+            let field = view.read(cx).search_input.as_ref().unwrap().read(cx);
+            assert!(field.focus_handle(cx).is_focused(window));
+            assert_eq!(field.selected_range(), 0.."notes".len());
+        });
+
+        let submit = cx.debug_bounds("objects-search-submit").unwrap().center();
+        cx.simulate_click(submit, gpui::Modifiers::default());
+        assert_eq!(
+            view.read_with(cx, |view, _| view.search_prefix.clone())
+                .as_deref(),
+            Some("notes")
+        );
+
+        let more = cx.debug_bounds("objects-toolbar-more").unwrap().center();
+        cx.simulate_click(more, gpui::Modifiers::default());
+        assert_eq!(
+            view.read_with(cx, |view, _| view.toolbar_menu),
+            Some(ToolbarMenu::More)
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |view, _| view.toolbar_menu.is_none()));
     }
 }

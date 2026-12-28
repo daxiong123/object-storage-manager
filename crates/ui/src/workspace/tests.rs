@@ -1,7 +1,7 @@
 //! 本模块的单元测试（拆分自原 workspace_view.rs 的 `mod tests`）。
 //!
 //! 纯逻辑（选择语义、排序/过滤、路径与校验、格式化）在这里锁死；
-//! 渲染与交互仍需人肉验收（见 agents.md「UI 冒烟边界」）。
+//! 键盘交互可用无窗口测试覆盖，视觉和原生手势仍需实机验收。
 
 use super::copy_move::*;
 use super::delete::*;
@@ -40,7 +40,7 @@ fn watch_window_appearance_is_retained_by_the_view(cx: &mut gpui::TestAppContext
     let services = Arc::new(AppServices::open_at(&db).expect("打开临时库"));
 
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        let mut view = WorkspaceView::new(services, cx);
+        let mut view = WorkspaceView::for_test(services, cx);
         view.watch_window_appearance(window);
         view
     });
@@ -221,7 +221,7 @@ fn text_preview_shows_last_line_and_copies_full_json(cx: &mut gpui::TestAppConte
     let text = format!(r#"{{"data":"{}","tail":"结尾"}} "#, "x".repeat(11 * 1024));
     let services = Arc::new(AppServices::open_at(":memory:").expect("打开临时库"));
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut view = WorkspaceView::new(services, cx);
+        let mut view = WorkspaceView::for_test(services, cx);
         view.selected_bucket = Some("test-bucket".into());
         view.entries = vec![entry_object("config.json"), entry_object("other.txt")];
         view.selected_object_key = Some("config.json".into());
@@ -641,20 +641,6 @@ fn download_dest_path_takes_last_segment() {
 }
 
 #[test]
-fn single_download_confirm_texts_match_batch_structure() {
-    let dir = PathBuf::from("/Users/demo/Downloads");
-    let (title, detail) = single_download_confirm_texts("a/b/report.pdf", &dir);
-    assert_eq!(title, "将「report.pdf」下载到默认目录。");
-    assert!(detail.contains("/Users/demo/Downloads"));
-    assert!(detail.contains("另存为"));
-
-    let (batch_title, batch_detail) = batch_download_confirm_texts(3, &dir);
-    assert_eq!(batch_title, "将 3 个对象下载到默认目录。");
-    assert!(batch_detail.contains("/Users/demo/Downloads"));
-    assert!(batch_detail.contains("不支持设置初始目录"));
-}
-
-#[test]
 fn copy_move_summary_lists_partial_failures() {
     assert_eq!(
         copy_move_summary(CopyMoveMode::Copy, 2, 0, &[]),
@@ -787,7 +773,7 @@ fn resolve_copy_move_name_conflicts_rename_without_extension() {
 
 #[test]
 fn selection_pure_logic_plain_click_replaces_selection_with_the_clicked_row() {
-    // 方案 A（单一选择真源，design.md §3.3）：普通单击 = 集合替换为 `{clicked}`。
+    // 普通单击将选区替换为单个文件 `{clicked}`。
     // 行高亮 / 复选框 / 状态条「已选 1 项」/ 右键菜单 / 顶部工具栏 读的都是同一份集合。
     let keys = vec!["a".to_string(), "b".to_string(), "c".to_string()];
     let current: indexmap::IndexSet<String> = ["b".to_string()].into_iter().collect();
@@ -959,7 +945,7 @@ fn selection_pure_logic_prefix_click_keeps_selection() {
         select_all: false,
         clicked_index: Some(0),
     };
-    // 点目录前缀：不改变选择、不触发预览（目录点击是下钻）
+    // 文件多选计算忽略目录。目录单选由行事件独立处理。
     let (next, anchor, preview) = apply_object_selection(
         intent,
         &keys,
@@ -1360,22 +1346,23 @@ fn right_click_selected_multi_file_keeps_batch_and_disables_single_file_items() 
 }
 
 #[test]
-fn normalize_prefix_query_trims_and_drops_leading_slash() {
-    // 前缀搜索的输入规范化：空串 = 回桶根；前导 `/` 不进 key；
-    // **不补尾斜杠**——参照实现是「文件前缀搜索」，输入 2025 要能列出 2025… 的对象，
-    // 补成 2025/ 就只剩目录了。
-    assert_eq!(
-        normalize_prefix_query("  photos/2024  "),
-        Some("photos/2024".into())
-    );
-    assert_eq!(normalize_prefix_query("/photos/"), Some("photos/".into()));
-    // 前后都有斜杠与空白时一并处理
-    assert_eq!(normalize_prefix_query(" /logs "), Some("logs".into()));
-    assert_eq!(normalize_prefix_query("2025"), Some("2025".into()));
-    // 空/纯空白 = 回到桶根
-    assert_eq!(normalize_prefix_query(""), None);
-    assert_eq!(normalize_prefix_query("   "), None);
-    assert_eq!(normalize_prefix_query("/"), None);
+fn normalize_prefix_query_distinguishes_relative_and_bucket_paths() {
+    let docs = Some("docs/");
+    for (dir, raw, expected) in [
+        (None, "  photos/2024  ", "photos/2024"),
+        (None, "/photos/", "photos/"),
+        (docs, " /logs ", "logs"),
+        (docs, " //logs/ ", "logs/"),
+        (docs, "2025", "docs/2025"),
+        (docs, "docs/季度报告", "docs/docs/季度报告"),
+        (docs, "  计划/开发/  ", "docs/计划/开发/"),
+        (Some("a//b/"), "file", "a//b/file"),
+    ] {
+        assert_eq!(normalize_prefix_query(dir, raw).as_deref(), Some(expected));
+    }
+    for empty in ["", "   ", "/", " /// "] {
+        assert_eq!(normalize_prefix_query(docs, empty), None);
+    }
 }
 
 #[test]
@@ -1989,26 +1976,63 @@ fn copy_object_url_request_uses_current_selection_and_configured_ttl() {
     );
 }
 
-#[test]
-fn create_folder_input_rerenders_while_typing() {
-    // 回归：弹层打开时输入为空（占位符），「创建」按钮初始禁用。若订阅只处理
-    // PressEnter、不处理 Change，打字时视图不重绘，按钮会一直是灰的——鼠标
-    // 用户根本创建不了目录。rename / copy_move 的输入框都显式在 Change 上
-    // notify，新建目录必须一致。
-    let source = include_str!("folder.rs");
-    let subscribe = source
-        .split("cx.subscribe_in(&editor, window")
-        .nth(1)
-        .and_then(|tail| tail.split(".detach()").next())
-        .expect("找不到新建目录输入框的订阅");
-    assert!(
-        subscribe.contains("InputEvent::Change => cx.notify()"),
-        "新建目录输入框必须在 Change 上重渲染，否则「创建」按钮不会解除禁用"
-    );
-    assert!(
-        subscribe.contains("InputEvent::PressEnter"),
-        "回车仍要能提交创建"
-    );
+#[gpui::test]
+fn create_folder_input_rerenders_while_typing(cx: &mut gpui::TestAppContext) {
+    cx.update(|app| {
+        gpui_component::init(app);
+        crate::init(app);
+    });
+    let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+    let mut workspace = None;
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| WorkspaceView::for_test(services, cx));
+        workspace = Some(view.clone());
+        gpui_component::Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(px(1024.), px(680.)));
+    let input = cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.selected_bucket = Some("test".into());
+            // 内存库中没有该账号，后台在查询本地账号时就会失败。
+            v.selected_account_id = Some("missing".into());
+            v.current_prefix = Some("docs/".into());
+            v.search_prefix = Some("other".into());
+            v.open_create_folder_overlay(w, cx);
+            v.create_folder_input.clone().unwrap()
+        })
+    });
+    cx.run_until_parked();
+    let submit = cx.debug_bounds("create-folder-submit").unwrap().center();
+    cx.simulate_click(submit, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.create_folder_error.is_none()));
+    cx.update(|w, cx| input.update(cx, |i, cx| i.replace_all("demo", w, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(submit, gpui::Modifiers::default());
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert!(
+            v.create_folder_error
+                .as_deref()
+                .is_some_and(|s| s.contains("新建目录失败"))
+        );
+        assert_eq!(input.read(cx).value().as_ref(), "demo");
+        assert_eq!(v.current_prefix.as_deref(), Some("docs/"));
+        assert_eq!(v.search_prefix.as_deref(), Some("other"));
+    });
+    cx.update(|w, cx| {
+        input.update(cx, |i, cx| {
+            i.replace_all("archive", w, cx);
+            i.focus(w, cx);
+        })
+    });
+    assert!(view.read_with(cx, |v, _| v.create_folder_error.is_none()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.create_folder_error.is_some()));
 }
 
 #[test]

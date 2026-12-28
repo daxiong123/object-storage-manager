@@ -31,17 +31,22 @@ pub(super) fn create_folder_validation_message(
     folder_name: &str,
     entries: &[ListingEntry],
 ) -> Option<String> {
-    let key = match create_folder_target_key(current_prefix, folder_name) {
-        Ok(key) => key,
-        Err(message) => return Some(message),
-    };
+    validated_folder_key(current_prefix, folder_name, entries).err()
+}
+
+fn validated_folder_key(
+    current_prefix: Option<&str>,
+    folder_name: &str,
+    entries: &[ListingEntry],
+) -> Result<String, String> {
+    let key = create_folder_target_key(current_prefix, folder_name)?;
     if common_prefix_exists(entries, &key) || object_key_exists(entries, &key) {
-        return Some(format!(
+        return Err(format!(
             "目录已存在：{}",
             display_name(key.trim_end_matches('/'))
         ));
     }
-    None
+    Ok(key)
 }
 
 impl WorkspaceView {
@@ -66,13 +71,17 @@ impl WorkspaceView {
                 // 输入变化必须重渲染：「创建」按钮的可用态与校验提示都是即时算的。
                 // 占位符取代默认值之后，弹层打开时输入为空、按钮初始禁用——少了
                 // 这一条，打字时视图不重绘，按钮会一直是灰的。
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.create_folder_error = None;
+                    cx.notify();
+                }
                 _ => {}
             }
         })
         .detach();
         editor.update(cx, |state, cx| state.focus(window, cx));
         self.object_menu_open = None;
+        self.create_folder_error = None;
         self.create_folder_input = Some(editor);
         cx.notify();
     }
@@ -86,6 +95,7 @@ impl WorkspaceView {
             return;
         }
         if self.create_folder_input.take().is_some() {
+            self.create_folder_error = None;
             // 输入框卸载后焦点没有任何元素接手（走查 P1-2）：显式还给工作区根。
             self.restore_workspace_focus(window, cx);
             cx.notify();
@@ -110,32 +120,16 @@ impl WorkspaceView {
         if folder_name.trim().is_empty() {
             return;
         }
-        if let Some(message) = create_folder_validation_message(
-            directory_of_prefix(self.current_prefix.as_deref()),
-            &folder_name,
-            &self.entries,
-        ) {
-            self.download_message = Some(DownloadMessage {
-                is_error: true,
-                text: message,
-            });
-            cx.notify();
-            return;
-        }
-        let key = match create_folder_target_key(
-            directory_of_prefix(self.current_prefix.as_deref()),
-            &folder_name,
-        ) {
+        let parent = directory_of_prefix(self.current_prefix.as_deref());
+        let key = match validated_folder_key(parent, &folder_name, &self.entries) {
             Ok(key) => key,
             Err(message) => {
-                self.download_message = Some(DownloadMessage {
-                    is_error: true,
-                    text: message,
-                });
+                self.create_folder_error = Some(message);
                 cx.notify();
                 return;
             }
         };
+        self.create_folder_error = None;
         let services = Arc::clone(&self.services);
         let display_key = key.clone();
         self.creating_folder = true;
@@ -145,32 +139,15 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let tmp = std::env::temp_dir().join(format!(
-                        "cloudstorage-empty-folder-{}-{}",
-                        std::process::id(),
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos())
-                            .unwrap_or_default()
-                    ));
-                    std::fs::File::create(&tmp).map_err(|e| format!("创建临时空文件失败：{e}"))?;
-                    let upload = services.upload_object(&account_id, &bucket, &key, &tmp);
-                    let cleanup = std::fs::remove_file(&tmp);
-                    if let Err(e) = cleanup {
-                        eprintln!(
-                            "[create_folder] 临时文件清理失败（不影响结果）：{}：{e}",
-                            tmp.display()
-                        );
-                    }
-                    upload.map_err(|e| e.to_string())
-                })
+                .spawn(async move { services.create_folder(&account_id, &bucket, &key) })
                 .await;
-            this.update(cx, |this, cx| {
+            if let Err(error) = this.update(cx, |this, cx| {
                 this.creating_folder = false;
                 match result {
                     Ok(_) => {
                         this.create_folder_input = None;
+                        // 新目录属于面包屑显示的目录，当前搜索可能完全匹配不到它。
+                        this.reset_prefix_search();
                         // 先重载再写提示（reload_objects 会清空 download_message）
                         this.reload_objects(cx);
                         this.download_message = Some(DownloadMessage {
@@ -179,15 +156,13 @@ impl WorkspaceView {
                         });
                     }
                     Err(error) => {
-                        this.download_message = Some(DownloadMessage {
-                            is_error: true,
-                            text: format!("新建目录失败：{error}"),
-                        });
+                        this.create_folder_error = Some(format!("新建目录失败：{error}"));
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            }) {
+                eprintln!("[create_folder] 无法向工作区回写创建结果：{error}");
+            }
         })
         .detach();
     }
@@ -211,17 +186,16 @@ impl WorkspaceView {
         let visible_error = validation_message.filter(|_| !folder_name.trim().is_empty());
         let can_confirm =
             !self.creating_folder && visible_error.is_none() && !folder_name.trim().is_empty();
-        let parent = self.current_prefix.as_deref().unwrap_or("/").to_string();
+        // 服务端报错保留表单且允许重试。仅本地输入错误禁用提交。
+        let visible_error = visible_error.or_else(|| self.create_folder_error.clone());
+        let parent = directory_of_prefix(self.current_prefix.as_deref())
+            .unwrap_or("/")
+            .to_string();
 
-        let mask = overlay::mask(theme)
-            .occlude()
+        let mask = overlay::sheet_mask(theme)
             .key_context("Renaming")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.close_create_folder_overlay(window, cx);
-                }),
-            )
+            .tab_group()
+            .focus_trap("new-folder-sheet", &self.overlay_focus)
             .child(
                 overlay::surface(theme)
                     .w_full()
@@ -301,6 +275,9 @@ impl WorkspaceView {
                                     ))
                                     .children(visible_error.map(|message| {
                                         h_flex()
+                                            .id("create-folder-error")
+                                            .role(gpui::Role::Alert)
+                                            .aria_label(message.clone())
                                             .items_start()
                                             .gap_1()
                                             .text_size(tokens::label())
@@ -337,6 +314,7 @@ impl WorkspaceView {
                             )
                             .child(
                                 Button::new("confirm-create-folder")
+                                    .debug_selector(|| "create-folder-submit".into())
                                     .label(if self.creating_folder {
                                         "创建中…"
                                     } else {

@@ -1,5 +1,9 @@
 //! 自动更新 UI 接线：后台检查、下载状态、安装确认与重启前传输落盘。
 
+mod dialog;
+mod notes;
+pub(super) use dialog::ReleasePanel;
+
 use std::time::Duration;
 
 use object_storage_app::{APP_VERSION, PreparedUpdate, UpdateCheck, update_unavailable_reason};
@@ -35,6 +39,7 @@ impl WorkspaceView {
     ///
     /// 只在真实 `.app` bundle 中启用；开发期 `cargo run` 直接跳过，避免每次启动打网络。
     pub fn start_update_checker(&mut self, cx: &mut Context<Self>) {
+        self.check_installed_version(cx);
         if update_unavailable_reason().is_some() {
             return;
         }
@@ -56,6 +61,9 @@ impl WorkspaceView {
     }
 
     fn maybe_start_auto_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.release.open() || self.exit_busy {
+            return;
+        }
         if matches!(
             self.update_state,
             UpdateState::Checking { .. }
@@ -74,24 +82,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_prompt.is_some()
-            || self.palette.is_some()
-            || self.account_modal.is_some()
-            || self.settings_modal.is_some()
-        {
-            return;
+        if !self.any_overlay_open() {
+            self.open_update_check(window, cx);
         }
-        if matches!(self.update_state, UpdateState::Ready { .. }) {
-            self.prompt_install_update(window, cx);
-            return;
-        }
-        if matches!(
-            self.update_state,
-            UpdateState::Checking { .. } | UpdateState::Downloading { .. }
-        ) {
-            return;
-        }
-        self.start_update_check(true, cx);
     }
 
     /// 检查 →（有更新时）后台下载 → 校验 → Ready。所有阻塞 IO 经后台执行器。
@@ -123,8 +116,9 @@ impl WorkspaceView {
             let manifest = match check {
                 Ok(UpdateCheck::UpToDate { .. }) => {
                     this.update(cx, |this, cx| {
-                        if manual {
+                        if manual || this.release.checking() {
                             this.update_state = UpdateState::UpToDate;
+                            this.sync_check_result(cx);
                             this.download_message = Some(DownloadMessage {
                                 is_error: false,
                                 text: format!("已是最新版本（v{APP_VERSION}）"),
@@ -182,12 +176,11 @@ impl WorkspaceView {
                             version: version.clone(),
                             prepared,
                         };
+                        this.sync_check_result(cx);
                         if manual {
                             this.download_message = Some(DownloadMessage {
                                 is_error: false,
-                                text: format!(
-                                    "新版本 v{version} 已下载并校验，点击标题栏「更新到 {version}」安装"
-                                ),
+                                text: format!("新版本 v{version} 已下载并校验，可在标题栏查看更新"),
                             });
                         }
                         cx.notify();
@@ -212,7 +205,7 @@ impl WorkspaceView {
         manual: bool,
         _cx: &mut Context<Self>,
     ) {
-        if manual {
+        if manual || self.release.checking() {
             self.update_state = UpdateState::Failed {
                 message: message.clone(),
             };
@@ -226,10 +219,10 @@ impl WorkspaceView {
         }
     }
 
-    /// 顶栏右端更新条目（与传输胶囊并排，`gap 4`）：统一 26px 高 / `px 9` / 圆角 6 /
-    /// 12px 500 字；按下阻断标题栏拖拽。design.md §3.15（`#updates` 定稿）：
+    /// 顶栏更新条目与传输入口并排。阻止按下事件传给标题栏，
+    /// 避免操作条目时拖动窗口。
     /// - 检查中（仅手动）/ 下载中：Ghost loading（12px spinner + muted 文案，不可点）；
-    /// - Ready：唯一 Primary CTA（13px download 图标 +「更新到 vX」）；
+    /// - Ready：唯一 Primary CTA（13px download 图标 +「查看更新 vX」）；
     /// - UpToDate：`success_soft` + 6px success 圆点 + success 文案（非 Check 图标）；
     /// - Failed：`danger_soft` + 6px danger 圆点 + danger 文案（非 TriangleAlert 图标）。
     pub(super) fn render_update_entry(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -260,10 +253,10 @@ impl WorkspaceView {
                 if !*manual {
                     return None;
                 }
-                Some(loading_entry("检查更新".into()).into_any_element())
+                Some(loading_entry("检查更新…".into()).into_any_element())
             }
             UpdateState::Downloading { version } => {
-                Some(loading_entry(format!("正在下载更新 {version}…")).into_any_element())
+                Some(loading_entry(format!("正在下载更新 v{version}…")).into_any_element())
             }
             UpdateState::Ready { version, .. } => Some(
                 Button::new("title-update")
@@ -274,11 +267,9 @@ impl WorkspaceView {
                     .gap(px(6.))
                     .rounded(px(6.))
                     .shadow(theme::primary_shadow(theme.mode))
-                    .tooltip("下载并校验完成，点击安装并重启")
+                    .tooltip("安装包已通过校验，查看更新内容")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.prompt_install_update(window, cx)),
-                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_update_check(window, cx)))
                     .child(
                         Icon::new(ui::download_icon())
                             .size(tokens::text(14.))
@@ -288,7 +279,7 @@ impl WorkspaceView {
                         div()
                             .text_size(tokens::text(12.))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(format!("更新到 {version}")),
+                            .child(format!("查看更新 v{version}")),
                     )
                     .into_any_element(),
             ),
@@ -299,11 +290,10 @@ impl WorkspaceView {
                     c.success,
                     c.success_soft,
                     "已是最新版本",
-                    Some("点击关闭提示".to_string()),
+                    Some("查看本版本更新内容".to_string()),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.update_state = UpdateState::Idle;
-                    cx.notify();
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.show_current_release(w, cx);
                 }))
                 .into_any_element(),
             ),
@@ -316,7 +306,7 @@ impl WorkspaceView {
                     "检查更新失败",
                     Some(message.clone()),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.start_update_check(true, cx)))
+                .on_click(cx.listener(|this, _, w, cx| this.show_update_failure(w, cx)))
                 .into_any_element(),
             ),
         }
@@ -362,123 +352,5 @@ impl WorkspaceView {
             button = button.tooltip(tooltip);
         }
         button
-    }
-
-    /// 安装确认：用户确认后，若传输活跃先走「暂停并持久化」，再启动 helper 退出。
-    pub(super) fn prompt_install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let UpdateState::Ready { version, prepared } = self.update_state.clone() else {
-            return;
-        };
-        if self.update_prompt_open
-            || self.quit_prompt_open
-            || self.delete_prompt_open
-            || self.save_prompt_open
-        {
-            return;
-        }
-        let active_count = self
-            .transfers
-            .iter()
-            .filter(|task| task.state.is_active())
-            .count();
-        let message = format!("安装新版本 v{version}？");
-        let detail = "新版本已下载并通过 SHA-256 与签名校验；安装后应用会自动重启。";
-        let note = (active_count > 0).then(|| {
-            PromptNote::new(
-                PromptNoteTone::Warning,
-                format!(
-                    "当前有 {active_count} 个传输任务，重启前会暂停并保存，下次启动后自动继续。"
-                ),
-            )
-        });
-        self.update_prompt_open = true;
-        let rx = self.prompt_sheet(
-            window,
-            cx,
-            "install-update-prompt",
-            PromptTone::Success,
-            ui::download_icon(),
-            message,
-            detail,
-            note,
-            vec![
-                PromptButtonSpec::new("稍后", PromptButtonStyle::Ghost),
-                PromptButtonSpec::new("立即重启并安装", PromptButtonStyle::Primary),
-            ],
-            0,
-        );
-        let engine = Arc::clone(&self.engine);
-        let services = Arc::clone(&self.services);
-        cx.spawn(async move |this, cx| {
-            let answer = match rx.await {
-                Ok(answer) => answer,
-                Err(_) => {
-                    this.update(cx, |this, _| this.update_prompt_open = false)
-                        .ok();
-                    return;
-                }
-            };
-            if answer != 1 {
-                this.update(cx, |this, _| this.update_prompt_open = false)
-                    .ok();
-                return;
-            }
-
-            let active: Vec<TransferTask> = engine
-                .snapshot()
-                .into_iter()
-                .filter(|task| task.state.is_active())
-                .collect();
-            if !active.is_empty() {
-                engine.suspend_all();
-                let services_for_regions = Arc::clone(&services);
-                let items = persistable_from_snapshot(&engine.snapshot(), |account_id, bucket| {
-                    services_for_regions.bucket_region(account_id, bucket)
-                });
-                let services_save = Arc::clone(&services);
-                let saved = cx
-                    .background_executor()
-                    .spawn(async move { services_save.replace_transfers(&items) })
-                    .await;
-                if let Err(error) = saved {
-                    engine.resume_all();
-                    this.update(cx, |this, cx| {
-                        this.update_prompt_open = false;
-                        this.download_message = Some(DownloadMessage {
-                            is_error: true,
-                            text: format!("保存传输队列失败，未安装更新：{error}"),
-                        });
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-            }
-
-            let install = {
-                let services = Arc::clone(&services);
-                cx.background_executor()
-                    .spawn(async move { services.install_prepared_update(&prepared) })
-                    .await
-            };
-            match install {
-                Ok(()) => {
-                    cx.update(|cx| cx.quit());
-                }
-                Err(error) => {
-                    engine.resume_all();
-                    this.update(cx, |this, cx| {
-                        this.update_prompt_open = false;
-                        this.download_message = Some(DownloadMessage {
-                            is_error: true,
-                            text: format!("未安装更新：{error}"),
-                        });
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }
-        })
-        .detach();
     }
 }

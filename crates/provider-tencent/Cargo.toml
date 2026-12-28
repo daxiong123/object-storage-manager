@@ -13,7 +13,6 @@ reqwest = { workspace = true }
 hmac = { workspace = true }
 sha1 = { workspace = true }
 tokio = { workspace = true }
-futures-util = { workspace = true }
 percent-encoding = { workspace = true }
 
 [dev-dependencies]

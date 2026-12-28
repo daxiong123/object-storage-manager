@@ -31,7 +31,7 @@ impl WorkspaceView {
         self.confirm_and_delete_object(window, cx);
     }
 
-    /// 远端删除必须确认（规范 §43，无废纸篓）。⌘⌫ / 菜单共用。
+    /// ⌘⌫ 与菜单共用删除确认。远端删除没有废纸篓。
     /// 支持多选：选中多项时逐项删除，失败逐项可见（不静默）。
     pub(super) fn confirm_and_delete_object(
         &mut self,

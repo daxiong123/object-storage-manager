@@ -24,13 +24,11 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use object_storage_core::{ByteProgress, StorageError, StorageProvider};
 use object_storage_domain::{
     Bucket, CloudObject, ListObjectsRequest, ListingEntry, ObjectPage, ProviderKind,
 };
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use reqwest::header::AUTHORIZATION;
 
 pub use sign::TencentCredential;
 
@@ -250,7 +248,7 @@ impl TencentProvider {
     }
 
     fn cached_region(&self, bucket: &str) -> Option<String> {
-        // 锁毒化（持锁线程 panic）直接响报，不静默（agents.md §5.5）
+        // 持锁线程 panic 后直接暴露锁中毒，避免继续使用不可靠的缓存。
         self.region_cache
             .lock()
             .expect("region_cache 锁毒化")
@@ -348,16 +346,6 @@ impl TencentProvider {
             status: code,
             message: format!("{context}: {message}"),
         })
-    }
-
-    async fn download_cleanup_failed(dest: &Path, cause: String) -> StorageError {
-        match tokio::fs::remove_file(dest).await {
-            Ok(()) => StorageError::Io(format!("download_object: {cause}；已清理半成品文件")),
-            Err(rm) => StorageError::Io(format!(
-                "download_object: {cause}；且清理半成品文件失败: {rm}（残留：{}）",
-                dest.display()
-            )),
-        }
     }
 
     /// Bucket 名的形状校验（`<名称>-<APPID>`）。
@@ -530,13 +518,14 @@ impl StorageProvider for TencentProvider {
         parse_list_bucket(&text)
     }
 
-    async fn download_object_to_file(
+    async fn stage_download(
         &self,
         bucket: &str,
         key: &str,
         dest: &Path,
+        plan: &object_storage_core::DownloadPlan,
         progress: Option<ByteProgress>,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<object_storage_core::StagedDownload, StorageError> {
         self.require_bucket_and_key(bucket, key)?;
         let region = self.resolve_region(bucket, None).await?;
         let host = self.bucket_host(bucket, &region)?;
@@ -550,81 +539,21 @@ impl StorageProvider for TencentProvider {
             .await
             .map_err(|e| StorageError::Network(format!("download_object: {e}")))?;
         let resp = self.check_status(resp, "download_object").await?;
-        let content_len = resp.content_length();
-        let guard = object_storage_core::PartialFileGuard::new(dest);
-        let mut file = tokio::fs::File::create(guard.temp_path())
-            .await
-            .map_err(|e| {
-                StorageError::Io(format!(
-                    "download_object: 创建本地文件 {} 失败: {e}",
-                    dest.display()
-                ))
-            })?;
-        let mut total: u64 = 0;
-        let mut stream = resp.bytes_stream();
-        if let Some(cb) = &progress {
-            cb(0, content_len);
-        }
-        while let Some(chunk) = stream.next().await {
-            let chunk = match chunk {
-                Ok(c) => c,
-                Err(e) => {
-                    return Err(Self::download_cleanup_failed(
-                        guard.temp_path(),
-                        format!("接收数据中断: {e}"),
-                    )
-                    .await);
-                }
-            };
-            if let Err(e) = file.write_all(&chunk).await {
-                return Err(Self::download_cleanup_failed(
-                    guard.temp_path(),
-                    format!("写入失败: {e}"),
-                )
-                .await);
-            }
-            total += chunk.len() as u64;
-            if let Some(cb) = &progress {
-                cb(total, content_len);
-            }
-        }
-        // tokio::fs::File 的写入在后台线程完成，drop 不保证落盘；调用方（复制/重命名/
-        // 预览）紧接着会读这个文件，必须 flush 并把写入错误暴露出来。
-        if let Err(e) = file.flush().await {
-            return Err(
-                Self::download_cleanup_failed(guard.temp_path(), format!("写入失败: {e}")).await,
-            );
-        }
-        if let Err(e) = guard.commit() {
-            return Err(StorageError::Io(format!(
-                "download_object: 写入目标文件 {} 失败: {e}",
-                dest.display()
-            )));
-        }
-        Ok(total)
+        object_storage_core::StagedDownload::receive(resp, dest, plan, progress).await
     }
 
-    async fn upload_object_from_file(
+    async fn upload_open_file(
         &self,
         bucket: &str,
         key: &str,
-        source: &Path,
+        file: tokio::fs::File,
+        create_only: bool,
         progress: Option<ByteProgress>,
+        commit: object_storage_core::UploadCommit,
     ) -> Result<u64, StorageError> {
         self.require_bucket_and_key(bucket, key)?;
-        let meta = tokio::fs::metadata(source).await.map_err(|e| {
-            StorageError::Io(format!(
-                "upload_object: 读取本地文件 {} 失败: {e}",
-                source.display()
-            ))
-        })?;
-        if meta.is_dir() {
-            return Err(StorageError::InvalidInput(format!(
-                "upload_object: {} 是目录，本里程碑只上传文件",
-                source.display()
-            )));
-        }
-        let file_len = meta.len();
+        let upload = object_storage_core::UploadBody::new(file, progress, commit).await?;
+        let file_len = upload.size();
         if file_len > MAX_SIMPLE_UPLOAD_BYTES {
             return Err(StorageError::InvalidInput(format!(
                 "upload_object: 文件 {:.1} GB 超过腾讯云 COS 简单上传的 5 GB 上限，\
@@ -632,74 +561,30 @@ impl StorageProvider for TencentProvider {
                 file_len as f64 / (1024.0 * 1024.0 * 1024.0)
             )));
         }
-        let file = tokio::fs::File::open(source).await.map_err(|e| {
-            StorageError::Io(format!(
-                "upload_object: 打开本地文件 {} 失败: {e}",
-                source.display()
-            ))
-        })?;
         let region = self.resolve_region(bucket, None).await?;
         let host = self.bucket_host(bucket, &region)?;
         let url = self.object_url(bucket, &region, key)?;
         let content_type = "application/octet-stream";
-        // 只签 host + content-type：签得越少越不容易因值与实际发送不一致而炸
-        let auth = self.sign_request(
-            "PUT",
-            &host,
-            &Self::signing_path(key),
-            &[],
-            &[("content-type", content_type)],
-        )?;
-        if let Some(cb) = &progress {
-            cb(0, Some(file_len));
+        let mut headers = vec![("content-type", content_type)];
+        if create_only {
+            headers.push(("x-cos-forbid-overwrite", "true"))
         }
-        // COS 允许分块传输（Transfer-Encoding: chunked），故无需预先声明长度
-        let stream = futures_util::stream::unfold(
-            (file, 0u64, progress, file_len),
-            |(mut file, done, progress, file_len)| async move {
-                let mut buf = vec![0u8; 64 * 1024];
-                match file.read(&mut buf).await {
-                    Ok(0) => None,
-                    Ok(n) => {
-                        buf.truncate(n);
-                        let done = done + n as u64;
-                        if let Some(cb) = &progress {
-                            cb(done, Some(file_len));
-                        }
-                        Some((
-                            Ok::<_, std::io::Error>(buf),
-                            (file, done, progress, file_len),
-                        ))
-                    }
-                    Err(e) => Some((Err(e), (file, done, progress, file_len))),
+        let auth = self.sign_request("PUT", &host, &Self::signing_path(key), &[], &headers)?;
+        let resp = upload
+            .send(|body| {
+                let mut request = self.upload_http.put(url).header(AUTHORIZATION, auth);
+                for (name, value) in headers {
+                    request = request.header(name, value)
                 }
-            },
-        );
-        let tracker = object_storage_core::StallTracker::new();
-        let tracker_stream = tracker.clone();
-        let stream = stream.map(move |item| {
-            if item.is_ok() {
-                tracker_stream.touch();
-            }
-            item
-        });
-        let send = async {
-            self.upload_http
-                .put(url)
-                .header(CONTENT_TYPE, content_type)
-                .header(AUTHORIZATION, auth)
-                .body(reqwest::Body::wrap_stream(stream))
-                .send()
-                .await
-                .map_err(|e| StorageError::Network(format!("upload_object: {e}")))
+                Ok(request.body(body))
+            })
+            .await?;
+        let context = if create_only && resp.status().as_u16() == 409 {
+            "云端目标已存在或发生写入冲突，请刷新后重新选择名称"
+        } else {
+            "upload_object"
         };
-        let resp = object_storage_core::with_stall_timeout(
-            send,
-            &tracker,
-            object_storage_core::IO_STALL_TIMEOUT,
-        )
-        .await?;
-        let _resp = self.check_status(resp, "upload_object").await?;
+        self.check_status(resp, context).await?;
         Ok(file_len)
     }
 
@@ -916,15 +801,29 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
-    let truncated = xml_first(text, "IsTruncated").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let truncated = match xml_first(text, "IsTruncated").as_deref() {
+        Some(value) if value.eq_ignore_ascii_case("true") => true,
+        Some(value) if value.eq_ignore_ascii_case("false") => false,
+        _ => {
+            return Err(StorageError::InvalidResponse(
+                "列举结果缺少有效的分页状态".into(),
+            ));
+        }
+    };
+    if !text.contains("</ListBucketResult>")
+        || text.matches("<Contents>").count() != text.matches("</Contents>").count()
+    {
+        return Err(StorageError::InvalidResponse("对象列表响应不完整".into()));
+    }
     let mut entries = Vec::new();
     for block in xml_blocks(text, "Contents") {
-        let Some(key) = xml_first(&block, "Key").map(decode_list_field) else {
-            continue;
-        };
+        let key = xml_first(&block, "Key")
+            .map(decode_list_field)
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| StorageError::InvalidResponse("列表项缺少对象名称".into()))?;
         let size = xml_first(&block, "Size")
             .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+            .ok_or_else(|| StorageError::InvalidResponse("列表项缺少有效大小".into()))?;
         let etag = xml_first(&block, "ETag").map(|s| s.trim_matches('"').to_string());
         let put_time_millis = xml_first(&block, "LastModified")
             .map(|s| parse_rfc3339_millis(&s))
@@ -944,16 +843,16 @@ fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
         }
     }
     let next_marker = if truncated {
-        // COS 在截断时必定返回 NextMarker；万一缺失，从最后一项兜底合成
-        xml_first(text, "NextMarker")
-            .filter(|s| !s.is_empty())
-            .map(decode_list_field)
-            .or_else(|| {
-                entries.last().map(|e| match e {
-                    ListingEntry::Object(o) => o.key.clone(),
-                    ListingEntry::CommonPrefix(p) => p.clone(),
-                })
-            })
+        Some(
+            xml_first(text, "NextMarker")
+                .filter(|s| !s.is_empty())
+                .map(decode_list_field)
+                .ok_or_else(|| {
+                    StorageError::InvalidResponse(
+                        "列表未结束但缺少下一页标记，无法确认列举完整".into(),
+                    )
+                })?,
+        )
     } else {
         None
     };
@@ -966,12 +865,13 @@ fn parse_list_bucket(text: &str) -> Result<ObjectPage, StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpListener};
     use std::sync::{Arc, Mutex};
     use std::thread;
 
     struct CapturedRequest {
+        body: Vec<u8>,
         request_line: String,
         headers: Vec<(String, String)>,
     }
@@ -983,6 +883,56 @@ mod tests {
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.as_str())
         }
+    }
+
+    // 只读请求头就回包并关闭，会与客户端流式写入竞争，残留请求体使 TCP 连接被复位。
+    // 按实际 HTTP 边界读完每个 chunk 和终止块，再允许服务端返回响应。
+    fn capture_request(stream: &std::net::TcpStream) -> CapturedRequest {
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut lines = reader.by_ref().lines();
+        let request_line = lines.next().expect("request line").unwrap();
+        let mut headers = Vec::new();
+        for line in lines {
+            let line = line.expect("read request headers");
+            if line.is_empty() {
+                break;
+            }
+            let (key, value) = line.split_once(':').expect("mock header");
+            headers.push((key.to_string(), value.trim().to_string()));
+        }
+        let mut request = CapturedRequest {
+            request_line,
+            headers,
+            body: Vec::new(),
+        };
+        if request
+            .header("Transfer-Encoding")
+            .is_some_and(|value| value.eq_ignore_ascii_case("chunked"))
+        {
+            loop {
+                let mut size = String::new();
+                reader.read_line(&mut size).unwrap();
+                let len = usize::from_str_radix(size.trim(), 16).expect("chunk length");
+                let start = request.body.len();
+                request.body.resize(start + len, 0);
+                reader.read_exact(&mut request.body[start..]).unwrap();
+                let mut end = [0; 2];
+                reader.read_exact(&mut end).unwrap();
+                assert_eq!(&end, b"\r\n");
+                if len == 0 {
+                    break;
+                }
+            }
+        } else if let Some(length) = request.header("Content-Length") {
+            request
+                .body
+                .resize(length.parse().expect("content length"), 0);
+            reader.read_exact(&mut request.body).unwrap();
+        }
+        request
     }
 
     /// 按顺序服务 `responses` 里每个响应（每个一次连接，响应带 Connection: close，
@@ -999,35 +949,8 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 1024];
-                loop {
-                    let n = stream.read(&mut chunk).expect("read request");
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let text = String::from_utf8_lossy(&buf).to_string();
-                let mut lines = text.split("\r\n");
-                let request_line = lines.next().unwrap_or_default().to_string();
-                let headers: Vec<(String, String)> = lines
-                    .by_ref()
-                    .take_while(|l| !l.is_empty())
-                    .filter_map(|l| {
-                        let (k, v) = l.split_once(": ")?;
-                        Some((k.to_string(), v.to_string()))
-                    })
-                    .collect();
-                // 分块上传没有 Content-Length，要靠 Transfer-Encoding 判断体长；
-                // 这里只需读到请求头，body 由响应直接关连接丢弃
-                captured_clone.lock().unwrap().push(CapturedRequest {
-                    request_line,
-                    headers,
-                });
+                let request = capture_request(&stream);
+                captured_clone.lock().unwrap().push(request);
                 let resp = format!(
                     "HTTP/1.1 {status} MOCK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -1046,6 +969,121 @@ mod tests {
     fn test_provider(addr: SocketAddr) -> TencentProvider {
         let cred = TencentCredential::new("test-id", "test-key").unwrap();
         TencentProvider::with_endpoint(cred, &format!("http://{addr}")).unwrap()
+    }
+
+    #[test]
+    fn create_only_upload_binds_policy_to_request_and_rejects_conflict() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let path =
+            std::env::temp_dir().join(format!("stratum-tencent-commit-{}", std::process::id()));
+        std::fs::write(&path, b"upload payload").unwrap();
+        for (create_only, status) in [(true, 200), (false, 200), (true, 409)] {
+            let (addr, captured) = spawn_mock(status, "{}");
+            let provider = test_provider(addr);
+            let committed = Arc::new(AtomicUsize::new(0));
+            let calls = committed.clone();
+            let file = tokio::fs::File::from_std(std::fs::File::open(&path).unwrap());
+            let result = tokio().block_on(provider.upload_open_file(
+                "b1",
+                "a/b.bin",
+                file,
+                create_only,
+                None,
+                Arc::new(move |meta| {
+                    assert_eq!(meta.len(), 14);
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+            ));
+            if status == 200 {
+                assert_eq!(result.unwrap(), 14)
+            } else {
+                assert!(
+                    matches!(result, Err(StorageError::Api { status: 409, .. })),
+                    "{result:?}"
+                )
+            }
+            assert_eq!(committed.load(Ordering::SeqCst), 1);
+            let captured = captured.lock().unwrap();
+            let req = &captured[0];
+            assert_eq!(req.body, b"upload payload");
+            assert_eq!(
+                req.header("x-cos-forbid-overwrite"),
+                create_only.then_some("true")
+            );
+            let auth = req.header("Authorization").unwrap();
+            let mut headers = vec![
+                ("host".to_owned(), addr.to_string()),
+                (
+                    "content-type".to_owned(),
+                    "application/octet-stream".to_owned(),
+                ),
+            ];
+            if create_only {
+                headers.push(("x-cos-forbid-overwrite".to_owned(), "true".to_owned()))
+            }
+            let expected = sign::authorization(
+                &provider.cred,
+                "PUT",
+                "/a/b.bin",
+                &[],
+                &headers,
+                key_time_of(auth),
+            );
+            assert_eq!(auth, expected);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn download_folder_lists_flat_pages_with_encoded_cursor() {
+        let mut request = ListObjectsRequest::new("b1");
+        request.prefix = Some("images/".into());
+        request.limit = 1000;
+        let (addr, _) = spawn_mock(
+            200,
+            r#"<ListBucketResult><IsTruncated>true</IsTruncated><NextMarker>page%2F2</NextMarker><Contents><Key>images%2Fa%2F1.png</Key><Size>4</Size></Contents></ListBucketResult>"#,
+        );
+        let page = tokio()
+            .block_on(test_provider(addr).list_objects(request.clone()))
+            .unwrap();
+        assert!(
+            matches!(&page.entries[..],[ListingEntry::Object(obj)] if obj.key=="images/a/1.png" && obj.size==4)
+        );
+        assert_eq!(page.next_marker.as_deref(), Some("page/2"));
+        request.marker = page.next_marker;
+        let (addr, captured) = spawn_mock(
+            200,
+            r#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>images%2Fb%2F1.png</Key><Size>0</Size></Contents></ListBucketResult>"#,
+        );
+        let page = tokio()
+            .block_on(test_provider(addr).list_objects(request))
+            .unwrap();
+        assert!(!page.has_more());
+        assert!(
+            matches!(&page.entries[..],[ListingEntry::Object(obj)] if obj.key=="images/b/1.png" && obj.size==0)
+        );
+        let line = captured.lock().unwrap()[0].request_line.clone();
+        assert!(
+            line.contains("prefix=images%2F")
+                && line.contains("marker=page%2F2")
+                && !line.contains("delimiter="),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn download_folder_rejects_incomplete_page() {
+        for response in [
+            "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
+            "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>x</Key>",
+            "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Size>0</Size></Contents></ListBucketResult>",
+        ] {
+            assert!(matches!(
+                parse_list_bucket(response),
+                Err(StorageError::InvalidResponse(_))
+            ));
+        }
     }
 
     fn tokio() -> tokio::runtime::Runtime {
@@ -1225,6 +1263,7 @@ mod tests {
 
         let captured = captured.lock().unwrap();
         let req = &captured[0];
+        assert_eq!(req.body, b"hello cos", "服务端必须完整收到上传内容");
         assert!(
             req.request_line.starts_with("PUT /b1/a/b.bin "),
             "request_line={}",

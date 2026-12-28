@@ -1,13 +1,13 @@
-//! Full-Height 贯通侧栏：账号-空间手风琴展开/收起树 + 50px 折叠 Rail。
+//! 贯通侧栏展示账号树，折叠时只保留图标栏。
 //!
-//! 设计依据：`design.md` §3.9 与 `docs/design/components.html`（`.app-sidebar` / `.acct-group`）。
+//! 侧栏自上而下分为窗口控制区、可滚动的账号树和固定的设置入口。
 //! - 顶部 44px 承载红黄绿灯（系统绘制）与 24×24 折叠按钮（可拖窗口）；
 //! - 微标头「账号与空间」+ 右侧 `+`（添加账号）；
 //! - 每个账号是独立可展开/收起父节点（**多账号可同时展开**，按 `account_id` 缓存）；
 //!   单击展开/收起（首次展开懒加载空间），双击编辑账号（经 `doubleClickInterval` 仲裁）；
 //! - 嵌套 Bucket 行 29px：6px 圆点 + 名称；选中 = `sidebar_selection` 中性底 + 加粗 +
 //!   accent 蓝点与微环；
-//! - 底栏常驻滚动区外：左「传输 + 计数胶囊」、右「设置」。
+//! - 底栏常驻滚动区外：仅保留「设置」，传输统一位于标题栏。
 
 use gpui::{BoxShadow, Div};
 
@@ -423,40 +423,9 @@ impl WorkspaceView {
         children
     }
 
-    /// 侧栏底部常驻入口：左「传输 + 计数胶囊」、右「设置」（滚动区之外）。
+    /// 设置入口常驻侧栏底部的滚动区之外。
     fn render_sidebar_footer(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let c = crate::theme::app_colors(theme.mode);
-        let active = self
-            .transfers
-            .iter()
-            .filter(|task| task.state.is_active())
-            .count();
-        let transfer_btn = Button::new("sidebar-footer-transfers")
-            .ghost()
-            .with_size(Size::Small)
-            .flex_1()
-            .h(px(28.))
-            .px(px(8.))
-            .rounded(tokens::radius())
-            .text_color(c.muted_foreground)
-            .accessibility_label("传输")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.transfers_expanded = !this.transfers_expanded;
-                cx.notify();
-            }))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .child(
-                        ui::transfer_icon()
-                            .size(tokens::text(14.))
-                            .text_color(c.muted_foreground),
-                    )
-                    .child(div().text_size(tokens::label()).child("传输"))
-                    .when(active > 0, |row| row.child(ui::count_pill(theme, active))),
-            );
         let settings_btn = Button::new("sidebar-footer-settings")
             .ghost()
             .with_size(Size::Small)
@@ -488,7 +457,6 @@ impl WorkspaceView {
             .p(px(8.))
             .border_t_1()
             .border_color(c.border)
-            .child(transfer_btn)
             .child(settings_btn)
     }
 
@@ -639,11 +607,6 @@ impl WorkspaceView {
             .overflow_y_scroll()
             .children(entries);
 
-        let active_count = self
-            .transfers
-            .iter()
-            .filter(|task| task.state.is_active())
-            .count();
         let footer = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -653,23 +616,6 @@ impl WorkspaceView {
             .py(px(8.))
             .border_t_1()
             .border_color(c.border)
-            .child(
-                Button::new("rail-transfers")
-                    .icon(ui::transfer_icon())
-                    .ghost()
-                    .with_size(Size::Small)
-                    .size(px(32.))
-                    .rounded(tokens::radius())
-                    .tooltip(if active_count > 0 {
-                        format!("传输（{active_count} 项进行中）")
-                    } else {
-                        "传输".to_string()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.transfers_expanded = !this.transfers_expanded;
-                        cx.notify();
-                    })),
-            )
             .child(
                 Button::new("rail-settings")
                     .icon(Icon::new(IconName::Settings))

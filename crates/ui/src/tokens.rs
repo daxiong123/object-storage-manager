@@ -1,17 +1,25 @@
 //! 设计 token：界面字号、圆角与行距的唯一定义处。
 //!
-//! `text()` 把基准像素乘以用户设置的字号缩放（0.85–1.40），因此**所有**
-//! 字号都必须经它取值——直接写 `text_size(px(13.))` 会在用户调大字号后
-//! 与其它文字脱节。新增文字时从下面阶梯里选一档，不要引入第 9 个数字。
+//! `text()` 把基准像素乘以用户设置的字号缩放（0.85–1.40），并守住自绘文字
+//! 的 10 pt 可读下限：11 pt 辅助字在 85% 档位下仍保持 10 pt，100% 与 140%
+//! 档位取值不变。**所有**字号都必须经它取值——直接写 `text_size(px(13.))`
+//! 会在用户调大字号后与其它文字脱节。新增文字时从下面阶梯里选一档，不要
+//! 引入第 9 个数字。
+//!
+//! 字号与布局尺寸分开取值：列宽、行高、图标等非字体尺寸走 `layout()`，只按
+//! 缩放比例计算、不套用字号下限，避免 85% 档位把窄列、间距或图标放大。
 //!
 //! 阶梯里也包含空态/预览的大图标尺寸（`icon_sm` / `icon_lg`）：图标同样要
-//! 跟随字号缩放，走同一入口比另开一套缩放逻辑简单。
+//! 跟随字号缩放，走 `layout()` 与文字共用缩放比例。
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{Pixels, px};
 
 const DEFAULT_SCALE: u32 = 100;
+/// 自绘文字的最小渲染字号（pt）。85% 档位下 11 pt 辅助字会缩到 9.35 pt，
+/// 低于可读下限，由 `text()` 兜底。
+const MIN_FONT_SIZE: f32 = 10.;
 static UI_FONT_SCALE_PERCENT: AtomicU32 = AtomicU32::new(DEFAULT_SCALE);
 
 pub fn set_ui_font_scale(scale: f32) {
@@ -23,9 +31,15 @@ pub fn ui_font_scale() -> f32 {
     UI_FONT_SCALE_PERCENT.load(Ordering::Relaxed) as f32 / 100.0
 }
 
-/// 按当前界面字号缩放取像素值。字号相关的一切（含列宽、内边距）都走这里，
-/// 否则 1.0 以外的缩放档位下就会出现文字与容器错位。
+/// 按当前界面字号缩放取字体像素值，并守住 10 pt 下限。仅用于文字字号；
+/// 列宽、行高、图标等布局尺寸走 `layout()`。
 pub fn text(base: f32) -> Pixels {
+    px((base * ui_font_scale()).max(MIN_FONT_SIZE))
+}
+
+/// 按当前界面字号缩放取布局尺寸像素值。与 `text()` 共用缩放比例，但不套用
+/// 字号下限，避免非字体的窄列、间距或图标在 85% 档位被放大。
+pub fn layout(base: f32) -> Pixels {
     px(base * ui_font_scale())
 }
 
@@ -82,17 +96,17 @@ pub fn display() -> Pixels {
 
 /// 空态图标。
 pub fn icon_sm() -> Pixels {
-    text(ICON_SM)
+    layout(ICON_SM)
 }
 
 /// 预览弹层大图标。
 pub fn icon_lg() -> Pixels {
-    text(ICON_LG)
+    layout(ICON_LG)
 }
 
 // ---- 几何 ----
 
-/// 圆角：控件、列表行、横幅（design.md §2.3 `radius()` = 6px）。
+/// 按钮、列表行与横幅共用的圆角。
 /// 与 `Theme.radius` 同一整数刻度（6，且 `6 / 2 = 3px` 供 Checkbox 整除）。
 pub fn radius() -> Pixels {
     px(6.)
@@ -113,7 +127,7 @@ pub fn radius_win() -> Pixels {
     px(12.)
 }
 
-// ---- 壳层几何（design.md §2.3，固定架构指标） ----
+// ---- 窗口布局尺寸 ----
 
 /// 贯通侧栏顶部 chrome 高度（红黄绿灯 + 折叠按钮），与内容区顶栏齐平。
 pub const SIDEBAR_TOP_HEIGHT: f32 = 44.;
@@ -182,7 +196,7 @@ pub fn row_pad_y_transfer() -> Pixels {
 /// 非虚拟列表。
 ///
 /// 23 + 上下内边距 8 = 31。大于行内 `Input::small()` 的 24px，又比管理后台的
-/// 36px 表格行紧一档，接近 Finder / Zed 的列表密度（设计稿 2026-12）。
+/// 36px 表格行紧一档，接近 Finder / Zed 的列表密度。
 const ROW_BOX: f32 = 23.;
 
 /// 对象列表行高 = 行盒 + 上下内边距。
@@ -192,34 +206,34 @@ const ROW_BOX: f32 = 23.;
 /// 只固定高度而不固定行盒，文字的行盒高度由字体度量决定，字号缩放后可能
 /// 高于或低于行盒，表现为裁字或行间留缝。
 pub fn row_height() -> Pixels {
-    text(ROW_BOX) + row_pad_y() * 2
+    layout(ROW_BOX) + row_pad_y() * 2
 }
 
 /// 行内文字的行盒高度（与 `row_height()` 同一基准，一起改）。
 pub fn row_line_height() -> Pixels {
-    text(ROW_BOX)
+    layout(ROW_BOX)
 }
 
 /// 对象列表「大小」列宽（100% 字号下的设计值）。必须随字号缩放：
 /// 固定像素在 140% 档位会被「最新修改时间」表头和时间串撑爆。
 pub fn col_size_width() -> Pixels {
-    text(96.)
+    layout(96.)
 }
 
 /// 对象列表「最新修改时间」列宽。
 pub fn col_time_width() -> Pixels {
-    text(148.)
+    layout(148.)
 }
 
 /// 对象列表行首**复选框**列宽（参照实现的表格第一列）。
 pub fn col_check_width() -> Pixels {
-    text(30.)
+    layout(30.)
 }
 
-/// 对象列表表头高度：行盒 26 + 上下内边距 8 = 34（设计稿 2026-12）。
+/// 表头高度随文字缩放，上下内边距保持固定。
 /// 与列表行同为纯几何 token，随字号缩放。
 pub fn object_header_height() -> Pixels {
-    text(26.) + row_pad_y() * 2.
+    layout(26.) + row_pad_y() * 2.
 }
 
 #[cfg(test)]
@@ -265,9 +279,65 @@ mod tests {
         assert_eq!(col_time_width(), base_time * 1.4);
         // 时间列必须容得下「最新修改时间」六个字 + 时间串
         assert!(col_time_width() > col_size_width());
-        assert_eq!(col_check_width(), text(30.));
-        assert_eq!(object_header_height(), text(26.) + row_pad_y() * 2.);
+        assert_eq!(col_check_width(), layout(30.));
+        assert_eq!(object_header_height(), layout(26.) + row_pad_y() * 2.);
         assert!(object_header_height() > row_height());
+        set_ui_font_scale(1.0);
+    }
+
+    #[test]
+    fn font_scale_keeps_ten_point_floor() {
+        let _guard = scale_guard();
+        set_ui_font_scale(0.85);
+        // 11 pt 辅助字在 85% 下原本是 9.35 pt，兜底到 10 pt。
+        assert_eq!(text(11.), px(MIN_FONT_SIZE));
+        assert_eq!(caption(), px(MIN_FONT_SIZE));
+        // 更小的自绘文字（如 10 pt 角标字母）同样不低于 10 pt。
+        assert_eq!(text(10.), px(MIN_FONT_SIZE));
+        // 12 pt 在 85% 下是 10.2 pt，仍按比例缩放，不触发下限。
+        assert_eq!(text(12.), px(12. * 0.85));
+        assert_eq!(label(), px(12. * 0.85));
+        // 视觉层次保留：辅助字仍小于元数据与正文。
+        assert!(caption() < label());
+        assert!(label() < body());
+        set_ui_font_scale(1.0);
+    }
+
+    #[test]
+    fn font_scale_preserves_normal_and_large_values() {
+        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
+        assert_eq!(text(11.), px(11.));
+        assert_eq!(caption(), px(11.));
+        assert_eq!(text(10.), px(10.));
+        assert_eq!(label(), px(12.));
+        assert_eq!(body(), px(13.));
+
+        set_ui_font_scale(1.4);
+        assert_eq!(text(11.), px(11. * 1.4));
+        assert_eq!(caption(), px(11. * 1.4));
+        assert_eq!(text(10.), px(10. * 1.4));
+        assert_eq!(label(), px(12. * 1.4));
+        set_ui_font_scale(1.0);
+    }
+
+    #[test]
+    fn layout_sizes_ignore_font_floor() {
+        let _guard = scale_guard();
+        set_ui_font_scale(0.85);
+        // 布局尺寸只按比例缩放，即使基准值小于 10 pt 也不套用字号下限。
+        assert_eq!(layout(8.), px(8. * 0.85));
+        assert_eq!(layout(11.), px(11. * 0.85));
+        assert!(layout(11.) < px(MIN_FONT_SIZE));
+        // 现有几何 token 在 85% 档位同样不被字号下限放大。
+        assert_eq!(col_size_width(), px(96. * 0.85));
+        assert_eq!(col_time_width(), px(148. * 0.85));
+        assert_eq!(col_check_width(), px(30. * 0.85));
+        assert_eq!(row_line_height(), px(ROW_BOX * 0.85));
+        assert_eq!(row_height(), px(ROW_BOX * 0.85) + row_pad_y() * 2.);
+        assert_eq!(object_header_height(), px(26. * 0.85) + row_pad_y() * 2.);
+        assert_eq!(icon_sm(), px(ICON_SM * 0.85));
+        assert_eq!(icon_lg(), px(ICON_LG * 0.85));
         set_ui_font_scale(1.0);
     }
 

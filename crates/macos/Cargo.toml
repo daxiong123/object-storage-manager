@@ -12,3 +12,11 @@ security-framework-sys = { workspace = true }
 thiserror = { workspace = true }
 objc = "0.2"
 block = "0.1"
+# 已由 GPUI 引入的 UserNotifications 类型绑定，签名与 SDK 一致。
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSColor", "NSColorSpace", "NSWorkspace", "NSAccessibility", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSArray", "NSError", "NSString", "NSObject", "NSNotification", "NSOperation", "block2"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+block2 = "0.6"
+tokio = { workspace = true }
+uuid = { workspace = true }

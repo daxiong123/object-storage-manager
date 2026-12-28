@@ -9,50 +9,66 @@ use crate::app_menu;
 use super::*;
 
 impl WorkspaceView {
+    pub(super) fn bind_window_commands(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // 侧栏切换等布局更新可能卸载当前控件。让仍在工作区的上一级接续键盘操作。
+        cx.on_focus_lost(window, |this, window, cx| {
+            if !this.any_overlay_open()
+                && let Some(target) = window.focus_lost_restore_target(cx)
+                && this.focus_handle.contains(&target, window)
+            {
+                window.focus(&target, cx);
+                window.defer(cx, |window, _| window.refresh());
+            }
+        })
+        .detach();
+
+        // 菜单校验也会在应用没有活动窗口时执行。通过主工作区定位同一份设置。
+        let workspace = cx.weak_entity();
+        App::on_action(cx, move |_: &OpenSettings, cx| {
+            let workspace = workspace.clone();
+            // 快捷键派发期间主窗口可能正在借用，派发结束后再进入它。
+            cx.defer(move |cx| {
+                if let Err(error) = workspace.update_in(cx, |this, window, cx| {
+                    this.handle_open_settings(&OpenSettings, window, cx)
+                }) {
+                    eprintln!("[设置] 无法向主窗口送达打开请求：{error}");
+                }
+            });
+        });
+    }
+
     /// 当前影响菜单栏的状态（判等去重用）。
     ///
     /// `text_dirty` 要读 `EditorState`，所以需要 `cx`。
     pub(super) fn app_menu_state(&self, cx: &Context<Self>) -> app_menu::AppMenuState {
-        let text_dirty = self
-            .text_editor
-            .as_ref()
-            .zip(self.preview_text.as_deref())
-            .is_some_and(|(editor, original)| editor.read(cx).value().as_ref() != original);
-        // 「单文件」判据与右键菜单同源（`object_menu_enabled`）：恰一个目标且不是目录。
         let targets = self.selected_object_keys_vec();
-        let enabled = object_menu_enabled(&targets, &self.entries);
-        let flag_of = |item: ObjectMenuItem| {
-            enabled
-                .get(
-                    object_menu_items()
-                        .iter()
-                        .position(|candidate| *candidate == item)
-                        .unwrap_or(0),
-                )
-                .copied()
-                .unwrap_or(false)
-        };
-        let single_file = flag_of(ObjectMenuItem::Details);
-        // 批量下载：单文件或多选含文件都可用（与右键菜单「下载…」同源）。
-        let has_file_selection = flag_of(ObjectMenuItem::Download);
+        let one_file = matches!(targets.as_slice(), [key] if object_key_exists(&self.entries, key));
+        let workspace_active = !self.settings_in_front(cx);
+        let can_browse = workspace_active && !self.any_overlay_open() && !self.renaming_busy;
+        let text_dirty = workspace_active
+            && one_file
+            && self.preview_overlay_open
+            && self.preview_text_dirty(cx)
+            && !self.preview_save_in_progress()
+            && !self.save_prompt_open;
         app_menu::AppMenuState {
             sidebar_collapsed: self.sidebar_collapsed,
             transfers_expanded: self.transfers_expanded,
-            has_accounts: !self.accounts.is_empty(),
-            has_bucket: self.selected_bucket.is_some(),
-            has_selection: !self.selected_object_keys_vec().is_empty(),
-            single_file,
-            has_file_selection,
+            has_accounts: workspace_active && !self.accounts.is_empty(),
+            has_bucket: can_browse && self.selected_bucket.is_some(),
+            can_select_all_files: can_browse
+                && self.selected_bucket.is_some()
+                && self
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e, ListingEntry::Object(_))),
+            has_selection: can_browse && !targets.is_empty(),
+            single_file: can_browse && one_file,
+            has_file_selection: can_browse && self.can_download_selection(),
             text_dirty,
             // Paused 不算「进行中」：暂停后「暂停全部」应自动置灰、「继续全部」点亮。
-            has_active_transfers: self
-                .transfers
-                .iter()
-                .any(|task| task.state.is_active() && !matches!(task.state, TransferState::Paused)),
-            has_paused_transfers: self
-                .transfers
-                .iter()
-                .any(|task| matches!(task.state, TransferState::Paused)),
+            has_active_transfers: workspace_active && self.transfer_panel.activity.pausable > 0,
+            has_paused_transfers: workspace_active && self.transfer_panel.activity.paused > 0,
         }
     }
 
@@ -106,18 +122,14 @@ impl WorkspaceView {
         window.zoom_window();
     }
 
-    /// 「显示 / 隐藏传输面板」：与标题栏传输胶囊同一状态位。
+    /// 「显示 / 隐藏传输面板」：与标题栏传输入口同一状态位。
     pub(super) fn handle_open_transfer_drawer(
         &mut self,
         _: &OpenTransferDrawer,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_prompt.is_some() {
-            return;
-        }
-        self.transfers_expanded = !self.transfers_expanded;
-        cx.notify();
+        self.toggle_transfers(window, cx);
     }
 
     pub(super) fn handle_pause_all_transfers(
@@ -126,16 +138,8 @@ impl WorkspaceView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<object_storage_transfer::TransferId> = self
-            .transfers
-            .iter()
-            .filter(|task| task.state.is_active() && !matches!(task.state, TransferState::Paused))
-            .map(|task| task.id)
-            .collect();
-        for id in ids {
-            self.engine.pause(id);
-        }
-        self.transfers = self.engine.snapshot();
+        self.engine.pause_all();
+        self.transfer_panel.more = false;
         cx.notify();
     }
 
@@ -145,16 +149,8 @@ impl WorkspaceView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<object_storage_transfer::TransferId> = self
-            .transfers
-            .iter()
-            .filter(|task| matches!(task.state, TransferState::Paused))
-            .map(|task| task.id)
-            .collect();
-        for id in ids {
-            self.engine.resume(id);
-        }
-        self.transfers = self.engine.snapshot();
+        self.engine.resume_paused();
+        self.transfer_panel.more = false;
         cx.notify();
     }
 }

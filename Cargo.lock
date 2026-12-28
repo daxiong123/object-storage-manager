@@ -2445,6 +2445,7 @@ dependencies = [
  "gpui_platform_macos",
  "gpui_platform_web",
  "gpui_platform_windows",
+ "gpui_renderer_wgpu",
 ]
 
 [[package]]
@@ -2656,6 +2657,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -2674,6 +2676,7 @@ dependencies = [
  "etagere 0.2.15",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",
@@ -4537,7 +4540,6 @@ name = "object-storage-aliyun"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
- "futures-util",
  "hmac 0.12.1",
  "object-storage-core",
  "object-storage-domain",
@@ -4554,6 +4556,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "hex",
+ "libc",
  "object-storage-aliyun",
  "object-storage-core",
  "object-storage-domain",
@@ -4561,6 +4564,7 @@ dependencies = [
  "object-storage-persistence",
  "object-storage-qiniu",
  "object-storage-tencent",
+ "object-storage-transfer",
  "reqwest",
  "semver",
  "serde",
@@ -4579,9 +4583,15 @@ version = "1.0.0"
 name = "object-storage-core"
 version = "1.0.0"
 dependencies = [
+ "futures-util",
+ "icu_normalizer",
+ "libc",
  "object-storage-domain",
+ "reqwest",
+ "serde",
  "thiserror 2.0.20",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4595,6 +4605,7 @@ dependencies = [
  "gpui_platform",
  "object-storage-app",
  "object-storage-domain",
+ "object-storage-macos",
  "object-storage-ui",
 ]
 
@@ -4607,10 +4618,17 @@ name = "object-storage-macos"
 version = "1.0.0"
 dependencies = [
  "block",
+ "block2 0.6.2",
  "objc",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "security-framework",
  "security-framework-sys",
  "thiserror 2.0.20",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4634,7 +4652,6 @@ name = "object-storage-qiniu"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
- "futures-util",
  "hmac 0.12.1",
  "object-storage-core",
  "object-storage-domain",
@@ -4649,7 +4666,6 @@ dependencies = [
 name = "object-storage-tencent"
 version = "1.0.0"
 dependencies = [
- "futures-util",
  "hmac 0.12.1",
  "object-storage-core",
  "object-storage-domain",
@@ -4663,7 +4679,12 @@ dependencies = [
 name = "object-storage-transfer"
 version = "1.0.0"
 dependencies = [
+ "object-storage-core",
+ "object-storage-domain",
+ "serde",
+ "sha2 0.10.9",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4684,6 +4705,8 @@ dependencies = [
  "object-storage-transfer",
  "raw-window-handle",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

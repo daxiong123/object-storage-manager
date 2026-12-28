@@ -9,7 +9,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_prompt.is_some() || self.palette.is_some() {
+        if self.pending_prompt.is_some() || self.palette.is_some() || self.preview_overlay_open {
             return; // 已打开（⌘K 重复触发为无操作）/ 确认层优先
         }
         // 动态 Bucket 跳转与命令面板其余项共用语义图标（数据库图标）。
@@ -18,7 +18,8 @@ impl WorkspaceView {
             .into_iter()
             .map(|command| command.icon(crate::ui::database_icon()))
             .collect();
-        let palette = cx.new(|cx| CommandPaletteView::new(window, cx, extra));
+        let expanded = self.transfers_expanded;
+        let palette = cx.new(|cx| CommandPaletteView::for_workspace(window, cx, extra, expanded));
         // 面板关闭（open=false）后由观察者丢弃实体并归还焦点。
         cx.observe_in(&palette, window, Self::handle_palette_changed)
             .detach();
@@ -41,7 +42,11 @@ impl WorkspaceView {
             return; // 过滤/选行等常规通知，不处理
         }
         self.palette = None;
-        window.focus(&self.focus_handle, cx);
+        if self.transfers_expanded {
+            window.focus(&self.transfer_panel.focus, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
         cx.notify();
     }
 

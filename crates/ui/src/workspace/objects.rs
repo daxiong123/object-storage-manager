@@ -2,15 +2,20 @@
 
 use super::*;
 
-/// 前缀搜索输入的规范化（纯函数，单测锁死）。
-///
-/// 规则刻意简单：去空白 → 空串即「回到桶根」（`None`）→ 去掉开头的 `/`
-/// （用户常从地址栏复制 `oss://bucket/path` 那样的串，前导斜杠不该进 key）。
-/// **不**强制补尾斜杠：参照实现的搜索是「文件前缀搜索」，输入 `2025` 应当列出
-/// `2025…` 这些对象，补成 `2025/` 就只剩目录了。
-pub(crate) fn normalize_prefix_query(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_start_matches('/').trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+/// 把查询解析成服务端使用的完整键前缀。普通输入相对当前目录，
+/// 前导斜杠从空间根目录开始。保留用户的尾斜杠，不将文件前缀转为目录。
+pub(super) fn normalize_prefix_query(directory: Option<&str>, raw: &str) -> Option<String> {
+    let input = raw.trim();
+    let term = input.trim_start_matches('/').trim();
+    if term.is_empty() {
+        return None;
+    }
+    let base = if input.starts_with('/') {
+        ""
+    } else {
+        directory.unwrap_or_default()
+    };
+    Some(format!("{base}{term}"))
 }
 
 /// 目录前缀的上一级（保持结尾 `/`）；已是根级返回 None。
@@ -28,16 +33,37 @@ pub fn directory_of_prefix(prefix: Option<&str>) -> Option<&str> {
     prefix.rfind('/').map(|idx| &prefix[..=idx])
 }
 
+/// 已改名的文件可能落在后续分页。用服务商返回的新元数据替换已有行，
+/// 其余行按返回顺序追加。临时索引仅保存本次新页，避免复制整桶的键。
+pub(super) fn append_object_page(loaded: &mut Vec<ListingEntry>, page: Vec<ListingEntry>) {
+    let mut incoming: HashMap<_, _> = page
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| object_key(e).map(|key| (key, i)))
+        .collect();
+    let mut replaced = vec![false; page.len()];
+    for entry in loaded.iter_mut() {
+        if let Some(i) = object_key(entry).and_then(|key| incoming.remove(key)) {
+            *entry = page[i].clone();
+            replaced[i] = true;
+        }
+    }
+    loaded.extend(
+        page.into_iter()
+            .zip(replaced)
+            .filter_map(|(entry, updated)| (!updated).then_some(entry)),
+    );
+}
+
 impl WorkspaceView {
     /// 从头（当前前缀的第一页）重新加载对象。
     pub(super) fn reload_objects(&mut self, cx: &mut Context<Self>) {
         self.entries.clear();
         self.next_marker = None;
+        self.loading_more = false;
         // 每次导航/重新列举都收起面包屑祖先菜单（所有位置跳转都汇到这里）。
         self.breadcrumb_menu_open = false;
         self.clear_object_selection();
-        // entries 将重建：作废过滤命中缓存（过滤条保留，加载完成后
-        // refresh_filter 会按新数据重算；用同一词继续过滤是用户预期）
         self.download_message = None;
         self.objects_state = AsyncState::Loading;
         cx.notify();
@@ -46,28 +72,35 @@ impl WorkspaceView {
 
     /// 下钻到某个目录前缀（压导航历史，⌘[ 可回退）。
     pub(super) fn open_prefix(&mut self, prefix: String, cx: &mut Context<Self>) {
-        // 目录切换 = 重上下文切换：关闭过滤条（与跳桶同理）
-        self.search_input = None;
+        self.reset_prefix_search();
         self.push_nav_history();
         self.current_prefix = Some(prefix);
         self.reload_objects(cx);
     }
 
-    /// 导航位置变更前：当前位置压入 back 栈并清空 forward 栈
-    /// （浏览器语义：新跳转使 forward 失效）。
     /// 确保前缀搜索框存在（首次渲染时创建并订阅 Enter）。
     pub(super) fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_input.is_some() {
             return;
         }
-        let editor = cx.new(|cx| InputState::new(window, cx).placeholder("文件前缀搜索"));
+        let editor = cx.new(|cx| InputState::new(window, cx).placeholder("在当前目录搜索"));
         cx.subscribe_in(
             &editor,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                // 参照实现的搜索是**显式提交**（右边那个 🔍），不是边打边查
-                if let InputEvent::PressEnter { .. } = event {
-                    this.commit_prefix_search(window, cx);
+            |this, editor, event: &InputEvent, window, cx| {
+                if this.search_input.as_ref() != Some(editor) {
+                    return;
+                }
+                match event {
+                    InputEvent::PressEnter { .. } => this.commit_prefix_search(window, cx),
+                    InputEvent::Change => {
+                        // 清除按钮和手动删除都发出 Change；只有清空时退出已提交的搜索。
+                        if editor.read(cx).value().is_empty() {
+                            this.clear_submitted_search(cx);
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         )
@@ -75,25 +108,53 @@ impl WorkspaceView {
         self.search_input = Some(editor);
     }
 
-    /// 提交前缀搜索：把输入值当作列举前缀，压历史并重新列举。
-    ///
-    /// 走 `push_nav_history` 是为了 ⌘[ 能退回搜索前的位置——参照实现里搜索也是一次
-    /// 位置跳转（地址栏会跟着显示新前缀）。
-    pub(super) fn commit_prefix_search(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// 在当前空间内搜索；保留浏览目录和导航历史。
+    pub(super) fn commit_prefix_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_bucket.is_none() {
+            return;
+        }
         let Some(editor) = self.search_input.as_ref() else {
             return;
         };
-        let raw = editor.read(cx).value().to_string();
-        let normalized = normalize_prefix_query(&raw);
-        if normalized == self.current_prefix {
-            cx.notify();
+        let value = editor.read(cx).value();
+        let Some(prefix) = normalize_prefix_query(self.current_prefix.as_deref(), &value) else {
+            self.clear_prefix_search(window, cx);
             return;
+        };
+        if self.search_prefix.as_ref() != Some(&prefix) {
+            self.search_prefix = Some(prefix);
+            self.reload_objects(cx);
         }
-        self.push_nav_history();
-        self.current_prefix = normalized;
-        self.reload_objects(cx);
     }
 
+    pub(super) fn listing_prefix(&self) -> Option<&str> {
+        self.search_prefix
+            .as_deref()
+            .or(self.current_prefix.as_deref())
+    }
+
+    /// 导航会重新创建搜索框，和已提交查询一起清空。
+    pub(super) fn reset_prefix_search(&mut self) {
+        self.search_input = None;
+        self.search_prefix = None;
+    }
+
+    pub(super) fn clear_prefix_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.search_input {
+            editor.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        // set_value 不发 Change，需要显式恢复列表及搜索框提示。
+        self.clear_submitted_search(cx);
+        cx.notify();
+    }
+
+    fn clear_submitted_search(&mut self, cx: &mut Context<Self>) {
+        if self.search_prefix.take().is_some() {
+            self.reload_objects(cx);
+        }
+    }
+
+    /// 新目录跳转使前进历史失效。
     pub(super) fn push_nav_history(&mut self) {
         self.nav_back.push(self.current_prefix.clone());
         self.nav_forward.clear();
@@ -106,7 +167,7 @@ impl WorkspaceView {
         };
         self.nav_forward.push(self.current_prefix.clone());
         self.current_prefix = previous;
-        self.search_input = None;
+        self.reset_prefix_search();
         self.reload_objects(cx);
     }
 
@@ -117,7 +178,7 @@ impl WorkspaceView {
         };
         self.nav_back.push(self.current_prefix.clone());
         self.current_prefix = next;
-        self.search_input = None;
+        self.reset_prefix_search();
         self.reload_objects(cx);
     }
 
@@ -125,7 +186,7 @@ impl WorkspaceView {
         if self.current_prefix.is_none() {
             return;
         }
-        self.search_input = None;
+        self.reset_prefix_search();
         self.push_nav_history();
         self.current_prefix = None;
         self.reload_objects(cx);
@@ -150,6 +211,23 @@ impl WorkspaceView {
         self.request_objects(self.next_marker.clone(), cx);
     }
 
+    /// 首次列举、刷新和翻页共用已提交的前缀，不读尚在编辑的搜索框。
+    fn listing_request(&self, bucket: String, marker: Option<String>) -> ListObjectsRequest {
+        let region = self
+            .buckets
+            .iter()
+            .find(|b| b.name == bucket)
+            .and_then(|b| b.region.clone());
+        ListObjectsRequest {
+            bucket,
+            prefix: self.listing_prefix().map(str::to_owned),
+            delimiter: Some("/".into()),
+            marker,
+            limit: self.page_limit,
+            region,
+        }
+    }
+
     /// 对象列表请求核心：携带代号发起后台加载；marker 非空表示翻页追加。
     pub(super) fn request_objects(&mut self, marker: Option<String>, cx: &mut Context<Self>) {
         let is_more = marker.is_some();
@@ -165,25 +243,9 @@ impl WorkspaceView {
         let Some(bucket) = self.selected_bucket.clone() else {
             return;
         };
-        let region = self
-            .buckets
-            .iter()
-            .find(|b| b.name == bucket)
-            .and_then(|b| b.region.clone());
-        let prefix = self.current_prefix.clone();
-        // 在 spawn 之前取出：异步块按值捕获，直接在里面读 self 会让借用逃逸
-        let page_limit = self.page_limit;
+        let request = self.listing_request(bucket, marker);
         let services = Arc::clone(&self.services);
-
         cx.spawn(async move |this, cx| {
-            let request = ListObjectsRequest {
-                bucket,
-                prefix,
-                delimiter: Some("/".into()),
-                marker,
-                limit: page_limit,
-                region,
-            };
             let result = cx
                 .background_executor()
                 .spawn(async move { services.list_objects(&account_id, request) })
@@ -211,7 +273,7 @@ impl WorkspaceView {
                             })
                             .collect();
                         if is_more {
-                            this.entries.extend(entries);
+                            append_object_page(&mut this.entries, entries);
                         } else {
                             this.entries = entries;
                         }
@@ -240,7 +302,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_prompt.is_some() {
+        if self.pending_prompt.is_some() || self.preview_overlay_open {
             return;
         }
         if self.selected_bucket.is_some() {
@@ -261,9 +323,9 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if self.pending_prompt.is_some()
+            || self.preview_overlay_open
             || self.palette.is_some()
             || self.account_modal.is_some()
-            || self.settings_modal.is_some()
         {
             return;
         }
@@ -277,12 +339,178 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if self.pending_prompt.is_some()
+            || self.preview_overlay_open
             || self.palette.is_some()
             || self.account_modal.is_some()
-            || self.settings_modal.is_some()
         {
             return;
         }
         self.handle_nav_forward(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn prefix_search_preserves_directory_and_restores_it_on_clear(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let (view, cx) = cx.add_window_view(|_, cx| WorkspaceView::for_test(services, cx));
+        let input = cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.selected_bucket = Some("bucket".into());
+                view.current_prefix = Some("docs/".into());
+                view.nav_back = vec![None];
+                view.nav_forward = vec![Some("photos/".into())];
+                view.handle_focus_object_search(&FocusObjectSearch, window, cx);
+                view.search_input.clone().unwrap()
+            })
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.replace_all("images/2025", window, cx));
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.search_prefix.is_none());
+            assert_eq!(view.object_gen, 0, "输入非空前缀不发起请求");
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.listing_prefix(), Some("docs/images/2025"));
+            assert_eq!(view.current_prefix.as_deref(), Some("docs/"));
+            assert_eq!(view.object_gen, 1);
+            assert_eq!(view.nav_back, vec![None]);
+            assert_eq!(view.nav_forward, vec![Some("photos/".into())]);
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.replace_all("images/2026", window, cx));
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.listing_prefix(), Some("docs/images/2025"));
+            assert_eq!(view.object_gen, 1, "提交之前仍显示上次搜索结果");
+        });
+
+        // 和清除按钮共用输入组件的 clean 方法。它会发出 Change。
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.clean(window, cx));
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.search_prefix.is_none());
+            assert_eq!(view.listing_prefix(), Some("docs/"));
+            assert_eq!(view.object_gen, 2);
+            assert_eq!(view.nav_back, vec![None]);
+            assert_eq!(view.nav_forward, vec![Some("photos/".into())]);
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.replace_all("elsewhere", window, cx));
+        });
+        cx.simulate_keystrokes("enter cmd-a backspace");
+        view.read_with(cx, |view, _| {
+            assert!(view.search_prefix.is_none());
+            assert_eq!(view.listing_prefix(), Some("docs/"));
+            assert_eq!(view.object_gen, 4);
+        });
+
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.replace_all("more", window, cx));
+        });
+        cx.simulate_keystrokes("enter escape");
+        view.read_with(cx, |view, cx| {
+            assert!(input.read(cx).value().is_empty());
+            assert!(view.search_prefix.is_none());
+            assert_eq!(view.listing_prefix(), Some("docs/"));
+            assert_eq!(view.object_gen, 6);
+        });
+    }
+
+    #[gpui::test]
+    fn prefix_search_lists_relative_matches_and_explicit_root_across_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let (view, cx) = cx.add_window_view(|_, cx| WorkspaceView::for_test(services, cx));
+        let input = cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.selected_bucket = Some("bucket".into());
+                view.current_prefix = Some("docs/2026/".into());
+                view.handle_focus_object_search(&FocusObjectSearch, window, cx);
+                view.search_input.clone().unwrap()
+            })
+        });
+        let mut keys: Vec<_> = (0..17).map(|i| format!("docs/2026/report-{i}")).collect();
+        keys.extend((0..5).map(|i| format!("docs/2026/other-{i}")));
+        keys.push("report-at-root".to_owned());
+        for (raw, expected, matches) in [
+            ("report", "docs/2026/report", 17),
+            ("other", "docs/2026/other", 5),
+            ("/report", "report", 1),
+            ("/docs/2026/report", "docs/2026/report", 17),
+            ("missing", "docs/2026/missing", 0),
+            ("/", "docs/2026/", 22),
+        ] {
+            cx.update(|window, cx| {
+                input.update(cx, |input, cx| input.replace_all(raw, window, cx));
+            });
+            cx.simulate_keystrokes("enter");
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.current_prefix.as_deref(), Some("docs/2026/"));
+                assert!(view.nav_back.is_empty() && view.nav_forward.is_empty());
+                let first = view.listing_request("bucket".into(), None);
+                let next = view.listing_request("bucket".into(), Some("page-2".into()));
+                assert_eq!(next.marker.as_deref(), Some("page-2"));
+                assert_eq!(first.prefix, next.prefix);
+                let prefix = first.prefix.unwrap();
+                assert_eq!(prefix, expected);
+                assert_eq!(
+                    keys.iter().filter(|k| k.starts_with(&prefix)).count(),
+                    matches
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn prefix_search_navigation_discards_input_and_invalidates_loading_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+            let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+            let view = cx.new(|cx| WorkspaceView::for_test(services, cx));
+            view.update(cx, |view, cx| {
+                view.selected_bucket = Some("bucket".into());
+                view.current_prefix = Some("docs/".into());
+                view.search_prefix = Some("other".into());
+                view.nav_back = vec![None];
+                view.next_marker = Some("page2".into());
+                view.loading_more = true;
+                view.handle_nav_back(cx);
+                assert_eq!(view.listing_prefix(), None);
+                assert_eq!(view.nav_forward, vec![Some("docs/".into())]);
+                assert_eq!(view.object_gen, 1);
+                assert!(view.next_marker.is_none() && !view.loading_more);
+
+                view.handle_nav_forward(cx);
+                assert_eq!(view.listing_prefix(), Some("docs/"));
+                view.search_prefix = Some("elsewhere".into());
+                view.select_bucket("other-bucket", cx);
+                assert!(view.search_prefix.is_none());
+                assert!(view.listing_prefix().is_none());
+                assert!(view.nav_back.is_empty());
+                assert_eq!(view.object_gen, 3);
+            });
+        });
     }
 }

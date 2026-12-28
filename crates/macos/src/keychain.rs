@@ -1,6 +1,6 @@
 //! macOS Keychain 凭证存取（Security.framework，generic password 条目）
 //!
-//! 规范依据（spec §18/§19）：
+//! 凭据的存储与寻址
 //! - Secret（Qiniu SecretKey / OSS AccessKey Secret / STS Secret / STS Token）
 //!   只进 Keychain，SQLite 永不保存
 //! - Keychain 条目：`service = KEYCHAIN_SERVICE`，`account = <账号 UUID>`
@@ -18,7 +18,7 @@ use security_framework::passwords::{
 use security_framework_sys::base::errSecItemNotFound;
 use thiserror::Error;
 
-/// Keychain service 名（spec §19：`io.stratum.app.credentials`）。
+/// Keychain 服务名。配合账号 UUID 定位条目。
 ///
 /// 集中在一处常量：与 Bundle ID 保持一致。
 pub const KEYCHAIN_SERVICE: &str = "io.stratum.app.credentials";

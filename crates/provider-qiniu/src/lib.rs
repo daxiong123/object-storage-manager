@@ -15,14 +15,12 @@ mod sign;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use futures_util::StreamExt;
 use object_storage_core::{ByteProgress, StorageError, StorageProvider};
 use object_storage_domain::{
     Bucket, CloudObject, ListObjectsRequest, ListingEntry, ObjectPage, ProviderKind,
 };
 use reqwest::header::AUTHORIZATION;
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub use sign::QiniuCredential;
 
@@ -419,17 +417,6 @@ impl QiniuProvider {
         }
     }
 
-    /// 下载失败时删除半成品文件；删除也失败则并入错误信息（不静默吞掉）
-    async fn download_cleanup_failed(dest: &Path, cause: String) -> StorageError {
-        match tokio::fs::remove_file(dest).await {
-            Ok(()) => StorageError::Io(format!("download_object: {cause}；已清理半成品文件")),
-            Err(rm) => StorageError::Io(format!(
-                "download_object: {cause}；且清理半成品文件失败: {rm}（残留：{}）",
-                dest.display()
-            )),
-        }
-    }
-
     /// 统一的非 2xx 错误映射（七牛错误响应体为 `{"error": "..."}`，
     /// 且会使用 631/612 等非标准 HTTP 状态码）
     async fn check_status(
@@ -665,13 +652,14 @@ impl StorageProvider for QiniuProvider {
         })
     }
 
-    async fn download_object_to_file(
+    async fn stage_download(
         &self,
         bucket: &str,
         key: &str,
         dest: &Path,
+        plan: &object_storage_core::DownloadPlan,
         progress: Option<ByteProgress>,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<object_storage_core::StagedDownload, StorageError> {
         if bucket.is_empty() {
             return Err(StorageError::InvalidInput("bucket 不能为空".into()));
         }
@@ -739,64 +727,17 @@ impl StorageProvider for QiniuProvider {
                 ))
                 })
         })?;
-        let content_len = resp.content_length();
-
-        // 流式落盘：分块写，不驻留整文件（内存红线，agents.md §2）。
-        // 中途失败则清理半成品文件后响报（错误永不静默）。
-        let guard = object_storage_core::PartialFileGuard::new(dest);
-        let mut file = tokio::fs::File::create(guard.temp_path())
-            .await
-            .map_err(|e| {
-                StorageError::Io(format!(
-                    "download_object: 创建本地文件 {} 失败: {e}",
-                    dest.display()
-                ))
-            })?;
-        let mut total: u64 = 0;
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            // 下载 URL 带 `token=AK:签名`，reqwest 的 Display 会把整条 URL 拼进错误文本，
-            // 必须 without_url，否则签名会进 UI 与日志。
-            let chunk = chunk.map_err(|e| {
-                StorageError::Network(format!(
-                    "download_object: 接收数据中断: {}",
-                    e.without_url()
-                ))
-            })?;
-            if let Err(e) = file.write_all(&chunk).await {
-                return Err(Self::download_cleanup_failed(
-                    guard.temp_path(),
-                    format!("写入本地文件失败: {e}"),
-                )
-                .await);
-            }
-            total += chunk.len() as u64;
-            if let Some(cb) = &progress {
-                cb(total, content_len);
-            }
-        }
-        if let Err(e) = file.flush().await {
-            return Err(Self::download_cleanup_failed(
-                guard.temp_path(),
-                format!("写入本地文件失败: {e}"),
-            )
-            .await);
-        }
-        if let Err(e) = guard.commit() {
-            return Err(StorageError::Io(format!(
-                "download_object: 写入目标文件 {} 失败: {e}",
-                dest.display()
-            )));
-        }
-        Ok(total)
+        object_storage_core::StagedDownload::receive(resp, dest, plan, progress).await
     }
 
-    async fn upload_object_from_file(
+    async fn upload_open_file(
         &self,
         bucket: &str,
         key: &str,
-        source: &Path,
+        file: tokio::fs::File,
+        create_only: bool,
         progress: Option<ByteProgress>,
+        commit: object_storage_core::UploadCommit,
     ) -> Result<u64, StorageError> {
         if bucket.is_empty() {
             return Err(StorageError::InvalidInput("bucket 不能为空".into()));
@@ -804,32 +745,14 @@ impl StorageProvider for QiniuProvider {
         if key.is_empty() {
             return Err(StorageError::InvalidInput("key 不能为空".into()));
         }
-        let meta = tokio::fs::metadata(source).await.map_err(|e| {
-            StorageError::Io(format!(
-                "upload_object: 读取本地文件 {} 失败: {e}",
-                source.display()
-            ))
-        })?;
-        if meta.is_dir() {
-            return Err(StorageError::InvalidInput(format!(
-                "upload_object: {} 是目录，本里程碑只上传文件",
-                source.display()
-            )));
-        }
-        let file_len = meta.len();
-        let file = tokio::fs::File::open(source).await.map_err(|e| {
-            StorageError::Io(format!(
-                "upload_object: 打开本地文件 {} 失败: {e}",
-                source.display()
-            ))
-        })?;
-
+        let upload = object_storage_core::UploadBody::new(file, progress, commit).await?;
+        let file_len = upload.size();
         let deadline = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| StorageError::InvalidInput(format!("upload_object: 系统时间异常: {e}")))?
             .as_secs()
             + 3600;
-        let token = sign::upload_token(&self.cred, bucket, key, deadline);
+        let token = sign::upload_token(&self.cred, bucket, key, deadline, create_only);
         // 区域上传域名：UC /v4/query 解析（带缓存）；非华东 bucket 上传到
         // 华东域名会被慢路由甚至拒绝，因此必须按 bucket 解析。
         // 测试模式（本地 mock）直接用注入的 up_base。
@@ -841,72 +764,31 @@ impl StorageProvider for QiniuProvider {
                 .parse()
                 .map_err(|e| StorageError::InvalidInput(format!("上传端点不合法: {e}")))?
         };
-        let file_name = source
-            .file_name()
-            .and_then(|n| n.to_str())
+        let file_name = key
+            .rsplit('/')
+            .next()
+            .filter(|n| !n.is_empty())
             .unwrap_or("file")
-            .to_string();
-
-        // 64KiB 分块读盘，wrap_stream 喂给 multipart；已知长度让 reqwest 算 Content-Length。
-        // 进度按「已交给 HTTP body 的字节」计（与实际上传进度同阶）。
-        if let Some(cb) = &progress {
-            cb(0, Some(file_len));
-        }
-        let stream = futures_util::stream::unfold(
-            (file, 0u64, progress, file_len),
-            |(mut file, done, progress, file_len)| async move {
-                let mut buf = vec![0u8; 64 * 1024];
-                match file.read(&mut buf).await {
-                    Ok(0) => None,
-                    Ok(n) => {
-                        buf.truncate(n);
-                        let done = done + n as u64;
-                        if let Some(cb) = &progress {
-                            cb(done, Some(file_len));
-                        }
-                        Some((
-                            Ok::<_, std::io::Error>(buf),
-                            (file, done, progress, file_len),
-                        ))
-                    }
-                    Err(e) => Some((Err(e), (file, done, progress, file_len))),
-                }
-            },
-        );
-        let tracker = object_storage_core::StallTracker::new();
-        let tracker_stream = tracker.clone();
-        let stream = stream.map(move |item| {
-            if item.is_ok() {
-                tracker_stream.touch();
-            }
-            item
-        });
-        let part = reqwest::multipart::Part::stream_with_length(
-            reqwest::Body::wrap_stream(stream),
-            file_len,
-        )
-        .file_name(file_name)
-        .mime_str("application/octet-stream")
-        .map_err(|e| StorageError::InvalidInput(format!("upload_object: MIME 设置失败: {e}")))?;
-        let form = reqwest::multipart::Form::new()
-            .text("token", token)
-            .text("key", key.to_string())
-            .part("file", part);
-        let send = async {
-            self.upload_http
-                .post(up_url)
-                .multipart(form)
-                .send()
-                .await
-                .map_err(|e| StorageError::Network(format!("upload_object: {e}")))
+            .to_owned();
+        let resp = upload
+            .send(|body| {
+                let part = reqwest::multipart::Part::stream_with_length(body, file_len)
+                    .file_name(file_name)
+                    .mime_str("application/octet-stream")
+                    .map_err(|e| StorageError::InvalidInput(format!("上传 MIME 设置失败：{e}")))?;
+                let form = reqwest::multipart::Form::new()
+                    .text("token", token)
+                    .text("key", key.to_string())
+                    .part("file", part);
+                Ok(self.upload_http.post(up_url).multipart(form))
+            })
+            .await?;
+        let context = if create_only && resp.status().as_u16() == 614 {
+            "云端目标已存在或发生写入冲突，请刷新后重新选择名称"
+        } else {
+            "upload_object"
         };
-        let resp = object_storage_core::with_stall_timeout(
-            send,
-            &tracker,
-            object_storage_core::IO_STALL_TIMEOUT,
-        )
-        .await?;
-        let _resp = self.check_status(resp, "upload_object").await?;
+        self.check_status(resp, context).await?;
         Ok(file_len)
     }
 
@@ -955,6 +837,7 @@ mod tests {
     use std::thread;
 
     struct CapturedRequest {
+        body: Vec<u8>,
         request_line: String,
         headers: Vec<(String, String)>,
     }
@@ -1017,7 +900,13 @@ mod tests {
                     buf.extend_from_slice(&chunk[..n]);
                 }
             }
+            let header_end = buf
+                .windows(4)
+                .position(|chunk| chunk == b"\r\n\r\n")
+                .unwrap()
+                + 4;
             *captured_clone.lock().unwrap() = Some(CapturedRequest {
+                body: buf[header_end..].to_vec(),
                 request_line,
                 headers,
             });
@@ -1035,6 +924,101 @@ mod tests {
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let base = format!("http://{addr}");
         QiniuProvider::with_all_endpoints(cred, &base, &base, &base, &base).unwrap()
+    }
+
+    #[test]
+    fn create_only_upload_binds_policy_to_request_and_rejects_conflict() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let path =
+            std::env::temp_dir().join(format!("stratum-qiniu-commit-{}", std::process::id()));
+        std::fs::write(&path, b"upload payload").unwrap();
+        for (create_only, status) in [(true, 200), (false, 200), (true, 614)] {
+            let (addr, captured) = spawn_mock(status, "{}");
+            let provider = test_provider(addr);
+            let committed = Arc::new(AtomicUsize::new(0));
+            let calls = committed.clone();
+            let file = tokio::fs::File::from_std(std::fs::File::open(&path).unwrap());
+            let result = tokio().block_on(provider.upload_open_file(
+                "b1",
+                "a/b.bin",
+                file,
+                create_only,
+                None,
+                Arc::new(move |meta| {
+                    assert_eq!(meta.len(), 14);
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+            ));
+            if status == 200 {
+                assert_eq!(result.unwrap(), 14)
+            } else {
+                assert!(
+                    matches!(result, Err(StorageError::Api { status: 614, .. })),
+                    "{result:?}"
+                )
+            }
+            assert_eq!(committed.load(Ordering::SeqCst), 1);
+            use base64::{Engine, engine::general_purpose::URL_SAFE};
+            let request = captured.lock().unwrap().take().unwrap();
+            let form = std::str::from_utf8(&request.body).unwrap();
+            let token = form
+                .split_once("name=\"token\"\r\n\r\n")
+                .unwrap()
+                .1
+                .lines()
+                .next()
+                .unwrap();
+            let policy = URL_SAFE.decode(token.rsplit(':').next().unwrap()).unwrap();
+            assert_eq!(sign::sign_with_data(&provider.cred, &policy), token);
+            let policy: serde_json::Value = serde_json::from_slice(&policy).unwrap();
+            assert_eq!(policy["scope"], "b1:a/b.bin");
+            if create_only {
+                assert_eq!(policy["insertOnly"], 1);
+                assert_eq!(policy["forceInsertOnly"], true);
+            } else {
+                assert!(policy.get("insertOnly").is_none());
+                assert!(policy.get("forceInsertOnly").is_none());
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn download_folder_lists_flat_pages_with_encoded_cursor() {
+        let mut request = ListObjectsRequest::new("b1");
+        request.prefix = Some("images/".into());
+        request.limit = 1000;
+        let (addr, _) = spawn_mock(
+            200,
+            r#"{"marker":"page/2","items":[{"key":"images/a/1.png","fsize":4,"putTime":0}]}"#,
+        );
+        let page = tokio()
+            .block_on(test_provider(addr).list_objects(request.clone()))
+            .unwrap();
+        assert!(
+            matches!(&page.entries[..],[ListingEntry::Object(obj)] if obj.key=="images/a/1.png" && obj.size==4)
+        );
+        assert_eq!(page.next_marker.as_deref(), Some("page/2"));
+        request.marker = page.next_marker;
+        let (addr, captured) = spawn_mock(
+            200,
+            r#"{"marker":"","items":[{"key":"images/b/1.png","fsize":0,"putTime":0}]}"#,
+        );
+        let page = tokio()
+            .block_on(test_provider(addr).list_objects(request))
+            .unwrap();
+        assert!(!page.has_more());
+        assert!(
+            matches!(&page.entries[..],[ListingEntry::Object(obj)] if obj.key=="images/b/1.png" && obj.size==0)
+        );
+        let line = captured.lock().unwrap().take().unwrap().request_line;
+        assert!(
+            line.contains("prefix=images%2F")
+                && line.contains("marker=page%2F2")
+                && !line.contains("delimiter="),
+            "{line}"
+        );
     }
 
     fn tokio() -> tokio::runtime::Runtime {

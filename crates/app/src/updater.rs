@@ -1,6 +1,6 @@
 //! 自动更新：GitHub Releases（`latest.json`）→ 后台下载 → 校验 → 用户确认 → 外部 helper 替换 `.app`。
 //!
-//! 对应规范 §35 的 Check → Download → Verify → Install → Restart：
+//! 每个阶段完成后才能进入下一步。
 //! - Check：读取 `releases/latest/download/latest.json`，与当前版本做 semver 比较；
 //! - Download：流式写入缓存（不把大 zip 读进内存），同时计算 SHA-256；
 //! - Verify：大小 / SHA-256 / `codesign --verify` / Bundle ID 与版本号；

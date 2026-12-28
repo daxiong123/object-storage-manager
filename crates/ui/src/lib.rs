@@ -13,8 +13,8 @@ mod workspace;
 // 好让桌面的离屏预览程序（`crates/desktop/examples/search_field_preview.rs`）
 // 渲染**生产代码本身**做视觉验收，而不是照抄一份。
 pub use ui::compact_search_field;
-// 同上：重命名弹层的外观（离屏预览用）。
-pub use workspace::{RenameDialogCallback, rename_dialog};
+// 同上：行内重命名输入框（离屏预览用）。
+pub use workspace::inline_rename_field;
 
 use gpui::{Bounds, Pixels, TitlebarOptions, WindowOptions, point, px};
 
@@ -47,8 +47,7 @@ pub fn app_icon_png(is_dark: bool) -> &'static [u8] {
 pub fn init(cx: &mut gpui::App) {
     // 全局快捷键（⌘Q / ⌘W / ⌘⌥S）。
     actions::bind_keys(cx);
-    // 应用主题（OpenChamber 设计基调）：必须在 gpui_component::init 之后、
-    // 窗口创建之前写入，首帧即是我们的视觉身份。
+    // 在组件库初始化之后、窗口创建之前安装应用主题。
     theme::init(cx);
 }
 
@@ -62,6 +61,7 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
             traffic_light_position: Some(point(px(14.), px(16.))),
         }),
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        window_min_size: Some(gpui::size(px(720.), px(520.))),
         app_owns_titlebar_drag: true,
         ..Default::default()
     }

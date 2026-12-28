@@ -1,4 +1,4 @@
-//! 自建浮层的统一外壳（design.md §3.5 / §3.6）。
+//! 应用内浮层共用的遮罩、卡片和进场动画。
 //!
 //! - `mask`：全窗遮罩（overlay 色）+ 居中 + `p_6`；
 //! - `surface`：弹层卡片（`popover` 面、圆角 10、`shadow_modal`、阻断两相冒泡）；
@@ -26,6 +26,17 @@ pub(crate) fn mask(theme: &Theme) -> Div {
         .bg(theme::app_colors(theme.mode).overlay)
 }
 
+/// 窗口附属表单拦截背景点击，只有表单中的明确操作能关闭它。
+pub(crate) fn sheet_mask(theme: &Theme) -> Div {
+    mask(theme)
+        .occlude()
+        .justify_start()
+        .pt(px(44.))
+        .pb(px(12.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// 弹层卡片表面：`popover` 底、圆角 `radius_lg()`、`shadow_modal`，阻断两相冒泡。
 pub(crate) fn surface(theme: &Theme) -> Div {
     v_flex()
@@ -51,7 +62,10 @@ pub(crate) fn popover_surface(theme: &Theme) -> Div {
 ///
 /// 只做进场不做退场：浮层状态清空即卸载；时长/曲线在 `motion`。
 /// `reduce_motion` 由 gpui 的 `with_animation` 自行尊重。
-pub(crate) fn fade_in(id: impl Into<ElementId>, el: Div) -> impl IntoElement {
+pub(crate) fn fade_in(
+    id: impl Into<ElementId>,
+    el: impl IntoElement + gpui::Styled + 'static,
+) -> impl IntoElement {
     el.with_animation(id, motion::overlay_enter(), |this, delta| {
         this.opacity(delta)
     })

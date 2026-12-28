@@ -1,4 +1,4 @@
-//! 命令面板（⌘K，规范 §22，设计稿 §08）。
+//! 命令面板（⌘K）。
 //!
 //! 过滤、虚拟列表、键盘导航与无障碍语义由 GPUI Kit `Command` 提供；
 //! 本层只保留应用命令及动态 Bucket 跳转的编排。
@@ -18,17 +18,18 @@ use gpui_component::{
 use crate::actions::{
     AddAccount, CheckForUpdates, CloseWindow, CopyObjectUrl, DeleteObject, DismissCommandPalette,
     DownloadObject, EditAccount, FocusPath, NavigateBack, NavigateForward, OpenAbout, OpenObject,
-    OpenSettings, PreviewObject, Quit, Refresh, RenameObject, RevealInFinder, SaveTextObject,
-    SelectObjectAll, ToggleSidebar, UploadFiles, UploadFolder,
+    OpenReleaseNotes, OpenSettings, OpenTransferDrawer, PauseAllTransfers, PreviewObject, Quit,
+    Refresh, RenameObject, ResumeAllTransfers, RevealInFinder, SaveTextObject, SelectObjectAll,
+    ToggleSidebar, UploadFiles, UploadFolder,
 };
 use crate::theme;
 use crate::tokens;
 
-/// 卡片宽度（设计稿 §08：580px）。
+/// 卡片的最大宽度。
 const CARD_WIDTH: f32 = 580.;
 /// 窄窗口下卡片距窗口左右边缘的最小留白。
 const CARD_GUTTER: f32 = 24.;
-/// 行首图标尺寸（设计稿 15px）。
+/// 行首图标的基准尺寸。
 const ROW_ICON: f32 = 15.;
 
 /// 自定义命令处理器（用于动态 Bucket 跳转，无键位提示）。
@@ -215,9 +216,38 @@ fn command_matches(command: &PaletteCommand, query_lower: &str) -> bool {
 
 impl CommandPaletteView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, extra: Vec<PaletteCommand>) -> Self {
-        let mut commands = Self::default_commands();
+        Self::for_workspace(window, cx, extra, false)
+    }
+
+    pub(crate) fn for_workspace(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        extra: Vec<PaletteCommand>,
+        expanded: bool,
+    ) -> Self {
+        let transfer = PaletteCommand::action(
+            crate::app_menu::transfer_drawer_label(expanded),
+            Box::new(OpenTransferDrawer),
+        )
+        .keywords(&["transfer", "传输", "任务", "队列"])
+        .icon(crate::ui::transfer_icon());
+        let mut commands = if expanded {
+            vec![
+                transfer,
+                PaletteCommand::action("暂停全部传输", Box::new(PauseAllTransfers))
+                    .keywords(&["pause"]),
+                PaletteCommand::action("继续全部传输", Box::new(ResumeAllTransfers))
+                    .keywords(&["resume"]),
+            ]
+        } else {
+            let mut commands = Self::default_commands();
+            commands.push(transfer);
+            commands
+        };
         let action_count = commands.len();
-        commands.extend(extra);
+        if !expanded {
+            commands.extend(extra);
+        }
         Self {
             state: cx.new(|cx| CommandState::new(window, cx)),
             commands,
@@ -246,6 +276,9 @@ impl CommandPaletteView {
                 .icon(crate::ui::pencil_icon()),
             PaletteCommand::action("关于 Stratum", Box::new(OpenAbout))
                 .keywords(&["about", "version", "license"])
+                .icon(named_icon(IconName::Info)),
+            PaletteCommand::action("本版本更新内容", Box::new(OpenReleaseNotes))
+                .keywords(&["版本", "changelog", "release notes"])
                 .icon(named_icon(IconName::Info)),
             PaletteCommand::action("检查更新", Box::new(CheckForUpdates))
                 .keywords(&["update", "upgrade", "version", "release"])

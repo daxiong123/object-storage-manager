@@ -66,7 +66,7 @@ pub struct AccountUpdate {
 /// 账号领域服务
 #[derive(Debug)]
 pub struct AccountService {
-    repo: AccountRepository,
+    pub(crate) repo: AccountRepository,
     keychain: KeychainCredentialStore,
 }
 

@@ -2,15 +2,15 @@
 //!
 //! 字段：服务商 / 名称 / AccessKey / SecretKey。SecretKey 用 `InputState::masked(true)`
 //! 密码框展示；添加时必填，修改时留空表示保持原 Secret 不变。
-//! 提交走后台执行器；Secret 只经 Keychain 落盘，数据库永不明文保存（spec §19）。
+//! 提交走后台执行器。Secret 只写入 Keychain，不写入数据库。
 //!
 //! 生命周期：WorkspaceView 创建实体并 observe；本视图置 `done`（保存/删除成功）或
 //! `closed`（取消）后由 WorkspaceView 丢弃实体。保存/删除进行中（`busy()`）禁止关闭
 //! ——后台任务完成前实体不能被丢弃，否则任务回写 `done` 时 WeakEntity 已失效，
 //! 新账号会静默丢失刷新。
 //!
-//! 修改模式底部左侧提供「删除账号」：**不再弹系统 NSAlert**，而是把同一张卡片切到
-//! 确认态（`confirming_delete`，设计稿 05「删除账号确认」）。确认后由本实体调用
+//! 编辑模式左下角的「删除账号」将当前卡片切到
+//! 确认态（`confirming_delete`）。确认后由本实体调用
 //! `delete_account`（SQLite + Keychain），成功后以 `delete_result` 交回 WorkspaceView
 //! 做选择/桶/对象/传输清理；失败退回表单并就地展示错误，关闭时由 WorkspaceView
 //! 刷新账号列表。
@@ -44,6 +44,11 @@ pub struct AccountModal {
     original_name: Option<String>,
     /// 修改模式下该账号当前的活动传输数（删除确认提示）。
     active_transfers: usize,
+    /// 未上传草稿只可在原账号身份下恢复。更新同一身份的 SecretKey 不改变归属。
+    protected_identity: Option<(ProviderKind, String)>,
+    original_access_key: String,
+    original_provider: ProviderKind,
+    confirming_discard: bool,
     name: Entity<InputState>,
     access_key: Entity<InputState>,
     secret_key: Entity<InputState>,
@@ -94,18 +99,14 @@ impl AccountModal {
             .map(|account| account.provider)
             .unwrap_or(ProviderKind::Qiniu);
         let name = cx.new(|cx| {
-            let input = InputState::new(window, cx)
-                .placeholder("如：生产 COS")
-                .clean_on_escape();
+            let input = InputState::new(window, cx).placeholder(name_placeholder(provider));
             match account {
                 Some(account) => input.default_value(account.name.clone()),
                 None => input,
             }
         });
         let access_key = cx.new(|cx| {
-            let input = InputState::new(window, cx)
-                .placeholder(access_key_placeholder(provider))
-                .clean_on_escape();
+            let input = InputState::new(window, cx).placeholder(access_key_placeholder(provider));
             match account {
                 Some(account) => input.default_value(account.access_key.clone()),
                 None => input,
@@ -125,6 +126,10 @@ impl AccountModal {
             services,
             editing: account.map(|account| account.id.clone()),
             original_name: account.map(|account| account.name.clone()),
+            protected_identity: None,
+            original_access_key: account.map(|a| a.access_key.clone()).unwrap_or_default(),
+            original_provider: provider,
+            confirming_discard: false,
             active_transfers,
             name,
             access_key,
@@ -156,7 +161,11 @@ impl AccountModal {
     }
 
     pub fn saving(&self) -> bool {
-        self.saving
+        self.busy()
+    }
+
+    pub(crate) fn protect_drafts(&mut self, original: &Account) {
+        self.protected_identity = Some((original.provider, original.access_key.clone()));
     }
 
     pub fn edit_result(&self) -> Option<&AccountUpdate> {
@@ -175,18 +184,47 @@ impl AccountModal {
         self.saving || self.deleting
     }
 
-    /// 请求关闭（取消按钮 / 点遮罩 / Esc 共用）。保存/删除中一律拒绝——见模块注释；
-    /// 停在删除确认时先退回表单（第一次 Esc / 点遮罩只是取消确认）。
+    pub(super) fn has_changes(&self, cx: &gpui::App) -> bool {
+        let fields_changed = self.name.read(cx).value().as_ref()
+            != self.original_name.as_deref().unwrap_or("")
+            || self.access_key.read(cx).value().as_ref() != self.original_access_key
+            || !self.secret_key.read(cx).value().is_empty();
+        fields_changed || (self.editing.is_some() && self.provider != self.original_provider)
+    }
+
+    /// 切换服务商：同步名称与 AccessKey 占位文案，不改动已输入内容。
+    fn set_provider(
+        &mut self,
+        provider: ProviderKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.provider == provider {
+            return;
+        }
+        self.provider = provider;
+        self.name.update(cx, |state, cx| {
+            state.set_placeholder(name_placeholder(provider), window, cx);
+        });
+        self.access_key.update(cx, |state, cx| {
+            state.set_placeholder(access_key_placeholder(provider), window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 取消确认时保留编辑内容。确认丢弃是关闭未保存表单的唯一入口。
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
-        if self.confirming_delete {
+        if self.confirming_delete || self.confirming_discard {
             self.confirming_delete = false;
-            cx.notify();
-            return;
+            self.confirming_discard = false;
+        } else if self.has_changes(cx) {
+            self.confirming_discard = true;
+        } else {
+            self.closed = true;
         }
-        self.closed = true;
         cx.notify();
     }
 
@@ -211,6 +249,17 @@ impl AccountModal {
         let access_key = self.access_key.read(cx).value().to_string();
         let secret_key = self.secret_key.read(cx).value().to_string();
 
+        if self
+            .protected_identity
+            .as_ref()
+            .is_some_and(|(provider, key)| *provider != self.provider || key != access_key.trim())
+        {
+            self.error = Some(
+                "该账号有待上传的文本，请先保存或放弃草稿，再更换服务商或访问密钥 ID。".into(),
+            );
+            cx.notify();
+            return;
+        }
         self.saving = true;
         self.error = None;
         cx.notify();
@@ -360,7 +409,7 @@ impl AccountModal {
     }
 
     /// 服务商选择：macOS 内凹浅槽（`surface_inset`）+ 抬起纯色滑块（`thumb_bg` +
-    /// 微投影/顶边微光），三段等宽；**无蓝底、无对勾图标**（design.md §3.3）。
+    /// 微投影和顶边微光），三段等宽，选中项不加对勾。
     fn render_provider_picker(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let c = theme::app_colors(theme.mode);
         v_flex()
@@ -450,14 +499,7 @@ impl AccountModal {
                 .text_color(c.foreground);
         }
         button.on_click(cx.listener(move |this, _, window, cx| {
-            if this.provider != provider {
-                this.provider = provider;
-                let placeholder = access_key_placeholder(provider);
-                this.access_key.update(cx, |state, cx| {
-                    state.set_placeholder(placeholder, window, cx);
-                });
-                cx.notify();
-            }
+            this.set_provider(provider, window, cx);
         }))
     }
 
@@ -565,6 +607,15 @@ impl AccountModal {
     }
 }
 
+/// 名称输入框占位文案：随当前服务商切换。
+fn name_placeholder(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Qiniu => "如：生产 Kodo",
+        ProviderKind::Aliyun => "如：生产 OSS",
+        ProviderKind::Tencent => "如：生产 COS",
+    }
+}
+
 /// AccessKey 输入框占位文案：腾讯云把 AK/SK 叫作 SecretId/SecretKey。
 fn access_key_placeholder(provider: ProviderKind) -> &'static str {
     match provider {
@@ -637,7 +688,7 @@ impl Render for AccountModal {
         };
 
         let card = overlay::surface(&theme)
-            // 设计稿：编辑弹层比主背景高一档（主题 popover 面），卡片边界可见。
+            // 编辑弹层使用 popover 面，与主背景分层。
             .bg(theme.popover)
             .key_context("AccountModal")
             .on_action(cx.listener(Self::handle_dismiss))
@@ -646,12 +697,44 @@ impl Render for AccountModal {
             .gap_0()
             .overflow_hidden();
 
-        if confirming {
+        if self.confirming_discard {
+            card.child(self.render_confirm_sheet(
+                &theme,
+                "放弃未保存的账号修改？",
+                "关闭后，本次输入的账号信息将丢失。",
+            ))
+            .child(
+                ui::modal_footer(&theme)
+                    .justify_between()
+                    .child(
+                        ui::btn_danger_ghost(cx, "account-discard", "放弃更改").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if this.confirming_discard && !this.busy() {
+                                    this.closed = true;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        ui::btn_primary(cx, "account-continue", "继续编辑").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.close(cx);
+                                this.focus_first(window, cx);
+                            },
+                        )),
+                    ),
+            )
+        } else if confirming {
             let name = self
                 .original_name
                 .clone()
                 .unwrap_or_else(|| "该账号".to_string());
-            let (confirm_title, message, note) = delete_confirmation(&name, self.active_transfers);
+            let (confirm_title, message, mut note) =
+                delete_confirmation(&name, self.active_transfers);
+            if self.protected_identity.is_some() {
+                note.push_str("删除后，该账号未上传的文本草稿也会丢失。");
+            }
             card.child(self.render_confirm_sheet(&theme, &confirm_title, &message))
                 .when(!note.is_empty(), |card| {
                     card.child(
@@ -703,6 +786,157 @@ impl Render for AccountModal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn cancel_account_changes_requires_a_separate_discard(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let (modal, cx) = cx.add_window_view(|w, cx| AccountModal::new(services, w, cx));
+        modal.update_in(cx, |view, w, cx| {
+            assert!(!view.has_changes(cx));
+            view.name
+                .update(cx, |input, cx| input.set_value("测试", w, cx));
+            view.close(cx);
+            assert!(view.confirming_discard && !view.closed());
+            view.close(cx);
+            assert!(!view.confirming_discard && !view.closed());
+            assert_eq!(view.name.read(cx).value().as_ref(), "测试");
+            view.name.update(cx, |input, cx| input.set_value("", w, cx));
+            view.close(cx);
+            assert!(view.closed());
+        });
+    }
+
+    #[gpui::test]
+    fn drafts_prevent_rebinding_provider_or_access_key(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let account = Account {
+            id: "draft-owner".into(),
+            name: "测试账号".into(),
+            provider: ProviderKind::Qiniu,
+            access_key: "example-id".into(),
+            created_at_millis: 0,
+        };
+        let (modal, cx) =
+            cx.add_window_view(|w, cx| AccountModal::edit(services, &account, 0, w, cx));
+        cx.update(|w, cx| {
+            modal.update(cx, |view, cx| {
+                view.protect_drafts(&account);
+                for (provider, key) in [
+                    (ProviderKind::Tencent, "example-id"),
+                    (ProviderKind::Qiniu, "other-id"),
+                ] {
+                    view.provider = provider;
+                    view.access_key
+                        .update(cx, |state, cx| state.set_value(key, w, cx));
+                    view.error = None;
+                    view.handle_save(&gpui::ClickEvent::default(), w, cx);
+                    assert!(view.error.as_deref().is_some_and(|e| e.contains("草稿")));
+                    assert!(!view.busy());
+                    assert!(view.edit_result().is_none());
+                }
+            })
+        });
+    }
+
+    #[test]
+    fn provider_placeholders_use_provider_examples() {
+        assert_eq!(name_placeholder(ProviderKind::Qiniu), "如：生产 Kodo");
+        assert_eq!(name_placeholder(ProviderKind::Aliyun), "如：生产 OSS");
+        assert_eq!(name_placeholder(ProviderKind::Tencent), "如：生产 COS");
+        assert_eq!(access_key_placeholder(ProviderKind::Qiniu), "AccessKey ID");
+        assert_eq!(access_key_placeholder(ProviderKind::Aliyun), "AccessKey ID");
+        assert_eq!(access_key_placeholder(ProviderKind::Tencent), "SecretId");
+    }
+
+    #[gpui::test]
+    fn blank_add_form_closes_after_only_switching_provider(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let (modal, cx) = cx.add_window_view(|w, cx| AccountModal::new(services, w, cx));
+        modal.update_in(cx, |view, w, cx| {
+            view.set_provider(ProviderKind::Aliyun, w, cx);
+            assert_eq!(view.provider, ProviderKind::Aliyun);
+            assert!(!view.has_changes(cx));
+            view.close(cx);
+            assert!(view.closed());
+        });
+    }
+
+    #[gpui::test]
+    fn add_form_with_text_keeps_discard_guard_after_switching_provider(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let (modal, cx) = cx.add_window_view(|w, cx| AccountModal::new(services, w, cx));
+        modal.update_in(cx, |view, w, cx| {
+            view.name
+                .update(cx, |input, cx| input.set_value("生产 Kodo", w, cx));
+            view.set_provider(ProviderKind::Tencent, w, cx);
+            assert_eq!(view.provider, ProviderKind::Tencent);
+            assert_eq!(view.name.read(cx).value().as_ref(), "生产 Kodo");
+            assert!(view.has_changes(cx));
+            view.close(cx);
+            assert!(view.confirming_discard && !view.closed());
+
+            view.close(cx);
+            view.name.update(cx, |input, cx| input.set_value("", w, cx));
+            view.access_key
+                .update(cx, |input, cx| input.set_value("example-id", w, cx));
+            assert!(view.has_changes(cx));
+            view.close(cx);
+            assert!(view.confirming_discard && !view.closed());
+
+            view.close(cx);
+            view.access_key
+                .update(cx, |input, cx| input.set_value("", w, cx));
+            view.secret_key
+                .update(cx, |input, cx| input.set_value("test-secret", w, cx));
+            assert!(view.has_changes(cx));
+            view.close(cx);
+            assert!(view.confirming_discard && !view.closed());
+        });
+    }
+
+    #[gpui::test]
+    fn edit_mode_provider_switch_still_requires_confirmation(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let account = Account {
+            id: "edit-provider".into(),
+            name: "测试账号".into(),
+            provider: ProviderKind::Qiniu,
+            access_key: "example-id".into(),
+            created_at_millis: 0,
+        };
+        let (modal, cx) =
+            cx.add_window_view(|w, cx| AccountModal::edit(services, &account, 0, w, cx));
+        modal.update_in(cx, |view, w, cx| {
+            assert!(!view.has_changes(cx));
+            view.set_provider(ProviderKind::Tencent, w, cx);
+            assert_eq!(view.provider, ProviderKind::Tencent);
+            assert!(view.has_changes(cx));
+            view.close(cx);
+            assert!(view.confirming_discard && !view.closed());
+        });
+    }
 
     #[test]
     fn delete_confirmation_mentions_local_delete_and_active_transfers() {

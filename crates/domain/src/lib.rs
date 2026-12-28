@@ -1,6 +1,6 @@
 //! Domain Models：Account/Bucket/Object 等纯领域模型
 //!
-//! 原则（agents.md §5）：
+//! 本地路径与云端对象键使用不同的类型。
 //! - 本地路径一律 `PathBuf`（本 crate 目前无本地路径模型）
 //! - Cloud Object Key 一律 `String` + `/`，两者严格区分
 //!
@@ -59,12 +59,12 @@ pub struct Bucket {
 
 /// 存储账号：一个账号对应一个云服务商的凭证身份
 ///
-/// 红线（spec §18/§19）：本结构**永不携带 Secret**——SecretKey 只存
+/// 本结构不携带 Secret。SecretKey 只存入
 /// macOS Keychain（account = 本结构的 `id`）。`access_key`（AK）不是
 /// Secret（签名请求头中明文出现），可以存 SQLite。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
-    /// UUID v4，同时作为 Keychain 条目的 account key（spec §19）
+    /// UUID v4，同时作为 Keychain 条目的 account key。
     pub id: String,
     /// 显示名（可修改，不作任何存储主键）
     pub name: String,

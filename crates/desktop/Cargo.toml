@@ -10,8 +10,12 @@ repository.workspace = true
 name = "Stratum"
 path = "src/main.rs"
 
+[features]
+visual-tests = ["gpui/test-support", "gpui-platform/test-support"]
+
 [dependencies]
 object-storage-ui = { workspace = true }
+object-storage-macos = { workspace = true }
 object-storage-app = { workspace = true }
 object-storage-domain = { workspace = true }
 gpui = { workspace = true }

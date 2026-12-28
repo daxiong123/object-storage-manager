@@ -60,6 +60,46 @@ impl BuiltProvider {
         }
     }
 
+    pub async fn stage_download(
+        &self,
+        bucket: &str,
+        key: &str,
+        dest: &Path,
+        plan: &object_storage_core::DownloadPlan,
+        progress: Option<ByteProgress>,
+    ) -> Result<object_storage_core::StagedDownload, StorageError> {
+        match self {
+            Self::Qiniu(p) => p.stage_download(bucket, key, dest, plan, progress).await,
+            Self::Aliyun(p) => p.stage_download(bucket, key, dest, plan, progress).await,
+            Self::Tencent(p) => p.stage_download(bucket, key, dest, plan, progress).await,
+        }
+    }
+
+    pub async fn upload_open_file(
+        &self,
+        bucket: &str,
+        key: &str,
+        file: tokio::fs::File,
+        create_only: bool,
+        progress: Option<ByteProgress>,
+        commit: object_storage_core::UploadCommit,
+    ) -> Result<u64, StorageError> {
+        match self {
+            Self::Qiniu(p) => {
+                p.upload_open_file(bucket, key, file, create_only, progress, commit)
+                    .await
+            }
+            Self::Aliyun(p) => {
+                p.upload_open_file(bucket, key, file, create_only, progress, commit)
+                    .await
+            }
+            Self::Tencent(p) => {
+                p.upload_open_file(bucket, key, file, create_only, progress, commit)
+                    .await
+            }
+        }
+    }
+
     pub async fn upload_object_from_file(
         &self,
         bucket: &str,

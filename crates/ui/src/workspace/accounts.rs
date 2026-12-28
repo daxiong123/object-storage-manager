@@ -15,6 +15,15 @@ impl WorkspaceView {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(accounts) => {
+                        let removed: Vec<_> = this
+                            .accounts
+                            .iter()
+                            .filter(|a| !accounts.iter().any(|present| present.id == a.id))
+                            .map(|a| a.id.clone())
+                            .collect();
+                        for id in removed {
+                            this.on_account_deleted(&id);
+                        }
                         this.accounts = accounts;
                         this.accounts_state = AsyncState::Idle;
                         // 权威列表里已经没有当前选中账号（例如删除只在 SQLite 成功后
@@ -56,7 +65,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.account_modal.is_some() || self.settings_modal.is_some() {
+        if self.account_modal.is_some() {
             return;
         }
         let Some(account_id) = self.selected_account_id.clone() else {
@@ -76,7 +85,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.account_modal.is_some() || self.settings_modal.is_some() {
+        if self.account_modal.is_some() {
             return;
         }
         let Some(account) = self
@@ -100,8 +109,19 @@ impl WorkspaceView {
             })
             .count();
         let services = Arc::clone(&self.services);
-        let modal =
-            cx.new(|cx| AccountModal::edit(services, &account, active_transfers, window, cx));
+        let protect = self.has_account_preview_drafts(&account.id, cx)
+            || self.transfers.iter().any(|task| {
+                task.state.is_active()
+                    && task.is_text_save
+                    && transfer_account_id(task) == account.id
+            });
+        let modal = cx.new(|cx| {
+            let mut modal = AccountModal::edit(services, &account, active_transfers, window, cx);
+            if protect {
+                modal.protect_drafts(&account);
+            }
+            modal
+        });
         self.show_account_modal(modal, window, cx);
     }
 
@@ -192,15 +212,8 @@ impl WorkspaceView {
 
     /// 删除账号成功/发现账号失效后：清任务、当前选择与桶/对象/预览状态。
     fn on_account_deleted(&mut self, account_id: &str) {
-        let task_ids: Vec<_> = self
-            .transfers
-            .iter()
-            .filter(|task| transfer_account_id(task) == account_id)
-            .map(|task| task.id)
-            .collect();
-        for task_id in task_ids {
-            self.engine.remove(task_id);
-        }
+        self.remove_account_transfers(account_id);
+        self.forget_account_preview_drafts(account_id);
         if self.selected_account_id.as_deref() == Some(account_id) {
             self.selected_account_id = None;
             self.reset_account_workspace();
@@ -227,18 +240,11 @@ impl WorkspaceView {
         &self,
         modal: &Entity<AccountModal>,
         theme: &Theme,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mask = overlay::mask(theme)
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    if let Some(modal) = &this.account_modal {
-                        modal.update(cx, AccountModal::close);
-                    }
-                }),
-            )
+        let mask = overlay::sheet_mask(theme)
+            .tab_group()
+            .focus_trap("account-sheet", &self.overlay_focus)
             .child(modal.clone());
         overlay::fade_in("account-modal-overlay", mask)
     }

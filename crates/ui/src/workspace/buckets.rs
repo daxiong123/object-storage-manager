@@ -190,10 +190,10 @@ impl WorkspaceView {
         }
         self.selected_bucket = Some(name.to_string());
         self.current_prefix = None;
-        // 跳桶 = 重上下文切换：清导航历史、关闭过滤条
+        // 跳桶清除导航历史和已提交搜索。
         self.nav_back.clear();
         self.nav_forward.clear();
-        self.search_input = None;
+        self.reset_prefix_search();
         self.reload_objects(cx);
     }
 
@@ -210,7 +210,7 @@ impl WorkspaceView {
         self.nav_back.clear();
         self.nav_forward.clear();
         self.clear_object_selection();
-        self.search_input = None;
+        self.reset_prefix_search();
         self.download_message = None;
     }
 

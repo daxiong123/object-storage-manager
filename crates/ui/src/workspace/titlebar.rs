@@ -1,7 +1,5 @@
 //! 内容区 44px 顶栏：`← →` 导航 + 无胶囊面包屑（`›` 分隔）+ 传输胶囊 / 更新条目。
 //!
-//! 设计依据：`design.md` §3.8 与 `docs/design/components.html`（`.app-topbar` / `.crumb-*`）。
-//!
 //! **标题栏里的交互控件必须在 `on_mouse_down` 里 `stop_propagation()`**：
 //! 顶栏空白区是窗口拖拽 / 双击缩放区（`ui::window_drag_area`），可点控件拦下
 //! mouse_down 后拖拽逻辑不会启动，双击也不会缩放窗口。面包屑**容器**本身不拦，
@@ -58,11 +56,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_prompt.is_some()
-            || self.palette.is_some()
-            || self.account_modal.is_some()
-            || self.settings_modal.is_some()
-        {
+        if self.pending_prompt.is_some() || self.palette.is_some() || self.account_modal.is_some() {
             return;
         }
         if self.selected_bucket.is_none() {
@@ -119,7 +113,7 @@ impl WorkspaceView {
         } else {
             Some(format!("{}/", trimmed.trim_end_matches('/')))
         };
-        self.search_input = None;
+        self.reset_prefix_search();
         self.push_nav_history();
         self.current_prefix = prefix;
         self.reload_objects(cx);
@@ -132,21 +126,8 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let c = crate::theme::app_colors(theme.mode);
-        let active_transfers = self
-            .transfers
-            .iter()
-            .filter(|t| t.state.is_active())
-            .count();
-        let (done, total) = self.transfers.iter().filter(|t| t.state.is_active()).fold(
-            (0u64, 0u64),
-            |(done, total), task| match task.bytes_total {
-                Some(task_total) if task_total > 0 => {
-                    (done + task.bytes_done.min(task_total), total + task_total)
-                }
-                _ => (done, total),
-            },
-        );
-        let progress = (total > 0).then(|| done as f32 / total as f32);
+        let activity = &self.transfer_panel.activity;
+        let unread = self.transfer_panel.unread_count();
 
         let content = h_flex()
             .w_full()
@@ -187,58 +168,70 @@ impl WorkspaceView {
                     .items_center()
                     .child(self.render_title_location(theme, cx)),
             )
-            .when(active_transfers > 0, |bar| {
-                bar.child(
-                    Button::new("title-transfers")
-                        .ghost()
-                        .with_size(Size::Small)
-                        .h(px(26.))
-                        .px(px(8.))
-                        .gap(px(7.))
-                        .rounded(tokens::radius())
-                        .flex_shrink_0()
-                        .text_color(c.muted_foreground)
-                        .tooltip(transfer_panel_tooltip(self.transfers_expanded))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.transfers_expanded = !this.transfers_expanded;
-                            cx.notify();
-                        }))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(7.))
-                                .text_size(tokens::text(12.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(
-                                    ui::transfer_icon()
-                                        .size(tokens::text(14.))
-                                        .text_color(c.muted_foreground),
+            .when_some(self.render_update_entry(cx), |bar, entry| bar.child(entry))
+            .child(
+                Button::new("title-transfers")
+                    .debug_selector(|| "title-transfers".to_owned())
+                    .ghost()
+                    .with_size(Size::Small)
+                    .h(px(26.))
+                    .px(px(8.))
+                    .gap(px(7.))
+                    .rounded(tokens::radius())
+                    .flex_shrink_0()
+                    .text_color(c.muted_foreground)
+                    .accessibility_label(format!(
+                        "{}，{} 项活动传输，{} 项未查看的异常",
+                        transfer_panel_tooltip(self.transfers_expanded),
+                        activity.active,
+                        unread
+                    ))
+                    .aria_expanded(self.transfers_expanded)
+                    .tooltip(transfer_panel_tooltip(self.transfers_expanded))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_transfers(window, cx)))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .text_size(tokens::text(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(
+                                ui::transfer_icon()
+                                    .size(tokens::text(14.))
+                                    .text_color(c.muted_foreground),
+                            )
+                            .when(activity.active > 0, |row| row.child(activity.label()))
+                            .when(unread > 0, |row| {
+                                row.child(
+                                    ui::count_pill(theme, unread)
+                                        .bg(c.danger_soft)
+                                        .border_color(c.danger_border)
+                                        .text_color(c.danger),
                                 )
-                                .child(format!("{active_transfers} 项传输中"))
-                                .when_some(progress, |row, ratio| {
-                                    row.child(
-                                        div()
-                                            .w(px(40.))
-                                            .h(px(3.))
-                                            .rounded(px(3.))
-                                            .bg(c.border_strong)
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .rounded(px(3.))
-                                                    .bg(c.accent)
-                                                    .w(px(40. * ratio.clamp(0.0, 1.0))),
-                                            ),
-                                    )
-                                }),
-                        ),
-                )
-            })
-            .when_some(self.render_update_entry(cx), |bar, entry| bar.child(entry));
+                                .child(div().text_color(c.danger).child("需处理"))
+                            })
+                            .when_some(activity.progress(), |row, ratio| {
+                                row.child(
+                                    div()
+                                        .w(px(40.))
+                                        .h(px(3.))
+                                        .rounded(px(3.))
+                                        .bg(c.border_strong)
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .rounded(px(3.))
+                                                .bg(c.accent)
+                                                .w(px(40. * ratio.clamp(0.0, 1.0))),
+                                        ),
+                                )
+                            }),
+                    ),
+            );
 
         ui::window_drag_area(
             "content-topbar-drag",
@@ -270,19 +263,24 @@ impl WorkspaceView {
                 .h_full()
                 .items_center()
                 .gap(px(8.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     ui::database_icon()
                         .size(tokens::text(14.))
                         .text_color(c.faint_foreground),
                 )
                 .child(
-                    div().flex_1().max_w(px(420.)).min_w_0().child(
-                        gpui::Styled::h(Input::new(editor).small(), px(26.))
-                            .bg(c.ctrl_bg)
-                            .text_size(tokens::body())
-                            .border_color(c.input_border),
-                    ),
+                    div()
+                        .flex_1()
+                        .max_w(px(420.))
+                        .min_w_0()
+                        .debug_selector(|| "title-path-input".to_owned())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            gpui::Styled::h(Input::new(editor).small(), px(26.))
+                                .bg(c.ctrl_bg)
+                                .text_size(tokens::body())
+                                .border_color(c.input_border),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -312,7 +310,7 @@ impl WorkspaceView {
         }
     }
 
-    /// 无胶囊面包屑（§3.8）：`database` 图标 + Bucket 名 → `›` → 祖先段 → 当前段 → 复制。
+    /// 面包屑从 Bucket 开始，用 `›` 分隔路径，末尾提供复制按钮。
     ///
     /// 容器不拦鼠标（保留顶栏拖拽）；只有真正可点的段 / 复制按钮各自
     /// `on_mouse_down(stop_propagation)`。
@@ -512,9 +510,9 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// `…` 的折叠上级菜单（design.md §3.5：标题「折叠的上级目录」→ 祖先列表）。
+    /// `…` 菜单列出折叠的上级目录。
     ///
-    /// 不画底部教学条：菜单只放可执行项（Apple HIG Menus），提示文案留给规范文档。
+    /// 菜单仅保留可执行项，不在底部添加教学提示。
     fn render_breadcrumb_ancestors_menu(
         &self,
         theme: &Theme,
@@ -525,8 +523,7 @@ impl WorkspaceView {
             .child(ui::menu::header(theme, "折叠的上级目录"));
         for (ix, (label, prefix)) in hidden.into_iter().enumerate() {
             let target = prefix;
-            // 祖先目录图标必须是「文件夹蓝」，与对象列表目录图标同一色
-            // （design.md §3.5；走查 P2-4 发现这里曾渲染成灰色）。
+            // 祖先目录图标与对象列表使用同一种文件夹蓝。
             let folder_color = crate::theme::file_folder_color(theme.mode);
             let row = ui::menu::item_with_icon_color(
                 theme,
@@ -762,6 +759,165 @@ mod tests {
     #[gpui::test]
     fn click_stops_at_the_filter_wrapper(cx: &mut TestAppContext) {
         assert_eq!(ancestor_clicks(cx, true), 0);
+    }
+
+    fn with_titlebars(
+        cx: &mut TestAppContext,
+        check: impl FnOnce(&Entity<WorkspaceView>, &mut gpui::VisualTestContext),
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let data = tempfile::tempdir().unwrap();
+        let services =
+            Arc::new(AppServices::open_at(data.path().join("workspace.sqlite")).unwrap());
+        let view = cx.new(|cx| WorkspaceView::for_test(services, cx));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui_component::Root::new(view.clone(), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        check(&view, cx);
+    }
+
+    fn drag_across_redraw(
+        view: &Entity<WorkspaceView>,
+        cx: &mut gpui::VisualTestContext,
+        at: gpui::Point<Pixels>,
+    ) {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_mouse_move(
+            point(at.x + px(1.), at.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+    }
+
+    // GPUI 测试平台在 start_window_move 处发出此 panic。
+    // 只发送左键按下，以保证交给 AppKit 的是原始事件。
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn content_titlebar_starts_native_drag_on_the_original_press(cx: &mut TestAppContext) {
+        with_titlebars(cx, |_, cx| {
+            let button = cx.debug_bounds("title-transfers").unwrap();
+            let edge = point(
+                button.left() - px(24.),
+                px(tokens::CONTENT_TOPBAR_HEIGHT) - px(1.),
+            );
+            cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        });
+    }
+
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn sidebar_titlebar_starts_native_drag_on_the_original_press(cx: &mut TestAppContext) {
+        with_titlebars(cx, |_, cx| {
+            cx.simulate_mouse_down(
+                point(SIDEBAR_DEFAULT / 2., px(22.)),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn titlebar_second_press_uses_the_system_double_click_action(cx: &mut TestAppContext) {
+        with_titlebars(cx, |_, cx| {
+            let button = cx.debug_bounds("title-transfers").unwrap();
+            let at = point(button.left() - px(24.), button.center().y);
+            cx.simulate_event(MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count: 2,
+                modifiers: Modifiers::default(),
+                first_mouse: false,
+            });
+            // 测试窗口的系统双击动作会返回，启动原生拖动则会触发 panic。
+            cx.update(|_, cx| {
+                assert!(gpui_component::GlobalState::is_text_selection_suppressed(
+                    cx
+                ))
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn titlebar_does_not_take_a_press_from_the_file_list(cx: &mut TestAppContext) {
+        with_titlebars(cx, |_, cx| {
+            let button = cx.debug_bounds("title-transfers").unwrap();
+            let at = point(button.left() - px(24.), button.center().y);
+            let outside = point(at.x, px(180.));
+            cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        });
+    }
+
+    #[gpui::test]
+    fn titlebar_transfer_button_keeps_its_click_with_slight_motion(cx: &mut TestAppContext) {
+        with_titlebars(cx, |view, cx| {
+            let at = cx.debug_bounds("title-transfers").unwrap().center();
+            let initially_open = view.read_with(cx, |view, _| view.transfers_expanded);
+            drag_across_redraw(view, cx, at);
+            cx.simulate_mouse_up(
+                point(at.x + px(1.), at.y),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+            assert_ne!(
+                view.read_with(cx, |view, _| view.transfers_expanded),
+                initially_open
+            );
+        });
+    }
+
+    fn edit_path(view: &Entity<WorkspaceView>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.selected_bucket = Some("sample".into());
+                view.handle_focus_path(&FocusPath, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn titlebar_path_editor_keeps_mouse_selection(cx: &mut TestAppContext) {
+        with_titlebars(cx, |view, cx| {
+            edit_path(view, cx);
+            let at = cx.debug_bounds("title-path-input").unwrap().center();
+            drag_across_redraw(view, cx, at);
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            cx.simulate_input("assets/");
+            assert_eq!(
+                view.read_with(cx, |view, cx| view
+                    .path_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .to_string()),
+                "assets/"
+            );
+        });
+    }
+
+    #[gpui::test]
+    #[should_panic(expected = "not implemented")]
+    fn titlebar_blank_after_the_path_editor_still_drags(cx: &mut TestAppContext) {
+        with_titlebars(cx, |view, cx| {
+            edit_path(view, cx);
+            let input = cx.debug_bounds("title-path-input").unwrap();
+            let transfer = cx.debug_bounds("title-transfers").unwrap();
+            let at = point(transfer.left() - px(12.), transfer.center().y);
+            assert!(at.x > input.right());
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        });
     }
 
     #[test]

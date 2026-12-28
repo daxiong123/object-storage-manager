@@ -1,7 +1,7 @@
 //! 应用服务组装：AccountService（SQLite + Keychain）与 tokio 运行时的组装层。
 //!
-//! 为什么需要本层（agents.md §5「AppServices 组装」）：gpui 的执行器不提供
-//! tokio reactor，而 reqwest/hyper 的 async IO 需要 tokio 上下文。因此 provider
+//! GPUI 的执行器不提供 Tokio reactor，
+//! 而 reqwest/hyper 的异步 I/O 需要 Tokio 上下文。因此 provider
 //! 的异步调用统一由 [`AppServices`] 在**同步阻塞方法内部**用 `runtime.block_on`
 //! 驱动，UI 只需把整个调用丢进 gpui 后台线程（`background_executor().spawn`），
 //! 永不接触 provider、凭证与运行时细节。
@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+mod transfers;
 use crate::provider::BuiltProvider;
 use crate::updater::{
     self, PreparedUpdate, UPDATE_FEED_URL, UpdateCheck, UpdateError, UpdateManifest,
@@ -322,18 +323,75 @@ impl AppServices {
             .block_on(provider.download_object_to_file(bucket, key, dest, None))?)
     }
 
-    /// 上传本地文件到远端对象，返回上传字节数。
-    pub fn upload_object(
+    /// 新建目录。即使界面正在搜索或尚未翻到目标页，也要检查完整目录前缀。
+    pub fn create_folder(
         &self,
         account_id: &str,
         bucket: &str,
         key: &str,
-        source: &Path,
-    ) -> Result<u64, AppServicesError> {
+    ) -> Result<(), AppServicesError> {
+        let name = key
+            .strip_suffix('/')
+            .and_then(|path| path.rsplit('/').next());
+        if bucket.trim().is_empty() || name.is_none_or(|name| name.trim().is_empty()) {
+            return Err(StorageError::InvalidInput("请指定空间和以 / 结尾的目录名".into()).into());
+        }
+        if let Some(error) = object_storage_core::dot_segment_error(key) {
+            return Err(StorageError::InvalidInput(error).into());
+        }
         let (_, provider) = self.build_provider(account_id)?;
-        Ok(self
+        self.create_folder_with_provider(&provider, bucket, key)
+    }
+
+    fn create_folder_with_provider(
+        &self,
+        provider: &BuiltProvider,
+        bucket: &str,
+        key: &str,
+    ) -> Result<(), AppServicesError> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let page = self
             .runtime
-            .block_on(provider.upload_object_from_file(bucket, key, source, None))?)
+            .block_on(provider.list_objects(ListObjectsRequest {
+                prefix: Some(key.to_owned()),
+                limit: 1,
+                ..ListObjectsRequest::new(bucket)
+            }))?;
+        if !page.entries.is_empty() {
+            return Err(StorageError::InvalidInput(format!("目录已存在：{key}")).into());
+        }
+        if page.has_more() {
+            return Err(StorageError::InvalidResponse(
+                "无法确认目录是否已存在，请刷新后重试".into(),
+            )
+            .into());
+        }
+        // 排他创建并立即移除临时路径，让上传始终读取原句柄，结束后自动释放文件。
+        let tmp = std::env::temp_dir().join(format!("stratum-folder-{}", uuid::Uuid::new_v4()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| StorageError::Io(format!("创建临时空文件失败：{e}")))?;
+        std::fs::remove_file(&tmp).map_err(|e| {
+            StorageError::Io(format!(
+                "清理临时空文件失败：{e}（残留：{}）",
+                tmp.display()
+            ))
+        })?;
+        // 列举和提交之间可能出现同名对象，必须由云端在写入时再次保证键不存在。
+        self.runtime.block_on(provider.upload_open_file(
+            bucket,
+            key,
+            tokio::fs::File::from_std(file),
+            true,
+            None,
+            std::sync::Arc::new(|_| Ok(())),
+        ))?;
+        Ok(())
     }
 
     /// 删除远端对象。对象不存在由 provider 报错，不静默当成功。
@@ -361,8 +419,7 @@ impl AppServices {
             .block_on(provider.signed_get_url(bucket, key, ttl_secs))?)
     }
 
-    /// 复制对象（当前 Bucket 内）：下载到临时文件 → 上传到目标 key。
-    /// 上传失败时源对象保持不变；临时文件清理失败会进入错误信息，避免静默。
+    /// 复制与移动都要求目标不存在。列表预检查后远端仍可能出现同名对象。
     pub fn copy_object(
         &self,
         account_id: &str,
@@ -370,44 +427,9 @@ impl AppServices {
         source_key: &str,
         target_key: &str,
     ) -> Result<(), AppServicesError> {
-        if source_key == target_key {
-            return Err(StorageError::InvalidInput("目标路径与源路径相同".into()).into());
-        }
-        let (_, provider) = self.build_provider(account_id)?;
-        let tmp = std::env::temp_dir().join(format!(
-            "cloudstorage-copy-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-        ));
-        self.runtime
-            .block_on(provider.download_object_to_file(bucket, source_key, &tmp, None))?;
-        let upload_result = self
-            .runtime
-            .block_on(provider.upload_object_from_file(bucket, target_key, &tmp, None));
-        let cleanup = std::fs::remove_file(&tmp);
-        if let Err(error) = upload_result {
-            return Err(AppServicesError::Rename(format!(
-                "上传目标对象失败（源对象保留）：{error}；临时文件清理：{}",
-                match cleanup {
-                    Ok(()) => "已完成".to_string(),
-                    Err(e) => format!("失败 {e}（残留：{}）", tmp.display()),
-                }
-            )));
-        }
-        if let Err(e) = cleanup {
-            return Err(AppServicesError::Rename(format!(
-                "复制已完成，但临时文件清理失败：{e}（残留：{}）",
-                tmp.display()
-            )));
-        }
-        Ok(())
+        self.write_new_key(account_id, bucket, source_key, target_key, false)
     }
 
-    /// 移动对象（当前 Bucket 内）：复制成功后删除源对象。
-    /// 删除源失败时目标对象已生成，必须返回复合错误，不能静默。
     pub fn move_object(
         &self,
         account_id: &str,
@@ -415,25 +437,10 @@ impl AppServices {
         source_key: &str,
         target_key: &str,
     ) -> Result<(), AppServicesError> {
-        self.copy_object(account_id, bucket, source_key, target_key)?;
-        let (_, provider) = self.build_provider(account_id)?;
-        if let Err(error) = self
-            .runtime
-            .block_on(provider.delete_object(bucket, source_key))
-        {
-            return Err(AppServicesError::Rename(format!(
-                "目标对象已生成，但删除源对象失败（远端同时存在 {source_key} 与 {target_key}）：{error}"
-            )));
-        }
-        Ok(())
+        self.write_new_key(account_id, bucket, source_key, target_key, true)
     }
 
-    /// 远端重命名（云端无原子 rename）：下载到临时文件 → 上传新 key →
-    /// 删旧 key。失败语义：
-    /// - 下载/上传失败：旧对象完好，报错即止（不删旧）；
-    /// - 删旧失败：新对象已建成，报复合错误（不静默，用户可手动清理）。
-    ///
-    /// 临时文件名以进程 + 纳秒命名，落系统临时目录（非 Secret，可留痕）。
+    /// 云端改名只允许在同一目录内移动单个文件。
     pub fn rename_object(
         &self,
         account_id: &str,
@@ -444,43 +451,84 @@ impl AppServices {
         if old_key == new_key {
             return Err(StorageError::InvalidInput("新名称与原名称相同".into()).into());
         }
+        let split = |key: &str| key.rfind('/').map_or(0, |pos| pos + 1);
+        let old_dir = &old_key[..split(old_key)];
+        let (new_dir, name) = new_key.split_at(split(new_key));
+        if old_key.is_empty()
+            || old_key.ends_with('/')
+            || old_dir != new_dir
+            || name.trim().is_empty()
+            || matches!(name, "." | "..")
+        {
+            return Err(StorageError::InvalidInput("请在原目录内输入有效的文件名".into()).into());
+        }
+        self.move_object(account_id, bucket, old_key, new_key)
+    }
+
+    fn write_new_key(
+        &self,
+        account_id: &str,
+        bucket: &str,
+        source_key: &str,
+        target_key: &str,
+        remove_source: bool,
+    ) -> Result<(), AppServicesError> {
+        if source_key == target_key || source_key.is_empty() || target_key.is_empty() {
+            return Err(StorageError::InvalidInput("来源与目标必须是两个不同的对象".into()).into());
+        }
         let (_, provider) = self.build_provider(account_id)?;
-        let tmp = std::env::temp_dir().join(format!(
-            "cloudstorage-rename-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-        ));
+        self.write_new_key_with_provider(&provider, bucket, source_key, target_key, remove_source)
+    }
+
+    fn write_new_key_with_provider(
+        &self,
+        provider: &BuiltProvider,
+        bucket: &str,
+        source_key: &str,
+        target_key: &str,
+        remove_source: bool,
+    ) -> Result<(), AppServicesError> {
+        let tmp = std::env::temp_dir().join(format!("stratum-copy-{}", uuid::Uuid::new_v4()));
         self.runtime
-            .block_on(provider.download_object_to_file(bucket, old_key, &tmp, None))?;
-        let upload_result = self
-            .runtime
-            .block_on(provider.upload_object_from_file(bucket, new_key, &tmp, None));
-        if let Err(error) = upload_result {
-            let cleanup = std::fs::remove_file(&tmp);
+            .block_on(provider.download_object_to_file(bucket, source_key, &tmp, None))?;
+        let created = self.runtime.block_on(async {
+            let source = tokio::fs::File::open(&tmp)
+                .await
+                .map_err(|error| StorageError::Io(format!("打开临时文件失败：{error}")))?;
+            provider
+                .upload_open_file(
+                    bucket,
+                    target_key,
+                    source,
+                    true,
+                    None,
+                    std::sync::Arc::new(|_| Ok(())),
+                )
+                .await
+        });
+        let cleanup = std::fs::remove_file(&tmp);
+        if let Err(error) = created {
+            let leftovers = match cleanup {
+                Ok(()) => String::new(),
+                Err(e) => format!("；临时文件清理失败：{e}（残留：{}）", tmp.display()),
+            };
             return Err(AppServicesError::Rename(format!(
-                "上传新名称失败（旧对象保留）：{error}；临时文件清理：{}",
-                match cleanup {
-                    Ok(()) => "已完成".to_string(),
-                    Err(e) => format!("失败 {e}（残留：{}）", tmp.display()),
-                }
+                "无法创建「{target_key}」，源对象「{source_key}」已保留：{error}{leftovers}"
             )));
         }
-        let cleanup = std::fs::remove_file(&tmp);
         if let Err(e) = cleanup {
-            eprintln!(
-                "[rename] 临时文件清理失败（不影响结果）：{}：{e}",
+            return Err(AppServicesError::Rename(format!(
+                "目标「{target_key}」已创建，源对象「{source_key}」已保留。临时文件清理失败：{e}（残留：{}）",
                 tmp.display()
-            );
+            )));
         }
-        if let Err(error) = self
-            .runtime
-            .block_on(provider.delete_object(bucket, old_key))
+        if remove_source
+            && let Err(error) = self
+                .runtime
+                .block_on(provider.delete_object(bucket, source_key))
         {
             return Err(AppServicesError::Rename(format!(
-                "新对象已上传，但删除旧对象失败（远端同时存在 {old_key} 与 {new_key}）：{error}"
+                "目标「{target_key}」已创建，删除源对象「{source_key}」失败，请刷新后核对：{error}"
             )));
         }
         Ok(())
@@ -712,6 +760,7 @@ mod tests {
             state: "paused".into(),
             region: None,
             enqueued_at_millis: 1,
+            checkpoint: None,
         };
         services
             .replace_transfers(std::slice::from_ref(&item))
@@ -730,6 +779,7 @@ mod tests {
                 state: "queued".into(),
                 region: None,
                 enqueued_at_millis: 1,
+                checkpoint: None,
             }])
             .unwrap();
         services.clear_transfers().unwrap();
@@ -747,6 +797,174 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("新名称与原名称相同"), "实际 {err}");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rename_validates_leaf_and_parent_before_provider_access() {
+        let (db, dir) = temp_db("rename-directory");
+        let services = AppServices::open_at(&db).unwrap();
+        for invalid in ["a/", "a/ ", "a/.", "a/..", "a/sub/new", "b/file", "root"] {
+            let err = services
+                .rename_object("absent", "b", "a/file", invalid)
+                .unwrap_err();
+            assert!(err.to_string().contains("原目录"), "{invalid}: {err}");
+        }
+        drop(services);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // 走真实 OSS 客户端和本机监听器，不访问云端。操作返回后才结束监听，
+    // 让错误路径中多发的 PUT 或 DELETE 也会进入请求记录。
+    fn exercise_oss_write(
+        respond: impl Fn(&str, &[String], &mut dyn std::io::Read) -> (u16, &'static str)
+        + Send
+        + 'static,
+        operation: impl FnOnce(&BuiltProvider) -> Result<(), AppServicesError>,
+    ) -> (Result<(), AppServicesError>, Vec<String>) {
+        use object_storage_aliyun::{AliyunCredential, AliyunProvider};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let provider = BuiltProvider::Aliyun(
+            AliyunProvider::with_endpoint(
+                AliyunCredential::new("test-ak", "test-sk").unwrap(),
+                &format!("http://{addr}"),
+            )
+            .unwrap(),
+        );
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let mut input = BufReader::new(&socket);
+                let mut lines = input.by_ref().lines();
+                let Some(line) = lines.next() else {
+                    break;
+                };
+                let request = line.unwrap();
+                let headers: Vec<_> = lines
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .map(|line| line.to_ascii_lowercase())
+                    .collect();
+                let (status, body) = respond(&request, &headers, &mut input);
+                requests.push(request);
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} MOCK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ).unwrap();
+            }
+            requests
+        });
+        let result = operation(&provider);
+        drop(TcpStream::connect(addr).unwrap());
+        (result, server.join().unwrap())
+    }
+
+    #[test]
+    fn create_folder_rejects_invalid_names_before_loading_credentials() {
+        let app = AppServices::open_at(":memory:").unwrap();
+        for key in ["", "/", "file", "docs//", "docs/../", "docs/./sub/"] {
+            assert!(matches!(
+                app.create_folder("absent", "bucket", key),
+                Err(AppServicesError::Provider(StorageError::InvalidInput(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn create_folder_checks_the_entire_prefix_and_never_overwrites() {
+        const LIST: &str = "GET /bucket?encoding-type=url&max-keys=1&prefix=docs/archive/ HTTP/1.1";
+        const PUT: &str = "PUT /bucket/docs/archive/ HTTP/1.1";
+        const EMPTY: &str = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+        const CHILD: &str = "<ListBucketResult><Contents><Key>docs/archive/sub/a</Key><Size>1</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>";
+        const MARKER: &str = "<ListBucketResult><Contents><Key>docs/archive/</Key><Size>0</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>";
+        const EXISTING: &str = "<ListBucketResult><Contents><Key>docs/archive/</Key><Size>12</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>";
+        const INCOMPLETE: &str = "<ListBucketResult><IsTruncated>true</IsTruncated><NextMarker>next</NextMarker></ListBucketResult>";
+        let app = AppServices::open_at(":memory:").unwrap();
+        for (listing, put_status, error) in [
+            (CHILD, None, Some("目录已存在")),
+            (MARKER, None, Some("目录已存在")),
+            (EXISTING, None, Some("目录已存在")),
+            (INCOMPLETE, None, Some("无法确认目录")),
+            ("malformed", None, Some("响应解析失败")),
+            (EMPTY, Some(409), Some("409")),
+            (EMPTY, Some(200), None),
+        ] {
+            let (result, requests) = exercise_oss_write(
+                move |request, headers, _| match request {
+                    LIST => (200, listing),
+                    PUT => {
+                        assert!(headers.iter().any(|v| v == "x-oss-forbid-overwrite: true"));
+                        assert!(headers.iter().any(|v| v == "content-length: 0"));
+                        (put_status.expect("预检失败后禁止上传"), "")
+                    }
+                    _ => panic!("意外的 OSS 请求：{request}"),
+                },
+                |provider| app.create_folder_with_provider(provider, "bucket", "docs/archive/"),
+            );
+            let expected = if put_status.is_some() {
+                vec![LIST, PUT]
+            } else {
+                vec![LIST]
+            };
+            assert_eq!(requests, expected);
+            if let Some(message) = error {
+                let detail = result.unwrap_err().to_string();
+                assert!(detail.contains(message), "{detail}");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn rename_only_deletes_source_after_exclusive_oss_upload_succeeds() {
+        const GET: &str = "GET /bucket/docs/old.txt HTTP/1.1";
+        const PUT: &str = "PUT /bucket/docs/new.txt HTTP/1.1";
+        const DELETE: &str = "DELETE /bucket/docs/old.txt HTTP/1.1";
+        let app = AppServices::open_at(":memory:").unwrap();
+        for conflict in [true, false] {
+            let (result, requests) = exercise_oss_write(
+                move |request, headers, input| match request {
+                    GET => (200, "source"),
+                    PUT => {
+                        assert!(headers.iter().any(|v| v == "x-oss-forbid-overwrite: true"));
+                        assert!(headers.iter().any(|v| v == "content-length: 6"));
+                        let mut data = [0; 6];
+                        input.read_exact(&mut data).unwrap();
+                        assert_eq!(&data, b"source");
+                        if conflict {
+                            (409, "FileAlreadyExists")
+                        } else {
+                            (200, "")
+                        }
+                    }
+                    DELETE => (204, ""),
+                    _ => panic!("意外的 OSS 请求：{request}"),
+                },
+                |provider| {
+                    app.write_new_key_with_provider(
+                        provider,
+                        "bucket",
+                        "docs/old.txt",
+                        "docs/new.txt",
+                        true,
+                    )
+                },
+            );
+            if conflict {
+                assert_eq!(requests, [GET, PUT]);
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("409") && error.contains("已保留"), "{error}");
+            } else {
+                result.unwrap();
+                assert_eq!(requests, [GET, PUT, DELETE]);
+            }
+        }
     }
 
     /// 腾讯云地域会话缓存：列表阶段记下的地域要在**后续每次新建的 provider

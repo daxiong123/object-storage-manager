@@ -18,7 +18,7 @@
     <clipPath id="clipMid"><path d="M 480.27,388.36 Q 512.00,372.00 543.73,388.36 L 746.24,492.78 Q 768.00,504.00 746.24,515.22 L 543.73,619.64 Q 512.00,636.00 480.27,619.64 L 277.76,515.22 Q 256.00,504.00 277.76,492.78 Z"/></clipPath>
     <clipPath id="clipTop"><path d="M 480.27,260.36 Q 512.00,244.00 543.73,260.36 L 746.24,364.78 Q 768.00,376.00 746.24,387.22 L 543.73,491.64 Q 512.00,508.00 480.27,491.64 L 277.76,387.22 Q 256.00,376.00 277.76,364.78 Z"/></clipPath>
 
-    <!-- Dark macOS anodized space-graphite tile (aligned with design.md #1A1A1D / #232327) -->
+    <!-- Dark macOS anodized space-graphite tile -->
     <linearGradient id="bgDark" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#282931"/>
       <stop offset="52%" stop-color="#1A1B20"/>

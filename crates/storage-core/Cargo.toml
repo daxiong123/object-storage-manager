@@ -10,3 +10,9 @@ repository.workspace = true
 object-storage-domain = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+libc = "0.2"
+uuid = { workspace = true }
+serde = { workspace = true }
+reqwest = { workspace = true }
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+futures-util = { workspace = true }

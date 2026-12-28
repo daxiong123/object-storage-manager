@@ -43,7 +43,7 @@ pub enum PersistenceError {
     SettingsParse { path: PathBuf, message: String },
 }
 
-/// 建表语句。红线：**没有 Secret 列**（Secret 在 macOS Keychain，spec §18）
+/// 账号表只保存元数据。Secret 保存在 macOS Keychain。
 const SQL_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS accounts (
     id                TEXT PRIMARY KEY,
@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS transfers (
     display_name        TEXT NOT NULL,
     state               TEXT NOT NULL CHECK (state IN ('queued', 'paused')),
     region              TEXT,
-    enqueued_at_millis  INTEGER NOT NULL
+    enqueued_at_millis  INTEGER NOT NULL,
+    checkpoint          TEXT
 );
 ";
 
@@ -170,6 +171,8 @@ fn materialize(raw: RawAccount) -> Result<Account, PersistenceError> {
 pub struct AccountRepository {
     /// 同 crate 内 transfers 模块共用连接（不对外暴露）
     pub(crate) conn: Connection,
+    /// 同一进程内，清除成功项之前结算的迟到写入不应复活历史。
+    pub(crate) cleared_through: std::cell::Cell<i64>,
 }
 
 impl AccountRepository {
@@ -186,8 +189,11 @@ impl AccountRepository {
             })?;
         migrate_accounts_allow_tencent(&conn)?;
         crate::transfers::migrate_transfers_allow_upload(&conn)?;
-        crate::transfers::migrate_transfers_add_region(&conn)?;
-        Ok(Self { conn })
+        crate::transfers::migrate_transfer_metadata(&conn)?;
+        Ok(Self {
+            conn,
+            cleared_through: std::cell::Cell::new(-1),
+        })
     }
 
     /// 内存库（测试用）
@@ -202,8 +208,11 @@ impl AccountRepository {
             })?;
         migrate_accounts_allow_tencent(&conn)?;
         crate::transfers::migrate_transfers_allow_upload(&conn)?;
-        crate::transfers::migrate_transfers_add_region(&conn)?;
-        Ok(Self { conn })
+        crate::transfers::migrate_transfer_metadata(&conn)?;
+        Ok(Self {
+            conn,
+            cleared_through: std::cell::Cell::new(-1),
+        })
     }
 
     pub fn insert(&self, account: &Account) -> Result<(), PersistenceError> {
@@ -362,8 +371,8 @@ pub fn default_data_dir() -> Result<PathBuf, PersistenceError> {
     resolve_data_dir(&base)
 }
 
-/// 默认数据库路径：`~/Library/Application Support/Stratum/database.sqlite`
-///（spec §58；目录不存在则创建）
+/// 默认数据库位于 `~/Library/Application Support/Stratum/database.sqlite`。
+/// 应用目录不存在时由 `default_data_dir` 创建。
 pub fn default_db_path() -> Result<PathBuf, PersistenceError> {
     Ok(default_data_dir()?.join("database.sqlite"))
 }

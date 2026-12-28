@@ -1,3 +1,1 @@
-//! small shared utilities
-//!
-//! TODO: 按 agents.md 的职责边界逐步实现。
+//! 跨模块通用工具的预留位置。
