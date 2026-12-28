@@ -21,18 +21,25 @@
 ## 自动更新
 
 1. [更新检查](../../crates/ui/src/workspace/update.rs)在打包应用启动 5 秒后首次运行，之后每 30 分钟检查。`update_unavailable_reason` 排除非 `.app` 的开发运行。未公证的 ad-hoc 应用仍可检查更新。
-2. [更新器](../../crates/app/src/updater.rs)通过 GitHub Releases 的 `releases/latest/download/latest.json` 获取版本，按仓库、版本标签和资产名构造下载地址。后台下载后校验大小、SHA-256、`codesign --verify`、Bundle ID `io.stratum.app` 和版本号。失败必须拒绝安装并允许重新检查。当前校验不要求 Developer ID、TeamIdentifier 或公证。
+2. [更新器](../../crates/app/src/updater.rs)通过 GitHub Releases 的 `releases/latest/download/latest.json` 获取版本，按仓库、版本标签和资产名构造下载地址。后台下载后校验大小、SHA-256、`codesign --verify`、Bundle ID `io.stratum.app` 和版本号。失败必须拒绝安装并允许重新检查。当前校验不要求 Developer ID、TeamIdentifier 或公证。`latest.json` 带 `minimum_system_version` 时，系统版本不足返回不兼容，不进入下载。候选版与正式版使用同一短版本，因此还需核对完整版本和构建号。旧包没有完整版本字段时，只接受短版本等于清单版本的稳定版，若有构建号也须相同。
 3. [更新表单](../../crates/ui/src/workspace/update/dialog.rs)只允许已校验且仍匹配目标版本的包进入安装。有未上传草稿时可取消或返回编辑器，处理后需重新发起安装。保存队列失败不得退出。原进程退出后由外部 helper 替换 `.app` 并重启。安装排查先看 `~/Library/Logs/Stratum/updater.log` 和 `~/Library/Caches/io.stratum.app/updates/`。
 
 ## 更新日志和外链
 
 [版本说明](../../crates/app/src/release_notes.rs)与安装资格分开。请求固定仓库的对应 `v{version}`，拒绝跳转、错版、草稿、空正文和过大响应。[正文显示](../../crates/ui/src/workspace/update/notes.rs)只渲染受支持的静态内容，禁止执行 HTML、加载外部图片或使用正文指定安装或按钮地址。
 
-获取失败时标明原因，只能读相同版本的缓存。1.0.0 另有[同版内置副本](../../crates/app/src/release-v1.0.0.md)。其他版本无同版内容就提示不可用。弹层的“完整更新日志”直达对应标签页。安装标记与实际运行版本匹配才消费一次，“查看本版更新”直达已安装版本的 GitHub Release。
+公开版本获取失败时标明原因，只能读同版缓存。1.0.0 另有[同版内置副本](../../crates/app/src/release-v1.0.0.md)。弹层的“完整更新日志”和安装后的“查看本版更新”直达对应 GitHub 标签页。安装标记与实际运行版本匹配才消费一次。
+
+本地 1.1.0-rc.1 直接读取[随包说明](../../crates/app/src/release-v1.1.0-rc.1.md)，不请求未发布的 Release。“查看本版更新”打开本地面板，面板不显示 GitHub 外链。候选版说明不能给其他版本使用。
 
 ## 打包与发布
 
-版本取自 [Cargo.toml](../../Cargo.toml) 的 `workspace.package.version`。[打包脚本](../../scripts/build-app.sh)组装 [Info.plist](../../scripts/Info.plist.in)、图标和签名，生成 `dist/Stratum.app`、`dist/Stratum-v<版本>-macos-arm64.zip`、`dist/latest.json` 并输出校验值。[Homebrew Cask](../../Casks/stratum.rb)的版本、URL、文件名和摘要要与实际产物一致。当前默认 ad-hoc，正式 Developer ID 签名、公证与 Staple 需独立验收。
+[打包脚本](../../scripts/build-app.sh)读取 [Cargo.toml](../../Cargo.toml) 中的工作区版本，组装 [Info.plist](../../scripts/Info.plist.in)、图标和签名。完整版本写入 `StratumVersion`，短版本写入 `CFBundleShortVersionString`，构建号写入 `CFBundleVersion`。
+
+- 正式版 `x.y.z` 的三个版本字段相同。脚本生成 `dist/Stratum.app`、`dist/Stratum-v<版本>-macos-arm64.zip` 和 `dist/latest.json`。[Homebrew Cask](../../Casks/stratum.rb) 的版本、URL、文件名和摘要要与正式产物一致。
+- 本地候选版 `x.y.z-rc.N` 的序号为 1–255。例如 1.1.0-rc.1 的短版本为 1.1.0，构建号为 1.1.0fc1。产物写入 `dist/rc/1.1.0-rc.1/`，`rc.json` 仅供[验收](../qa/1.1.0-rc.1.md)校验，不上传到自动更新渠道。
+
+当前默认 ad-hoc，正式 Developer ID 签名、公证与 Staple 需独立验收。
 
 ## 验证
 

@@ -13,6 +13,7 @@
 # 产物：
 #   dist/Stratum-v{version}-macos-{arch}.zip
 #   dist/latest.json                       （自动更新清单，随 zip 一起上传 GitHub Release）
+#   本地候选版只写入 dist/rc/{version}/，校验清单为 rc.json，不用于自动更新。
 # 脚本会打印该 zip 的 sha256，供 Homebrew cask / latest.json 使用。
 set -euo pipefail
 
@@ -34,8 +35,22 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-if [[ ! "$VERSION" =~ ^[0-9A-Za-z.+-]+$ ]]; then
-  echo "错误：版本号含非法字符：$VERSION" >&2
+DIST_DIR="dist"
+MANIFEST_NAME="latest.json"
+SHORT_VERSION="$VERSION"
+BUILD_VERSION="$VERSION"
+if [[ "$VERSION" =~ ^([0-9]+[.][0-9]+[.][0-9]+)-rc[.]([1-9][0-9]{0,2})$ ]]; then
+  SHORT_VERSION="${BASH_REMATCH[1]}"
+  RC_NUMBER="${BASH_REMATCH[2]}"
+  if (( RC_NUMBER > 255 )); then
+    echo "错误：候选版序号必须在 1 到 255 之间" >&2
+    exit 1
+  fi
+  BUILD_VERSION="${SHORT_VERSION}fc${RC_NUMBER}"
+  DIST_DIR="dist/rc/$VERSION"
+  MANIFEST_NAME="rc.json"
+elif [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+  echo "错误：打包仅支持 x.y.z 或 x.y.z-rc.N，实际为 $VERSION" >&2
   exit 1
 fi
 
@@ -46,7 +61,6 @@ case "${1:-}" in
   *) echo "未知参数：${1:-}（支持 --rebuild / --no-build）" >&2; exit 1 ;;
 esac
 
-DIST_DIR="dist"
 APP_BUNDLE="$DIST_DIR/Stratum.app"
 # 资产名带 `v`：Homebrew cask 的 URL 用的是 `Stratum-v#{version}-...`，
 # 三者（脚本产物 / release 资产 / cask URL）必须同名，否则 cask 会指向不存在的文件。
@@ -58,15 +72,15 @@ echo "==> 目标 : $ZIP_FILE"
 
 # 1. 构建 release 二进制
 if [[ "$BUILD" == "1" ]]; then
-  echo "==> cargo build --release -p $CRATE"
-  cargo build --release -p "$CRATE"
+  echo "==> cargo build --release --locked -p $CRATE"
+  cargo build --release --locked -p "$CRATE"
 else
   echo "==> 跳过构建，使用现有 target/release/$BIN_NAME"
 fi
 
 BIN="target/release/$BIN_NAME"
 if [[ ! -x "$BIN" ]]; then
-  echo "错误：找不到 $BIN，请先构建" >&2
+  echo "错误：找不到 ${BIN}，请先构建" >&2
   exit 1
 fi
 
@@ -150,9 +164,13 @@ else
   iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
-# 4. Info.plist 与 PkgInfo（模板中 __VERSION__ 替换为实际版本）
+# 4. macOS 版本号与候选构建号分开写入，保留完整的语义版本。
 echo "==> 写入 Info.plist / PkgInfo"
-sed "s/__VERSION__/$VERSION/g" scripts/Info.plist.in > "$APP_BUNDLE/Contents/Info.plist"
+sed -e "s/__VERSION__/$VERSION/g" \
+    -e "s/__SHORT_VERSION__/$SHORT_VERSION/g" \
+    -e "s/__BUILD_VERSION__/$BUILD_VERSION/g" \
+    scripts/Info.plist.in > "$APP_BUNDLE/Contents/Info.plist"
+plutil -lint "$APP_BUNDLE/Contents/Info.plist"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 # 5. 代码签名（默认 ad-hoc；正式发布用 CODESIGN_IDENTITY 走 Developer ID）
@@ -162,7 +180,7 @@ if [[ "$SIGN_IDENTITY" == "-" ]]; then
   echo "==> 代码签名（ad-hoc）"
   SIGN_ARGS=(--force --deep --sign -)
 else
-  echo "==> 代码签名（$SIGN_IDENTITY）"
+  echo "==> 代码签名（${SIGN_IDENTITY}）"
   SIGN_ARGS=(--force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY")
 fi
 # 签名失败必须中止：否则会产出一个签名损坏的 zip，并打印一个能被贴进 Cask 的 sha256
@@ -177,7 +195,7 @@ if [[ -n "$NOTARY_PROFILE" ]]; then
     echo "错误：NOTARY_PROFILE 需要同时设置 CODESIGN_IDENTITY" >&2
     exit 1
   fi
-  echo "==> 公证（notarytool profile: $NOTARY_PROFILE）"
+  echo "==> 公证（notarytool profile: ${NOTARY_PROFILE}）"
   NOTARY_DIR="$(mktemp -d)"
   NOTARY_ZIP="$NOTARY_DIR/notary.zip"
   ditto -c -k --keepParent "$APP_BUNDLE" "$NOTARY_ZIP"
@@ -217,13 +235,12 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
     exit 1
   fi
 fi
-plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null && echo "  Info.plist 校验 OK"
 find "$APP_BUNDLE" -type f | sed 's/^/    /'
 
-# 8. 生成自动更新清单 latest.json（与 zip 一起上传到 GitHub Release）
+# 8. 正式更新清单与本地候选版的校验清单分开存放
 SHA256="$(shasum -a 256 "$ZIP_FILE" | awk '{print $1}')"
 SIZE="$(stat -f%z "$ZIP_FILE")"
-MANIFEST_FILE="$DIST_DIR/latest.json"
+MANIFEST_FILE="$DIST_DIR/$MANIFEST_NAME"
 cat > "$MANIFEST_FILE" <<EOF
 {
   "version": "$VERSION",
@@ -238,4 +255,4 @@ echo
 echo "==> 产物: $ZIP_FILE"
 echo "==> 大小: $(du -h "$ZIP_FILE" | cut -f1)"
 echo "==> sha256: $SHA256"
-echo "==> 更新清单: $MANIFEST_FILE"
+echo "==> 校验清单: $MANIFEST_FILE"

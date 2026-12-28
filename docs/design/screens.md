@@ -181,6 +181,7 @@ Tab 在面板内循环。再次点入口、点关闭、Esc 或点外部可收起
 | 场景 | 预期结果 |
 | --- | --- |
 | [本版本更新内容](components.html?scene=release#main-window) | 已是最新版时仍可查看本版说明。帮助菜单与通用设置均可再次打开 |
+| 本地候选版 | 尚未公开发布的本版说明从包内读取，省略不存在的 GitHub 链接。查看已发布的目标版本仍使用该版本的 GitHub 页面 |
 | [安装前](components.html?scene=install#main-window) | 「查看更新」打开窗口附属的更新说明，显示版本变化与目标版本的 GitHub Release 正文，保留标题、列表和代码格式。只有正文滚动，传输警告、校验结果和操作区固定。点「完整更新日志」在默认浏览器直达待安装版本标签页 |
 | [说明缺失](components.html?scene=nonotes#main-window) | 获取失败说明原因，只可使用同版副本。仍无正文时明确提示不可用并保留 GitHub 入口，不能拿其他版本内容代替 |
 | [校验失败](components.html?scene=badpackage#main-window) · [保存队列失败](components.html?scene=installfail#main-window) | 安装包校验失败或失效时禁止安装，允许重新检查。「稍后」保留已验包。「立即重启并安装」复核队列与草稿，失败留在当前版本并说明原因 |

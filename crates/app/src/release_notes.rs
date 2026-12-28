@@ -18,6 +18,14 @@ const MAX_BYTES: usize = 1024 * 1024;
 const BUNDLED: &str = include_str!("release-v1.0.0.md");
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 
+/// 仅供本地验收的构建没有公开 Release，不能将它的正文复用到正式版。
+pub fn local_candidate_notes(version: &str) -> Option<&'static str> {
+    match version {
+        "1.1.0-rc.1" => Some(include_str!("release-v1.1.0-rc.1.md")),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseNotes {
     pub body: String,
@@ -218,6 +226,12 @@ impl AppServices {
     /// GPUI 后台线程调用。固定 GitHub API host 和仓库，绝不访问清单或正文给出的地址。
     pub fn release_notes(&self, version: &str) -> Result<ReleaseNotes, String> {
         validate(version)?;
+        if let Some(body) = local_candidate_notes(version) {
+            return Ok(ReleaseNotes {
+                body: body.to_owned(),
+                offline_reason: None,
+            });
+        }
         let root = dirs::cache_dir()
             .ok_or("无法定位更新说明缓存目录")?
             .join("io.stratum.app/release-notes");
@@ -300,6 +314,17 @@ mod tests {
             "body":body,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn local_candidate_has_exact_notes_without_a_public_release() {
+        let services = AppServices::open_at(":memory:").unwrap();
+        let notes = services.release_notes("1.1.0-rc.1").unwrap();
+        assert!(notes.body.starts_with("## Stratum v1.1.0-rc.1\n"));
+        assert!(notes.offline_reason.is_none());
+        for other in ["1.0.0", "1.1.0", "1.1.0-rc.2"] {
+            assert!(local_candidate_notes(other).is_none());
+        }
     }
 
     #[test]

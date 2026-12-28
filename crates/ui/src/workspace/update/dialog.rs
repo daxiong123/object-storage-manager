@@ -69,6 +69,10 @@ fn target(mode: Mode, state: &UpdateState) -> Option<&str> {
     }
 }
 
+fn github_target(version: &str) -> bool {
+    release_notes::local_candidate_notes(version).is_none()
+}
+
 impl WorkspaceView {
     pub(super) fn check_installed_version(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -329,10 +333,18 @@ impl WorkspaceView {
             )
             .child(
                 ui::btn_secondary_sm(cx, "installed-notes", "查看本版更新")
-                    .tooltip("在 GitHub 打开已安装版本")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_release_url(APP_VERSION, cx);
+                    .tooltip(if github_target(APP_VERSION) {
+                        "在 GitHub 打开已安装版本"
+                    } else {
+                        "查看本地候选版说明"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.release.installed = false;
+                        if github_target(APP_VERSION) {
+                            this.open_release_url(APP_VERSION, cx);
+                        } else {
+                            this.show_current_release(window, cx);
+                        }
                         cx.notify();
                     })),
             )
@@ -432,7 +444,7 @@ impl WorkspaceView {
                     .text_color(c.muted_foreground)
                     .child(Spinner::new().with_size(Size::Small))
                     .child(if self.release.loading {
-                        "正在读取 GitHub 更新说明…"
+                        "正在读取更新说明…"
                     } else {
                         "完成后可以在标题栏查看结果。"
                     }),
@@ -535,7 +547,7 @@ impl WorkspaceView {
             .border_t_1()
             .border_color(c.border)
             .flex_shrink_0();
-        if let Some(version) = current.map(str::to_owned) {
+        if let Some(version) = current.filter(|v| github_target(v)).map(str::to_owned) {
             let link = if mode == Mode::Migration {
                 "下载 Stratum ↗"
             } else {
@@ -643,6 +655,9 @@ mod tests {
 
     #[test]
     fn github_destinations_distinguish_installed_and_prepared_versions() {
+        assert!(!github_target("1.1.0-rc.1"));
+        assert!(github_target("1.1.0"));
+        assert!(github_target("1.0.0"));
         let state = UpdateState::Ready {
             version: "2.3.4".into(),
             prepared: PreparedUpdate {

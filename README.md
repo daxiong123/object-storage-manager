@@ -7,11 +7,11 @@
 | | |
 |---|---|
 | 平台 | macOS 14 (Sonoma) 及以上，Apple Silicon (arm64) |
-| 当前版本 | 1.0.0 |
+| 版本 | 稳定版 1.0.0 · 本地候选版 1.1.0-rc.1 |
 | 支持的服务商 | 七牛 Kodo、阿里云 OSS、腾讯云 COS |
 | 技术栈 | Rust 2024（stable ≥ 1.100） · GPUI 0.3.0 (`gpui` + `gpui_platform`) · gpui-component 1.1.0 · gpui-kit-assets 1.1.0 · Tokio · reqwest + rustls · SQLite |
 
-> 当前发布基线为 1.0.0。以下功能按此工作树说明，传输通知、文件夹下载、草稿保护、双指缩放与应用内更新日志将在后续版本提供。
+> 1.1.0 已冻结功能，正在进行[本地 RC 验收](docs/qa/1.1.0-rc.1.md)。下文描述当前工作树，新增功能见[候选版更新说明](crates/app/src/release-v1.1.0-rc.1.md)。GitHub Releases 和 Homebrew 仍提供 1.0.0。
 
 ## 安装
 
@@ -253,6 +253,8 @@ OSM_PREVIEW_VIEW=search cargo run -p object-storage-desktop --example view_previ
 ```
 
 ## 打包与发布
+
+本地候选版输出到 `dist/rc/<版本>/`，包含应用、ZIP 和仅供核对的 `rc.json`。不要将候选包上传到正式更新渠道。下文中的 `dist/latest.json` 和 Homebrew 流程仅适用于正式版。
 
 ```bash
 ./scripts/build-app.sh              # release 构建 + 打包

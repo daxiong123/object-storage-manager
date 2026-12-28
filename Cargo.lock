@@ -4537,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-aliyun"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "hmac 0.12.1",
@@ -4551,7 +4551,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-app"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "dirs",
  "futures-util",
@@ -4577,11 +4577,11 @@ dependencies = [
 
 [[package]]
 name = "object-storage-common"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 
 [[package]]
 name = "object-storage-core"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "futures-util",
  "icu_normalizer",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-desktop"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "anyhow",
  "gpui",
@@ -4611,11 +4611,11 @@ dependencies = [
 
 [[package]]
 name = "object-storage-domain"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 
 [[package]]
 name = "object-storage-macos"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "block",
  "block2 0.6.2",
@@ -4633,7 +4633,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-persistence"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "dirs",
  "object-storage-domain",
@@ -4645,11 +4645,11 @@ dependencies = [
 
 [[package]]
 name = "object-storage-preview"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 
 [[package]]
 name = "object-storage-qiniu"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "hmac 0.12.1",
@@ -4664,7 +4664,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-tencent"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "hmac 0.12.1",
  "object-storage-core",
@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-transfer"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "object-storage-core",
  "object-storage-domain",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-ui"
-version = "1.0.0"
+version = "1.1.0-rc.1"
 dependencies = [
  "chrono",
  "futures-channel",
