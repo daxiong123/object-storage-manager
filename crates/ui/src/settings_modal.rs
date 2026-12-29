@@ -1,35 +1,29 @@
-//! 设置窗口（⌘,）。自建 overlay，设计稿 09：880px 卡片，左侧分组导航
-//! （196px）+ 右侧分页内容（FieldRow 两栏字段行：180px 标签列 + 控件）。
-//!
-//! 保存 = 校验 → 写 `settings.json`（`Settings::save`，Fail Fast）→
-//! 回调 WorkspaceView 应用到运行时字段。保存中禁止关闭（同 AccountModal）。
-//! 弹层规范（agents.md）：Esc / 遮罩 / 标题栏 ✕ 三路关闭，busy 中由 close 拒绝；
-//! 卡片阻断冒泡；footer「关闭在左、保存在右」。
+//! 设置窗口在所有分组间共用一份草稿，只有成功保存后才把新配置交给工作区。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled, Window,
-    div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, PromptButton, PromptLevel, Render,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, ThemeMode,
-    button::Button, button::ButtonVariants as _, h_flex, input::Input, input::InputState,
-    input::NumberInput, input::NumberInputEvent, input::StepAction, select::Select,
+    button::Button, button::ButtonCustomVariant, button::ButtonVariants as _, h_flex, input::Input,
+    input::InputEvent, input::InputState, input::MaskPattern, input::NumberInput,
+    input::NumberInputEvent, input::NumberStep, input::StepAction, select::Select,
     select::SelectEvent, select::SelectState, v_flex,
 };
 
 use object_storage_persistence::{
-    AppearanceMode, CODE_FONT_SIZE_DEFAULT, Settings, TRANSFER_CONCURRENCY_DEFAULT,
+    AppearanceMode, CODE_FONT_SIZE_DEFAULT, Settings, SettingsField, TRANSFER_CONCURRENCY_DEFAULT,
+    TransferNotifications,
 };
 
-use crate::actions::DismissModal;
+use crate::actions::{CloseWindow, DismissModal, OpenSettings, SaveSettings};
 use crate::tokens;
 use crate::ui;
-use crate::ui::overlay;
 
 fn optional_text(value: String) -> Option<String> {
     let trimmed = value.trim();
@@ -40,19 +34,86 @@ fn optional_text(value: String) -> Option<String> {
     }
 }
 
-fn parse_u64_field(value: &str, message: &str) -> Result<u64, String> {
-    value.trim().parse::<u64>().map_err(|_| message.to_string())
+fn parse_field<T: std::str::FromStr>(
+    field: SettingsField,
+    value: &str,
+    message: &str,
+) -> Result<T, (SettingsField, String)> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| (field, message.to_owned()))
 }
 
-fn parse_u32_field(value: &str, message: &str) -> Result<u32, String> {
-    value.trim().parse::<u32>().map_err(|_| message.to_string())
+const UI_FONT_SCALE_PERCENT_MIN: f64 = 85.0;
+const UI_FONT_SCALE_PERCENT_MAX: f64 = 140.0;
+const UI_FONT_SCALE_PERCENT_LABEL: &str = "界面字号缩放（百分比）";
+const UI_FONT_SCALE_PERCENT_ERROR: &str = "界面字号缩放必须是 85% 到 140% 之间的百分比数字";
+
+fn ui_font_scale_percent_error() -> (SettingsField, String) {
+    (
+        SettingsField::UiFontScale,
+        UI_FONT_SCALE_PERCENT_ERROR.to_owned(),
+    )
 }
 
-fn parse_f32_field(value: &str, message: &str) -> Result<f32, String> {
-    value.trim().parse::<f32>().map_err(|_| message.to_string())
+/// 将 f32 倍率格式化为不丢失原始精度的百分比文本。
+fn format_ui_font_scale_percent(scale: f32) -> String {
+    let percent = f64::from(scale) * 100.0;
+    for decimals in 0..=6 {
+        let text = format!("{percent:.decimals$}");
+        if let Ok(parsed) = text.parse::<f64>()
+            && (parsed / 100.0) as f32 == scale
+        {
+            return text;
+        }
+    }
+    format!("{percent:.6}")
 }
 
-/// 设置导航分组（左侧栏），按展示顺序。
+/// 解析百分比数字（允许尾部 ASCII `%`），返回百分比原值。
+fn parse_ui_font_scale_percent(value: &str) -> Result<f64, (SettingsField, String)> {
+    let trimmed = value.trim();
+    let numeric = trimmed.strip_suffix('%').map_or(trimmed, str::trim_end);
+    let percent = numeric
+        .parse::<f64>()
+        .map_err(|_| ui_font_scale_percent_error())?;
+    if !percent.is_finite()
+        || !(UI_FONT_SCALE_PERCENT_MIN..=UI_FONT_SCALE_PERCENT_MAX).contains(&percent)
+    {
+        return Err(ui_font_scale_percent_error());
+    }
+    Ok(percent)
+}
+
+/// 将百分比输入换算为 settings.json 使用的 f32 倍率。
+fn parse_ui_font_scale(value: &str) -> Result<f32, (SettingsField, String)> {
+    let percent = parse_ui_font_scale_percent(value)?;
+    let scale = (percent / 100.0) as f32;
+    if !scale.is_finite() || !(0.85..=1.40).contains(&scale) {
+        return Err(ui_font_scale_percent_error());
+    }
+    Ok(scale)
+}
+
+/// 单步 1 个百分点并限制在 85–140；无效输入保持原值并返回错误。
+fn step_ui_font_scale_percent(
+    value: &str,
+    action: StepAction,
+) -> Result<Option<String>, (SettingsField, String)> {
+    let current = parse_ui_font_scale_percent(value)?;
+    let next = match action {
+        StepAction::Increment => (current + 1.0).min(UI_FONT_SCALE_PERCENT_MAX),
+        StepAction::Decrement => (current - 1.0).max(UI_FONT_SCALE_PERCENT_MIN),
+    };
+    if next == current {
+        Ok(None)
+    } else {
+        Ok(Some(next.to_string()))
+    }
+}
+
+/// 顶部工具栏的固定分组。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     General,
@@ -62,7 +123,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::General => "通用",
             Self::Appearance => "外观",
@@ -71,21 +132,31 @@ impl SettingsSection {
         }
     }
 
-    fn description(self) -> &'static str {
-        match self {
-            Self::General => "签名链接与剪贴板行为。",
-            Self::Appearance => "主题模式、界面字体与字号缩放。",
-            Self::CodeFont => "代码与技术字段使用的等宽字体。",
-            Self::Transfer => "传输队列并发与默认下载目录。",
-        }
+    pub fn window_size(self) -> gpui::Size<gpui::Pixels> {
+        let height = match self {
+            Self::General => 486.,
+            Self::Appearance => 418.,
+            Self::CodeFont => 358.,
+            Self::Transfer => 602.,
+        };
+        gpui::size(
+            tokens::text(566.).max(px(540.)),
+            (tokens::text(height) + SETTINGS_TITLEBAR_HEIGHT).min(px(690.)),
+        )
     }
 
     fn icon(self) -> Icon {
         match self {
-            Self::General => Icon::new(IconName::Settings),
-            Self::Appearance => Icon::new(IconName::Palette),
-            Self::CodeFont => Icon::new(IconName::ALargeSmall),
-            // 传输统一用 Lucide `arrow-up-down`（与侧栏 / 顶栏胶囊同一字形）。
+            Self::General => Icon::default().data(include_bytes!(
+                "../assets/icons/lucide-sliders-vertical.svg"
+            )),
+            Self::Appearance => {
+                Icon::default().data(include_bytes!("../assets/icons/lucide-sun.svg"))
+            }
+            Self::CodeFont => {
+                Icon::default().data(include_bytes!("../assets/icons/lucide-code.svg"))
+            }
+            // 传输统一用 Lucide `arrow-up-down`（与标题栏入口同一字形）。
             Self::Transfer => crate::ui::transfer_icon(),
         }
     }
@@ -98,12 +169,31 @@ impl SettingsSection {
     ];
 }
 
-/// 设置保存成功后由 WorkspaceView 回收的载荷。
+/// 工作区负责系统跳转和更新检查。这些命令不得提交窗口内的草稿。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsCommand {
+    NotificationSettings,
+    CheckUpdate,
+    ReleaseNotes,
+    Migration,
+}
+
+/// 独立设置窗口的根视图。
 pub struct SettingsModal {
     initial: Settings,
     ttl: Entity<InputState>,
     clipboard: Entity<InputState>,
     appearance_mode: AppearanceMode,
+    /// 传输通知偏好（草稿；随「保存」落盘）。
+    transfer_notifications: TransferNotifications,
+    /// 传输面板内一次性通知引导是否已处理/忽略（主动选择模式时置 true）。
+    notification_offer_dismissed: bool,
+    /// 系统通知授权状态展示文案（由 WorkspaceView 经 `set_notification_status` 写入）。
+    notification_status: String,
+    /// 系统通知授权被拒/关闭：展示「打开系统设置…」入口。
+    notification_blocked: bool,
+    /// 待 WorkspaceView 消费的命令（观察者 `take_command` 取走）。
+    pending_command: Option<SettingsCommand>,
     /// 界面字体下拉（含自定义字体名；None 选项 = 系统默认）
     ui_font_select: Entity<SelectState<Vec<FontOption>>>,
     ui_font_scale: Entity<InputState>,
@@ -113,7 +203,7 @@ pub struct SettingsModal {
     transfer_concurrency: Entity<InputState>,
     max_upload_size_mb: Entity<InputState>,
     default_download_dir: Option<PathBuf>,
-    /// 左侧导航当前分组
+    /// 当前工具栏分组
     active_section: SettingsSection,
     /// 保存请求已发出、后台任务未返回
     saving: bool,
@@ -122,12 +212,14 @@ pub struct SettingsModal {
     saved_note: Option<String>,
     /// 待 WorkspaceView 应用的新设置（观察者 take_saved 取走）
     pending_saved: Option<(Settings, bool)>,
-    /// 已取消（WorkspaceView 据此丢弃本实体并归还焦点）
+    /// 已确认关闭，交由工作区移除窗口。
     closed: bool,
     /// 保存时的目标路径（后台任务要用；从 load 时的路径推导）
     settings_path: PathBuf,
-    /// 直接保存（进程内设置，不做线程切换也能工作；保留 Arc 以对齐模态模式）
-    _services: Arc<()>,
+    focus: FocusHandle,
+    directory_focus: FocusHandle,
+    closing: bool,
+    foreground: bool,
 }
 
 impl SettingsModal {
@@ -140,13 +232,11 @@ impl SettingsModal {
         let ttl = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("3600")
-                .clean_on_escape()
                 .default_value(settings.signed_url_ttl_secs.to_string())
         });
         let clipboard = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("60")
-                .clean_on_escape()
                 .default_value(settings.clipboard_clear_secs.to_string())
         });
         // 字体下拉选项：空串 = 系统默认 + 预设 + 当前自定义值（保证预选中命中）。
@@ -168,9 +258,12 @@ impl SettingsModal {
         });
         let ui_font_scale = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("1.0")
-                .clean_on_escape()
-                .default_value(settings.ui_font_scale.to_string())
+                .mask_pattern(MaskPattern::None)
+                .placeholder("100")
+                .default_value(format_ui_font_scale_percent(settings.ui_font_scale))
+        });
+        ui_font_scale.update(cx, |input, cx| {
+            input.set_step(None::<NumberStep>, window, cx)
         });
         let code_font_items: Vec<FontOption> =
             font_select_items(CODE_FONT_PRESETS, settings.code_font_family.as_deref())
@@ -191,13 +284,11 @@ impl SettingsModal {
         let code_font_size = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(CODE_FONT_SIZE_DEFAULT.to_string())
-                .clean_on_escape()
                 .default_value(settings.code_font_size.to_string())
         });
         let transfer_concurrency = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(TRANSFER_CONCURRENCY_DEFAULT.to_string())
-                .clean_on_escape()
                 .default_value(settings.transfer_concurrency.to_string())
         });
         // 纯 Input（不挂 NumberInput 步进）：0 – 5119 这种宽范围直接打字，
@@ -205,7 +296,6 @@ impl SettingsModal {
         let max_upload_size_mb = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("0")
-                .clean_on_escape()
                 .default_value(settings.max_upload_size_mb.to_string())
         });
         let default_download_dir = settings.default_download_dir.clone();
@@ -228,47 +318,79 @@ impl SettingsModal {
             },
         )
         .detach();
+        for input in [
+            &ttl,
+            &clipboard,
+            &ui_font_scale,
+            &code_font_size,
+            &transfer_concurrency,
+            &max_upload_size_mb,
+        ] {
+            cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.saved_note = None;
+                    this.error = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         // NumberInput 的 +/− 按钮只 emit Step 事件，数值写回由订阅方完成——
         // 不订阅则加减无效（验收问题）。步长 1；缩放字段按 f32 走独立订阅。
-        let subscribe_step_u32 =
-            |state: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
-                cx.subscribe_in(
-                    state,
-                    window,
-                    |_, input: &Entity<InputState>, event: &NumberInputEvent, window, cx| {
-                        input.update(cx, |input, cx| {
-                            let value: u32 = input.value().trim().parse().unwrap_or(0);
-                            let next = match event {
-                                NumberInputEvent::Step(StepAction::Increment) => {
-                                    value.saturating_add(1)
-                                }
-                                NumberInputEvent::Step(StepAction::Decrement) => {
-                                    value.saturating_sub(1)
-                                }
-                            };
-                            input.set_value(next.to_string(), window, cx);
-                        });
-                    },
-                )
-                .detach();
-            };
-        subscribe_step_u32(&code_font_size, window, cx);
-        subscribe_step_u32(&transfer_concurrency, window, cx);
+        let subscribe_step_u32 = |state: &Entity<InputState>,
+                                  min: u32,
+                                  max: u32,
+                                  window: &mut Window,
+                                  cx: &mut Context<Self>| {
+            cx.subscribe_in(
+                state,
+                window,
+                move |_, input: &Entity<InputState>, event: &NumberInputEvent, window, cx| {
+                    input.update(cx, |input, cx| {
+                        let value: u32 = input.value().trim().parse().unwrap_or(0);
+                        let next = match event {
+                            NumberInputEvent::Step(StepAction::Increment) => {
+                                value.saturating_add(1)
+                            }
+                            NumberInputEvent::Step(StepAction::Decrement) => {
+                                value.saturating_sub(1)
+                            }
+                        };
+                        input.set_value(next.clamp(min, max).to_string(), window, cx);
+                    });
+                },
+            )
+            .detach();
+        };
+        subscribe_step_u32(&code_font_size, 10, 24, window, cx);
+        subscribe_step_u32(&transfer_concurrency, 1, 8, window, cx);
         {
-            // 界面字号缩放：步长 0.05，范围 clamp 到 0.85–1.40（与 tokens 一致）。
+            // 界面字号缩放以百分比编辑：单步 1 个百分点，范围 85–140；
+            // 无效输入保持原值并提示，不用默认 100 覆盖。
             cx.subscribe_in(
                 &ui_font_scale,
                 window,
-                |_, input: &Entity<InputState>, event: &NumberInputEvent, window, cx| {
-                    input.update(cx, |input, cx| {
-                        let value: f32 = input.value().trim().parse().unwrap_or(1.0);
-                        let next = match event {
-                            NumberInputEvent::Step(StepAction::Increment) => value + 0.05,
-                            NumberInputEvent::Step(StepAction::Decrement) => value - 0.05,
-                        };
-                        let next = next.clamp(0.85, 1.40);
-                        input.set_value(format!("{next:.2}"), window, cx);
-                    });
+                |this, input: &Entity<InputState>, event: &NumberInputEvent, window, cx| {
+                    let value = input.read(cx).value();
+                    let action = match event {
+                        NumberInputEvent::Step(action) => *action,
+                    };
+                    match step_ui_font_scale_percent(&value, action) {
+                        Ok(Some(next)) => {
+                            input.update(cx, |input, cx| {
+                                input.set_value(next, window, cx);
+                            });
+                            this.error = None;
+                            this.saved_note = None;
+                            cx.notify();
+                        }
+                        Ok(None) => {}
+                        Err((_, message)) => {
+                            this.error = Some(message);
+                            this.saved_note = None;
+                            cx.notify();
+                        }
+                    }
                 },
             )
             .detach();
@@ -278,6 +400,11 @@ impl SettingsModal {
             ttl,
             clipboard,
             appearance_mode: settings.appearance_mode,
+            transfer_notifications: settings.transfer_notifications,
+            notification_offer_dismissed: settings.notification_offer_dismissed,
+            notification_status: "正在检查系统授权…".into(),
+            notification_blocked: false,
+            pending_command: None,
             ui_font_select,
             ui_font_scale,
             code_font_select,
@@ -292,12 +419,70 @@ impl SettingsModal {
             pending_saved: None,
             closed: false,
             settings_path,
-            _services: Arc::new(()),
+            focus: cx.focus_handle(),
+            directory_focus: cx.focus_handle(),
+            closing: false,
+            foreground: window.is_window_active() && window.is_visible(),
         }
     }
 
-    pub fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ttl.update(cx, |state, cx| state.focus(window, cx));
+    pub(crate) fn attach(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_section = section;
+        window.focus(&self.focus, cx);
+        let form = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let form = form.clone();
+            // 原生回调返回后，平台还要把关闭处理器挂回窗口。等下一轮再移除窗口。
+            window
+                .spawn(cx, async move |cx| {
+                    if let Err(error) =
+                        form.update_in(cx, |this, window, cx| this.request_close(window, cx))
+                    {
+                        eprintln!("[设置] 无法响应关闭请求：{error}");
+                    }
+                })
+                .detach();
+            false
+        });
+        cx.observe_window_activation(window, |this, w, cx| {
+            this.foreground = w.is_window_active() && w.is_visible();
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_visibility(window, |this, visibility, w, cx| {
+            this.foreground = w.is_window_active() && visibility.is_visible();
+            cx.notify();
+        })
+        .detach();
+    }
+
+    pub(crate) fn section(&self) -> SettingsSection {
+        self.active_section
+    }
+
+    pub(crate) fn foreground(&self) -> bool {
+        self.foreground
+    }
+
+    pub(crate) fn switch_section(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_section == section {
+            return;
+        }
+        self.active_section = section;
+        window.set_window_title(section.title());
+        window.resize(section.window_size());
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// 离屏预览用：直接切到指定分组（不改变任何设置值）。
@@ -309,6 +494,23 @@ impl SettingsModal {
     /// 后调用一次；弹窗保持打开，就地提示见 saved_note）。
     pub fn take_saved(&mut self) -> Option<(Settings, bool)> {
         self.pending_saved.take()
+    }
+
+    /// 取出按钮写入的待执行命令（WorkspaceView 观察者每次通知后调用一次）。
+    pub(crate) fn take_command(&mut self) -> Option<SettingsCommand> {
+        self.pending_command.take()
+    }
+
+    /// 展示系统通知授权状态；`blocked` 为真时提供「打开系统设置…」入口。
+    pub(crate) fn set_notification_status(
+        &mut self,
+        label: String,
+        blocked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.notification_status = label;
+        self.notification_blocked = blocked;
+        cx.notify();
     }
 
     pub fn closed(&self) -> bool {
@@ -383,29 +585,51 @@ impl SettingsModal {
         cx.notify();
     }
 
-    fn build_settings(&self, cx: &mut Context<Self>) -> Result<Settings, String> {
-        let ttl = parse_u64_field(
-            self.ttl.read(cx).value().trim(),
+    /// 只改草稿：点选通知模式不立即保存、不申请授权（保存后由 WorkspaceView 接管）。
+    fn set_transfer_notifications(&mut self, mode: TransferNotifications, cx: &mut Context<Self>) {
+        self.transfer_notifications = mode;
+        self.notification_offer_dismissed = true;
+        self.saved_note = None;
+        cx.notify();
+    }
+
+    /// 记录待执行命令并唤醒观察者；不关闭、不保存、不执行任何系统动作。
+    pub(crate) fn request_command(&mut self, command: SettingsCommand, cx: &mut Context<Self>) {
+        self.error = None;
+        self.pending_command = Some(command);
+        cx.notify();
+    }
+
+    pub(crate) fn command_blocked(&mut self, cx: &mut Context<Self>) {
+        self.error = Some("请先完成或关闭主窗口中的操作。".into());
+        cx.notify();
+    }
+
+    fn draft(&self, cx: &App) -> Result<Settings, (SettingsField, String)> {
+        let ttl = parse_field(
+            SettingsField::SignedUrlTtl,
+            &self.ttl.read(cx).value(),
             "签名链接有效期必须是正整数（秒）",
         )?;
-        let clipboard = parse_u64_field(
-            self.clipboard.read(cx).value().trim(),
+        let clipboard = parse_field(
+            SettingsField::ClipboardClear,
+            &self.clipboard.read(cx).value(),
             "剪贴板自动清除必须是非负整数（秒，0 = 关闭）",
         )?;
-        let ui_font_scale = parse_f32_field(
-            self.ui_font_scale.read(cx).value().trim(),
-            "界面字号缩放必须是数字，例如 1.0",
-        )?;
-        let code_font_size = parse_u32_field(
-            self.code_font_size.read(cx).value().trim(),
+        let ui_font_scale = parse_ui_font_scale(&self.ui_font_scale.read(cx).value())?;
+        let code_font_size = parse_field(
+            SettingsField::CodeFontSize,
+            &self.code_font_size.read(cx).value(),
             "代码字体字号必须是整数",
         )?;
-        let transfer_concurrency = parse_u32_field(
-            self.transfer_concurrency.read(cx).value().trim(),
+        let transfer_concurrency = parse_field(
+            SettingsField::TransferConcurrency,
+            &self.transfer_concurrency.read(cx).value(),
             "传输并发数必须是整数",
         )?;
-        let max_upload_size_mb = parse_u64_field(
-            self.max_upload_size_mb.read(cx).value().trim(),
+        let max_upload_size_mb = parse_field(
+            SettingsField::MaxUploadSize,
+            &self.max_upload_size_mb.read(cx).value(),
             "上传大小上限必须是非负整数（MB，0 = 不限制）",
         )?;
         let font_value = |state: &Entity<SelectState<Vec<FontOption>>>| {
@@ -426,8 +650,9 @@ impl SettingsModal {
             transfer_concurrency,
             default_download_dir: self.default_download_dir.clone(),
             max_upload_size_mb,
+            transfer_notifications: self.transfer_notifications,
+            notification_offer_dismissed: self.notification_offer_dismissed,
         };
-        settings.validate()?;
         Ok(settings)
     }
 
@@ -435,34 +660,99 @@ impl SettingsModal {
         self.saving
     }
 
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+    pub(crate) fn has_changes(&self, cx: &App) -> bool {
+        // 仅解析表单。目录存在性校验涉及文件访问，留在用户提交时执行。
+        self.draft(cx).as_ref() != Ok(&self.initial)
+    }
+
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed || self.closing || self.saving {
             return;
         }
-        self.closed = true;
-        cx.notify();
-    }
-
-    fn handle_dismiss(&mut self, _: &DismissModal, _window: &mut Window, cx: &mut Context<Self>) {
-        self.close(cx);
-    }
-
-    fn handle_cancel(
-        &mut self,
-        _: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close(cx);
-    }
-
-    fn handle_save(&mut self, _: &gpui::ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if !self.has_changes(cx) {
+            self.closed = true;
+            cx.notify();
             return;
         }
-        let settings = match self.build_settings(cx) {
+        self.closing = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "要保存对设置的更改吗？",
+            Some("放弃后，所有分组中的未保存更改都会丢失。"),
+            &[
+                PromptButton::ok("保存并关闭"),
+                PromptButton::cancel("取消"),
+                PromptButton::new("放弃更改"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            if let Err(error) = this.update_in(cx, |this, window, cx| {
+                this.closing = false;
+                match answer {
+                    Ok(0) => this.save(true, window, cx),
+                    Ok(1) => {}
+                    Ok(2) => this.closed = true,
+                    _ => this.error = Some("没有收到关闭确认，已保留更改。".into()),
+                }
+                cx.notify();
+            }) {
+                eprintln!("[设置] 无法处理关闭确认：{error}");
+            }
+        })
+        .detach();
+    }
+
+    fn handle_cancel(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_close(window, cx);
+    }
+
+    fn handle_save(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(false, window, cx);
+    }
+
+    fn focus_error(&mut self, field: SettingsField, window: &mut Window, cx: &mut Context<Self>) {
+        let (section, focus) = match field {
+            SettingsField::SignedUrlTtl => (SettingsSection::General, self.ttl.focus_handle(cx)),
+            SettingsField::ClipboardClear => {
+                (SettingsSection::General, self.clipboard.focus_handle(cx))
+            }
+            SettingsField::UiFontScale => (
+                SettingsSection::Appearance,
+                self.ui_font_scale.focus_handle(cx),
+            ),
+            SettingsField::CodeFontSize => (
+                SettingsSection::CodeFont,
+                self.code_font_size.focus_handle(cx),
+            ),
+            SettingsField::TransferConcurrency => (
+                SettingsSection::Transfer,
+                self.transfer_concurrency.focus_handle(cx),
+            ),
+            SettingsField::MaxUploadSize => (
+                SettingsSection::Transfer,
+                self.max_upload_size_mb.focus_handle(cx),
+            ),
+            SettingsField::DefaultDownloadDir => {
+                (SettingsSection::Transfer, self.directory_focus.clone())
+            }
+        };
+        self.switch_section(section, window, cx);
+        window.focus(&focus, cx);
+    }
+
+    fn save(&mut self, close_after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.closing || self.closed {
+            return;
+        }
+        let settings = match self.draft(cx).and_then(|settings| {
+            settings.validate_fields()?;
+            Ok(settings)
+        }) {
             Ok(settings) => settings,
-            Err(message) => {
+            Err((field, message)) => {
+                self.focus_error(field, window, cx);
                 self.error = Some(message);
                 self.saved_note = None;
                 cx.notify();
@@ -471,21 +761,21 @@ impl SettingsModal {
         };
         self.saving = true;
         self.error = None;
-        cx.notify();
-
+        self.saved_note = None;
         let path = self.settings_path.clone();
-        // settings.json 写入是微秒级本地 IO，直接在 UI 线程做即可
-        //（对比 AccountModal 的网络/钥匙串路径才需要后台线程）。
         let save_result = settings.save_at(path);
         self.saving = false;
         match save_result {
             Ok(()) => {
-                // 保存成功：**不关闭窗口**——footer 显示成功状态，
-                // 新设置经 pending_saved 交观察者应用；initial 同步为本值
-                //（再点保存 = 无变化）。
                 let changed = settings != self.initial;
+                let scale_text = format_ui_font_scale_percent(settings.ui_font_scale);
+                if self.ui_font_scale.read(cx).value().as_ref() != scale_text {
+                    self.ui_font_scale
+                        .update(cx, |input, cx| input.set_value(scale_text, window, cx));
+                }
                 self.initial = settings.clone();
                 self.pending_saved = Some((settings, changed));
+                self.closed = close_after;
                 self.saved_note = Some("已保存，立即生效".into());
                 self.error = None;
             }
@@ -500,140 +790,103 @@ impl SettingsModal {
 impl Render for SettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let active = self.active_section;
-
-        // 卡片内含滚动列表（下方 overflow_y_scroll），两相冒泡阻断都必要：
-        // 由 overlay::surface 统一提供——此前只阻断 mouse_down，滚动手势的
-        // mouse-up 会冒到遮罩，表现为「滚动一下就关闭」。
-        overlay::surface(&theme)
+        let c = crate::theme::app_colors(theme.mode);
+        let dirty = self.has_changes(cx);
+        v_flex()
+            .size_full()
+            .bg(c.sidebar)
+            .text_color(c.foreground)
             .key_context("SettingsModal")
-            .w_full()
-            .max_w(tokens::text(880.))
-            .h(tokens::text(560.))
-            .overflow_hidden()
-            .on_action(cx.listener(Self::handle_dismiss))
-            .child(
-                v_flex()
-                    .size_full()
-                    // 标题栏：标题 15 semibold + 关闭图标按钮（统一 Modal 骨架）
-                    .child(ui::modal_header(
-                        &theme,
-                        "设置",
-                        ui::icon_button("settings-close", Icon::new(IconName::Close), "关闭")
-                            .disabled(self.saving)
-                            .on_click(cx.listener(Self::handle_cancel)),
-                    ))
-                    // 中部：左导航 + 右内容。
-                    // 注意：h_flex 默认 items_center，这里必须显式 items_stretch
-                    //（gpui 无 items_stretch 方法，items_center 之外的默认即
-                    // stretch）——只写 h_flex() 会让页面容器被垂直居中，
-                    // 顶部留出大片空白（验收问题）。页面容器自身
-                    // items_start 保证内容自顶部排布。
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .flex_row()
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(self.render_nav(&theme, cx))
-                            .child(self.render_page(active, &theme, window, cx)),
-                    )
-                    // footer：状态提示（左）+ 操作按钮（右）
-                    .child(self.render_footer(&theme, cx)),
-            )
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &DismissModal, w, cx| this.request_close(w, cx)))
+            .on_action(cx.listener(|this, _: &CloseWindow, w, cx| this.request_close(w, cx)))
+            .on_action(cx.listener(|this, _: &SaveSettings, w, cx| this.save(false, w, cx)))
+            .on_action(cx.listener(|_, _: &OpenSettings, w, _| w.activate_window()))
+            .child(self.render_titlebar(&theme))
+            .child(self.render_nav(&theme, cx))
+            .child(self.render_page(self.active_section, &theme, window, cx))
+            .child(self.render_footer(&theme, dirty, cx))
     }
 }
 
+const SETTINGS_TITLEBAR_HEIGHT: gpui::Pixels = px(32.);
+
 impl SettingsModal {
+    fn render_titlebar(&self, theme: &gpui_component::Theme) -> impl IntoElement {
+        ui::window_drag_area(
+            "settings-window-title",
+            h_flex()
+                .debug_selector(|| "settings-window-title".into())
+                .w_full()
+                .h(SETTINGS_TITLEBAR_HEIGHT)
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .bg(theme.background)
+                .text_size(tokens::body())
+                .text_color(theme.foreground)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(self.active_section.title()),
+        )
+    }
+
     fn render_nav(
         &self,
         theme: &gpui_component::Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active = self.active_section;
         let c = crate::theme::app_colors(theme.mode);
-        v_flex()
-            .w(tokens::text(NAV_WIDTH))
-            .h_full()
+        h_flex()
+            .w_full()
+            .justify_center()
+            .gap(tokens::gap_tight())
             .flex_shrink_0()
-            .bg(c.sidebar)
-            .border_r_1()
+            .py(tokens::pad_ctrl_sm())
+            .border_b_1()
             .border_color(c.border)
-            .justify_between()
-            .child(
-                v_flex()
-                    .p(px(8.))
-                    .gap(px(2.))
-                    .children(SettingsSection::ALL.map(|section| {
-                        let selected = active == section;
-                        let (text_color, bg) = if selected {
-                            (c.foreground, c.sidebar_selection)
-                        } else {
-                            (c.muted_foreground, gpui::transparent_black())
-                        };
-                        div()
-                            .id(match section {
-                                SettingsSection::General => "settings-nav-general",
-                                SettingsSection::Appearance => "settings-nav-appearance",
-                                SettingsSection::CodeFont => "settings-nav-code-font",
-                                SettingsSection::Transfer => "settings-nav-transfer",
-                            })
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(9.))
-                            .h(px(29.))
-                            .rounded(tokens::radius())
-                            .bg(bg)
-                            .text_color(text_color)
-                            .text_size(tokens::body())
-                            .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                            .when(!selected, |el| el.hover(|el| el.bg(c.hover)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.active_section = section;
-                                    this.saved_note = None;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(section.icon().text_color(if selected {
-                                c.foreground
-                            } else {
-                                c.muted_foreground
-                            }))
-                            .child(section.title())
-                    })),
-            )
-            .child(
-                // nav footer：打开配置文件，钉在 nav 底部（12px muted 行，与导航项同形）
-                v_flex()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .p(px(8.))
-                    .child(
-                        div()
-                            .id("settings-open-file")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(9.))
-                            .h(px(29.))
-                            .rounded(tokens::radius())
-                            .text_size(tokens::text(12.))
-                            .text_color(c.muted_foreground)
-                            .hover(|el| el.bg(c.hover).text_color(c.foreground))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.reveal_settings_file(window, cx);
-                                }),
-                            )
-                            .child(Icon::new(IconName::FolderOpen).text_color(c.muted_foreground))
-                            .child("打开配置文件"),
-                    ),
-            )
+            .children(SettingsSection::ALL.map(|section| {
+                let selected = self.active_section == section;
+                let color = if selected {
+                    c.accent
+                } else {
+                    c.muted_foreground
+                };
+                Button::new(match section {
+                    SettingsSection::General => "settings-nav-general",
+                    SettingsSection::Appearance => "settings-nav-appearance",
+                    SettingsSection::CodeFont => "settings-nav-code-font",
+                    SettingsSection::Transfer => "settings-nav-transfer",
+                })
+                .ghost()
+                .border_0()
+                .rounded(tokens::radius_menu())
+                .accessibility_label(section.title())
+                .aria_selected(selected)
+                .h(tokens::text(52.))
+                .px(tokens::pad_ctrl())
+                .min_w(tokens::text(66.))
+                .when(selected, |b| b.bg(c.accent_soft))
+                .child(
+                    v_flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(tokens::gap_tight())
+                        .child(
+                            section
+                                .icon()
+                                .with_size(tokens::text(20.))
+                                .text_color(color),
+                        )
+                        .child(
+                            div()
+                                .text_color(if selected { c.foreground } else { color })
+                                .text_size(tokens::label())
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(section.title()),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, w, cx| this.switch_section(section, w, cx)))
+            }))
     }
 
     fn render_page(
@@ -643,40 +896,37 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let (mut rows, split) = match section {
+            SettingsSection::General => (self.render_general_section(theme, cx), 2),
+            SettingsSection::Appearance => (self.render_appearance_section(theme, window, cx), 1),
+            SettingsSection::CodeFont => (self.render_code_font_section(theme, window, cx), 2),
+            SettingsSection::Transfer => (self.render_transfer_section(theme, cx), 3),
+        };
+        let second = rows.split_off(split);
         v_flex()
-            .id("settings-page")
+            .id(("settings-page", section as usize))
+            .gap(tokens::sec_md())
             .flex_1()
             .min_h_0()
-            .h_full()
-            .items_start()
-            .px_6()
+            .px(tokens::pad_sheet())
+            .py(tokens::pad_card())
             .overflow_y_scroll()
-            .child(
-                // 页头：标题 + 描述
-                v_flex()
-                    .w_full()
-                    .pt_7()
-                    .pb_3()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_size(tokens::title())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(section.title()),
-                    )
-                    .child(
-                        div()
-                            .text_size(tokens::label())
-                            .text_color(theme.muted_foreground)
-                            .child(section.description()),
-                    ),
+            .children(
+                [rows, second]
+                    .into_iter()
+                    .filter(|rows| !rows.is_empty())
+                    .map(|rows| {
+                        v_flex()
+                            .w_full()
+                            .flex_shrink_0()
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
+                            .rounded(tokens::radius_lg())
+                            .overflow_hidden()
+                            .children(rows)
+                    }),
             )
-            .children(match section {
-                SettingsSection::General => self.render_general_section(theme, cx),
-                SettingsSection::Appearance => self.render_appearance_section(theme, window, cx),
-                SettingsSection::CodeFont => self.render_code_font_section(theme, window, cx),
-                SettingsSection::Transfer => self.render_transfer_section(theme, cx),
-            })
     }
 
     // ---- 各页 Section（分隔线 + FieldRow 左标签右控件） ----
@@ -684,22 +934,68 @@ impl SettingsModal {
     fn render_general_section(
         &self,
         theme: &gpui_component::Theme,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
+        let command = |id: &'static str, label: &'static str, command| {
+            ui::btn_text_link(cx, id, label)
+                .on_click(cx.listener(move |this, _, _, cx| this.request_command(command, cx)))
+        };
         vec![
             section_divider(theme)
                 .child(field_row(
                     "签名链接有效期",
-                    Some("对象签名 GET 链接的有效秒数。"),
-                    field_input(Input::new(&self.ttl)),
+                    Some("适用于新复制的签名链接。"),
+                    h_flex()
+                        .gap(tokens::gap_item())
+                        .child(field_input(Input::new(&self.ttl)))
+                        .child("秒"),
                     theme,
                 ))
                 .into_any_element(),
             section_divider(theme)
                 .child(field_row(
-                    "清空剪贴板",
-                    Some("复制签名链接后自动清除的秒数，0 = 不清除。"),
-                    field_input(Input::new(&self.clipboard)),
+                    "自动清除剪贴板",
+                    Some("复制签名链接后计时，0 表示不清除。"),
+                    h_flex()
+                        .gap(tokens::gap_item())
+                        .child(field_input(Input::new(&self.clipboard)))
+                        .child("秒"),
+                    theme,
+                ))
+                .into_any_element(),
+            section_divider(theme)
+                .child(field_row(
+                    "Stratum",
+                    Some(concat!("已安装版本 ", env!("CARGO_PKG_VERSION"))),
+                    ui::btn_secondary_sm(cx, "settings-check-update", "检查更新").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.request_command(SettingsCommand::CheckUpdate, cx)
+                        }),
+                    ),
+                    theme,
+                ))
+                .into_any_element(),
+            section_divider(theme)
+                .child(field_row(
+                    "本版本更新内容",
+                    None,
+                    command(
+                        "settings-release-notes",
+                        "查看更新日志",
+                        SettingsCommand::ReleaseNotes,
+                    ),
+                    theme,
+                ))
+                .into_any_element(),
+            section_divider(theme)
+                .child(field_row(
+                    "从 CloudStorage 迁移",
+                    None,
+                    command(
+                        "settings-migration",
+                        "查看迁移指南",
+                        SettingsCommand::Migration,
+                    ),
                     theme,
                 ))
                 .into_any_element(),
@@ -716,7 +1012,7 @@ impl SettingsModal {
             section_divider(theme)
                 .child(field_row(
                     "外观模式",
-                    Some("跟随系统时自动响应系统浅色/深色切换。"),
+                    None,
                     self.render_appearance_picker(theme, cx),
                     theme,
                 ))
@@ -724,7 +1020,7 @@ impl SettingsModal {
             section_divider(theme)
                 .child(field_row(
                     "界面字体",
-                    Some("选择系统默认或预设字体。"),
+                    None,
                     font_select("ui-font", &self.ui_font_select, cx),
                     theme,
                 ))
@@ -732,8 +1028,8 @@ impl SettingsModal {
             section_divider(theme)
                 .child(field_row(
                     "界面字号缩放",
-                    Some("0.85 – 1.40，影响全部界面文字。"),
-                    number_field_input(&self.ui_font_scale),
+                    Some("调整范围 85% – 140%"),
+                    percent_number_field_input(&self.ui_font_scale, cx),
                     theme,
                 ))
                 .into_any_element(),
@@ -755,24 +1051,17 @@ impl SettingsModal {
         ];
         h_flex()
             .items_start()
-            .gap(px(12.))
+            .gap(tokens::sec_md())
             .children(options.map(|(mode, label, id)| {
                 let selected = self.appearance_mode == mode;
                 let mut thumb = div()
-                    .id(id)
+                    .debug_selector(move || id.into())
                     .w(px(84.))
                     .h(px(56.))
                     .rounded(tokens::radius_menu())
                     .overflow_hidden()
                     .border_1()
-                    .border_color(if selected { c.accent } else { c.border_strong })
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_appearance_mode(mode, cx);
-                        }),
-                    );
+                    .border_color(if selected { c.accent } else { c.border_strong });
                 if selected {
                     thumb = thumb.shadow(vec![
                         gpui::BoxShadow::new(px(0.), px(0.), c.accent).spread_radius(px(2.)),
@@ -808,16 +1097,31 @@ impl SettingsModal {
                         ThemeMode::Dark,
                     )),
                 };
-                v_flex().items_center().gap(px(6.)).child(thumb).child(
-                    div()
-                        .text_size(tokens::label())
-                        .when(selected, |el| {
-                            el.text_color(c.foreground)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                        })
-                        .when(!selected, |el| el.text_color(c.muted_foreground))
-                        .child(label),
-                )
+                Button::new(id)
+                    .ghost()
+                    .accessibility_label(label)
+                    .aria_selected(selected)
+                    .w(px(92.))
+                    .h(px(88.))
+                    .p(px(0.))
+                    .border_0()
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_appearance_mode(mode, cx)))
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .gap(tokens::gap_compact())
+                            .child(thumb)
+                            .child(
+                                div()
+                                    .text_size(tokens::label())
+                                    .when(selected, |el| {
+                                        el.text_color(c.foreground)
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                    })
+                                    .when(!selected, |el| el.text_color(c.muted_foreground))
+                                    .child(label),
+                            ),
+                    )
             }))
             .into_any_element()
     }
@@ -828,11 +1132,25 @@ impl SettingsModal {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
+        let font = self
+            .code_font_select
+            .read(cx)
+            .selected_value()
+            .cloned()
+            .and_then(optional_text)
+            .unwrap_or_else(|| "Menlo".into());
+        let size = self
+            .code_font_size
+            .read(cx)
+            .value()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| (10..=24).contains(v));
         vec![
             section_divider(theme)
                 .child(field_row(
-                    "字体族",
-                    Some("默认使用 macOS 等宽字体，可选预设。"),
+                    "等宽字体",
+                    None,
                     font_select("code-font", &self.code_font_select, cx),
                     theme,
                 ))
@@ -840,12 +1158,98 @@ impl SettingsModal {
             section_divider(theme)
                 .child(field_row(
                     "字号",
-                    Some("10 – 24，用于代码预览与技术字段。"),
+                    Some("用于文本预览与编辑。"),
                     number_field_input(&self.code_font_size),
                     theme,
                 ))
                 .into_any_element(),
+            div()
+                .px(tokens::pad_card())
+                .py(tokens::pad_ctrl())
+                .font_family(font)
+                .text_size(px(size.unwrap_or(self.initial.code_font_size) as f32))
+                .child(if size.is_some() {
+                    "const files = [1, 2, 3];"
+                } else {
+                    "请输入 10 至 24 之间的字号"
+                })
+                .into_any_element(),
         ]
+    }
+
+    /// 三种通知偏好与服务商选择共用内凹底槽和抬起的滑块。
+    fn render_notification_mode_picker(
+        &self,
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let c = crate::theme::app_colors(theme.mode);
+        let options = [
+            (TransferNotifications::All, "完成和异常", "notify-all"),
+            (TransferNotifications::Problems, "仅异常", "notify-problems"),
+            (TransferNotifications::Off, "关闭", "notify-off"),
+        ];
+        h_flex()
+            .w_full()
+            .max_w(tokens::text(CONTROL_WIDTH))
+            .p(tokens::pad_slot())
+            .gap(tokens::gap_micro())
+            .rounded(px(8.))
+            .bg(c.surface_inset)
+            .border_1()
+            .border_color(c.border)
+            .children(options.map(|(mode, label, id)| {
+                let selected = self.transfer_notifications == mode;
+                let (hover_bg, active_bg) = if selected {
+                    (c.thumb_bg, c.thumb_bg)
+                } else {
+                    (c.hover, c.active)
+                };
+                let variant = ButtonCustomVariant::new(cx)
+                    .color(gpui::transparent_black())
+                    .foreground(c.muted_foreground)
+                    .hover_foreground(c.foreground)
+                    .hover(hover_bg)
+                    .active(active_bg);
+                let mut button = Button::new(id)
+                    .custom(variant)
+                    .accessibility_label(label)
+                    .aria_selected(selected)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(tokens::text(12.))
+                            .when(selected, |el| {
+                                el.text_color(c.foreground)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                            })
+                            .child(label),
+                    )
+                    .with_size(Size::Small)
+                    .h(tokens::layout(26.).max(px(24.)))
+                    .flex_1()
+                    .min_w(tokens::layout(if mode == TransferNotifications::All {
+                        88.
+                    } else {
+                        54.
+                    }))
+                    .px(tokens::pad_menu())
+                    .rounded(px(6.))
+                    .border_0();
+                if selected {
+                    button = button
+                        .bg(c.thumb_bg)
+                        .shadow(crate::theme::thumb_shadow(theme.mode))
+                        .text_color(c.foreground);
+                }
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    if this.transfer_notifications != mode {
+                        this.set_transfer_notifications(mode, cx);
+                    }
+                }))
+            }))
+            .into_any_element()
     }
 
     fn render_transfer_section(
@@ -853,16 +1257,22 @@ impl SettingsModal {
         theme: &gpui_component::Theme,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
+        let c = crate::theme::app_colors(theme.mode);
         let download_dir = self
             .default_download_dir
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "未设置（使用用户主目录）".into());
+        let status_color = if self.notification_blocked {
+            c.warning
+        } else {
+            c.muted_foreground
+        };
         vec![
             section_divider(theme)
                 .child(field_row(
                     "传输并发数",
-                    Some("同时进行的上传/下载任务数，1 – 8。"),
+                    Some("可同时上传或下载 1 至 8 个文件。"),
                     number_field_input(&self.transfer_concurrency),
                     theme,
                 ))
@@ -880,15 +1290,15 @@ impl SettingsModal {
                     "默认下载目录",
                     Some("下载时先确认使用该目录，仍可另存。"),
                     v_flex()
-                        .gap_2()
+                        .gap(tokens::gap_item())
                         .child(
                             // 目录框：只读展示，宽度随页面（上限 400）
                             h_flex()
                                 .w_full()
                                 .max_w(tokens::text(400.))
                                 .h(tokens::text(32.))
-                                .px_2p5()
-                                .gap_2()
+                                .px(tokens::pad_ctrl_sm())
+                                .gap(tokens::gap_item())
                                 .rounded(tokens::radius())
                                 .bg(theme.sidebar)
                                 .border_1()
@@ -902,9 +1312,10 @@ impl SettingsModal {
                         )
                         .child(
                             h_flex()
-                                .gap_1p5()
+                                .gap(tokens::gap_compact())
                                 .child(
                                     Button::new("settings-pick-download-dir")
+                                        .track_focus(&self.directory_focus)
                                         .label("选择…")
                                         .outline()
                                         .with_size(Size::Small)
@@ -927,23 +1338,79 @@ impl SettingsModal {
                     theme,
                 ))
                 .into_any_element(),
+            section_divider(theme)
+                .child(field_row(
+                    "传输通知",
+                    Some("每批累计传输满 30 秒，结束时窗口不在前台才提醒。"),
+                    v_flex()
+                        .gap(tokens::gap_item())
+                        .child(self.render_notification_mode_picker(theme, cx)),
+                    theme,
+                ))
+                .into_any_element(),
+            section_divider(theme)
+                .child(field_row(
+                    "系统通知授权",
+                    Some("获得授权后仅显示方向和数量。"),
+                    v_flex()
+                        .gap(tokens::gap_item())
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(tokens::gap_compact())
+                                .child(ui::status_dot(status_color))
+                                .child(
+                                    div()
+                                        .text_size(tokens::label())
+                                        .text_color(if self.notification_blocked {
+                                            c.warning
+                                        } else {
+                                            c.muted_foreground
+                                        })
+                                        .child(self.notification_status.clone()),
+                                ),
+                        )
+                        .when(self.notification_blocked, |el| {
+                            el.child(
+                                Button::new("settings-open-notification-settings")
+                                    .label("打开系统设置…")
+                                    .outline()
+                                    .with_size(Size::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_command(
+                                            SettingsCommand::NotificationSettings,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        }),
+                    theme,
+                ))
+                .into_any_element(),
         ]
     }
 
     fn render_footer(
         &self,
         theme: &gpui_component::Theme,
+        dirty: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let c = crate::theme::app_colors(theme.mode);
         // 底部状态提示：6px 状态圆点 + 文案（错误优先于成功）。
         let note = match (&self.error, &self.saved_note) {
             (Some(error), _) => Some((c.danger, error.clone())),
+            (None, _) if dirty => Some((c.muted_foreground, "尚未保存".into())),
             (None, Some(saved)) => Some((c.success, saved.clone())),
             (None, None) => None,
         };
         ui::modal_footer(theme)
+            .flex_shrink_0()
             .min_h(px(52.))
+            .child(
+                ui::btn_text_link(cx, "settings-open-file", "打开配置文件")
+                    .on_click(cx.listener(|this, _, w, cx| this.reveal_settings_file(w, cx))),
+            )
             .justify_between()
             .child(
                 h_flex()
@@ -953,16 +1420,15 @@ impl SettingsModal {
             )
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(tokens::gap_item())
                     .child(
-                        // Modal Footer 的取消/关闭一律 Secondary 带描边微投影
-                        // （design.md §3.1 / §3.6；走查 P2-3）。
-                        ui::btn_secondary(cx, "settings-cancel", "关闭")
+                        // 关闭按钮与其他表单的次操作保持一致。
+                        ui::btn_ghost(cx, "settings-cancel", "关闭")
                             .on_click(cx.listener(Self::handle_cancel)),
                     )
                     .child(
                         ui::btn_primary(cx, "settings-save", "保存")
-                            .disabled(self.saving)
+                            .disabled(self.saving || !dirty)
                             .on_click(cx.listener(Self::handle_save)),
                     ),
             )
@@ -972,7 +1438,7 @@ impl SettingsModal {
 // ---- 外观缩略图（纯 div 绘制，零图片资源） ----
 
 /// 「跟随系统」左/右半：完整 84×56 迷你窗口分别按 `left = 0 / -42` 裁切，
-/// 拼合出与 `components.html` 一致的 50/50 左浅右深单一窗口缩略图。
+/// 将同一窗口的浅色左半和深色右半拼成一张缩略图。
 ///
 /// `corners` = [左上, 右上, 左下, 右下] 是否圆角；内侧拼缝保持直角。
 fn system_half(
@@ -1096,24 +1562,25 @@ fn mini_ui(
 
 // ---- 布局原语（Section / FieldRow，对齐 OpenChamber 语义） ----
 
-/// 设置左侧导航宽度。
-const NAV_WIDTH: f32 = 196.;
 /// 字段行标签列宽度。
-const LABEL_WIDTH: f32 = 180.;
+const LABEL_WIDTH: f32 = 165.;
 /// 控件宽度：输入/选择 240，短输入/步进器 140。
 const CONTROL_WIDTH: f32 = 240.;
 const CONTROL_SHORT_WIDTH: f32 = 140.;
 
-/// Section：顶部分隔线 + 纵向 padding；第一段分隔线由页头承担视觉起点。
+/// 同一组的字段之间使用细分隔线。
 fn section_divider(theme: &gpui_component::Theme) -> gpui::Div {
     div()
         .w_full()
-        .border_t_1()
+        .border_b_1()
         .border_color(theme.border)
-        .py_4()
+        .bg(theme.background)
+        .px(tokens::pad_card())
+        .py(tokens::pad_ctrl())
+        .flex_shrink_0()
 }
 
-/// FieldRow：左标签列（label + helper）+ 右控件簇，左右两栏顶对齐。
+/// 左侧说明和右侧控件垂直居中。
 fn field_row(
     label_text: &'static str,
     helper: Option<&'static str>,
@@ -1121,13 +1588,14 @@ fn field_row(
     theme: &gpui_component::Theme,
 ) -> gpui::Div {
     h_flex()
-        .items_start()
-        .gap_4()
+        .w_full()
+        .items_center()
+        .gap(tokens::gap_group())
         .child(
             v_flex()
                 .w(tokens::text(LABEL_WIDTH))
                 .flex_shrink_0()
-                .gap_0p5()
+                .gap(tokens::gap_micro())
                 .child(
                     div()
                         .text_size(tokens::body())
@@ -1141,7 +1609,14 @@ fn field_row(
                         .child(text)
                 })),
         )
-        .child(div().flex_1().min_w_0().child(control.into_any_element()))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_end()
+                .text_size(tokens::body())
+                .child(control.into_any_element()),
+        )
 }
 
 /// 控件统一高度。
@@ -1165,6 +1640,21 @@ fn number_field_input(state: &Entity<InputState>) -> gpui::AnyElement {
             NumberInput::new(state)
                 .small()
                 .h(tokens::text(CONTROL_HEIGHT)),
+        )
+        .into_any_element()
+}
+
+/// 百分比数值输入。粘贴的文本已有百分号时，直接显示输入内容。
+fn percent_number_field_input(state: &Entity<InputState>, cx: &App) -> gpui::AnyElement {
+    let needs_suffix = !state.read(cx).value().trim_end().ends_with('%');
+    div()
+        .w(tokens::text(CONTROL_SHORT_WIDTH))
+        .child(
+            NumberInput::new(state)
+                .small()
+                .h(tokens::text(CONTROL_HEIGHT))
+                .when(needs_suffix, |input| input.suffix("%"))
+                .accessibility_label(UI_FONT_SCALE_PERCENT_LABEL),
         )
         .into_any_element()
 }
@@ -1232,3 +1722,324 @@ impl gpui_component::select::SelectItem for FontOption {
 
 const UI_FONT_PRESETS: &[&str] = &["SF Pro", "PingFang SC"];
 const CODE_FONT_PRESETS: &[&str] = &["Menlo", "SF Mono", "JetBrains Mono"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn notification_preferences_apply_only_after_save(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original = Settings::default();
+        let (modal, cx) =
+            cx.add_window_view(|w, cx| SettingsModal::new(original.clone(), path.clone(), w, cx));
+        cx.update(|w, cx| {
+            modal.update(cx, |view, cx| {
+                view.set_transfer_notifications(TransferNotifications::Problems, cx);
+                view.set_notification_status("系统未授权".into(), true, cx);
+                for cmd in [
+                    SettingsCommand::CheckUpdate,
+                    SettingsCommand::ReleaseNotes,
+                    SettingsCommand::Migration,
+                    SettingsCommand::NotificationSettings,
+                ] {
+                    view.request_command(cmd, cx);
+                    assert_eq!(view.take_command(), Some(cmd));
+                    assert!(view.take_command().is_none());
+                    assert!(view.take_saved().is_none());
+                    assert!(!view.closed());
+                }
+                assert!(!path.exists());
+                assert_eq!(view.initial, original);
+                view.handle_save(&gpui::ClickEvent::default(), w, cx);
+                let (saved, changed) = view.take_saved().unwrap();
+                assert!(changed && saved.notification_offer_dismissed);
+                assert_eq!(
+                    saved.transfer_notifications,
+                    TransferNotifications::Problems
+                );
+                assert_eq!(saved, Settings::load_at(path.clone()).unwrap());
+                assert!(!view.closed());
+                view.set_transfer_notifications(TransferNotifications::All, cx);
+                assert!(view.has_changes(cx));
+                assert!(!view.closed());
+                assert_eq!(saved, Settings::load_at(path).unwrap());
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn settings_close_protects_edits_across_sections(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (form, window) = cx
+            .add_window_view(|w, cx| SettingsModal::new(Settings::default(), path.clone(), w, cx));
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.attach(SettingsSection::General, w, cx);
+                assert!(!form.has_changes(cx));
+                form.ttl.update(cx, |field, cx| field.set_value("0", w, cx));
+                form.switch_section(SettingsSection::Transfer, w, cx);
+                form.set_transfer_notifications(TransferNotifications::Problems, cx);
+                assert!(form.has_changes(cx));
+                form.request_close(w, cx);
+            });
+        });
+        assert!(window.has_pending_prompt());
+        window.simulate_prompt_answer("取消");
+        window.run_until_parked();
+        assert!(form.read_with(window, |v, cx| !v.closed() && v.has_changes(cx)));
+        window.dispatch_action(CloseWindow);
+        window.simulate_prompt_answer("保存并关闭");
+        window.run_until_parked();
+        assert!(!path.exists());
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                assert!(!form.closed());
+                assert!(form.error.as_deref().unwrap().contains("有效期"));
+                assert_eq!(form.section(), SettingsSection::General);
+                assert!(form.ttl.focus_handle(cx).is_focused(w));
+                form.ttl
+                    .update(cx, |field, cx| field.set_value("720", w, cx));
+                form.request_close(w, cx);
+            });
+        });
+        window.simulate_prompt_answer("保存并关闭");
+        window.run_until_parked();
+        assert!(form.read_with(window, |v, cx| v.closed() && !v.has_changes(cx)));
+        let saved = Settings::load_at(path).unwrap();
+        assert_eq!(saved.signed_url_ttl_secs, 720);
+        assert_eq!(
+            saved.transfer_notifications,
+            TransferNotifications::Problems
+        );
+    }
+
+    #[gpui::test]
+    fn settings_save_focuses_invalid_field_without_losing_other_edits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (form, window) = cx
+            .add_window_view(|w, cx| SettingsModal::new(Settings::default(), path.clone(), w, cx));
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.attach(SettingsSection::Transfer, w, cx);
+                form.max_upload_size_mb
+                    .update(cx, |input, cx| input.set_value("5120", w, cx));
+                form.switch_section(SettingsSection::Appearance, w, cx);
+                form.set_appearance_mode(AppearanceMode::Dark, cx);
+            });
+        });
+        window.simulate_keystrokes("cmd-s");
+        window.run_until_parked();
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                assert_eq!(form.section(), SettingsSection::Transfer);
+                assert!(form.max_upload_size_mb.focus_handle(cx).is_focused(w));
+                assert!(form.error.as_deref().unwrap().contains("上传大小上限"));
+                assert_eq!(form.appearance_mode, AppearanceMode::Dark);
+                assert_eq!(form.max_upload_size_mb.read(cx).value().as_ref(), "5120");
+                assert!(!form.closed());
+                assert!(form.take_saved().is_none());
+            });
+        });
+        assert!(!path.exists());
+    }
+
+    #[gpui::test]
+    fn settings_discard_and_failed_save_keep_disk_untouched(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::create_dir(&path).unwrap();
+        let (form, window) = cx
+            .add_window_view(|w, cx| SettingsModal::new(Settings::default(), path.clone(), w, cx));
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.set_appearance_mode(AppearanceMode::Dark, cx);
+                form.save(true, w, cx);
+                assert!(form.error.as_deref().unwrap().contains("保存设置失败"));
+                assert!(form.has_changes(cx));
+                assert!(!form.closed());
+                assert!(form.take_saved().is_none());
+                form.request_close(w, cx);
+            });
+        });
+        window.simulate_prompt_answer("放弃更改");
+        window.run_until_parked();
+        assert!(form.read_with(window, |v, _| v.closed()));
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn ui_font_scale_percent_format_preserves_f32_precision() {
+        assert_eq!(format_ui_font_scale_percent(1.0), "100");
+        assert_eq!(format_ui_font_scale_percent(0.85), "85");
+        assert_eq!(format_ui_font_scale_percent(1.125), "112.5");
+        for scale in [0.85_f32, 1.0, 1.125, 1.2345678] {
+            let text = format_ui_font_scale_percent(scale);
+            assert_eq!(parse_ui_font_scale(&text).unwrap(), scale);
+        }
+    }
+
+    #[test]
+    fn ui_font_scale_percent_parses_and_rejects_invalid_inputs() {
+        assert_eq!(parse_ui_font_scale("100").unwrap(), 1.0);
+        assert_eq!(parse_ui_font_scale("125%").unwrap(), 1.25);
+        assert_eq!(parse_ui_font_scale("112.5 %").unwrap(), 1.125);
+        for input in ["1.0", "abc", "NaN", "inf", "84.9", "140.1"] {
+            let (field, message) = parse_ui_font_scale(input).unwrap_err();
+            assert_eq!(field, SettingsField::UiFontScale);
+            assert!(message.contains("界面字号缩放"));
+            assert!(message.contains("%"));
+            assert!(message.contains("百分比"));
+        }
+    }
+
+    #[test]
+    fn ui_font_scale_percent_steps_by_one_and_stays_in_range() {
+        assert_eq!(
+            step_ui_font_scale_percent("100", StepAction::Increment).unwrap(),
+            Some("101".to_string())
+        );
+        assert_eq!(
+            step_ui_font_scale_percent("112.5%", StepAction::Decrement).unwrap(),
+            Some("111.5".to_string())
+        );
+        assert_eq!(
+            step_ui_font_scale_percent("85", StepAction::Decrement).unwrap(),
+            None
+        );
+        assert_eq!(
+            step_ui_font_scale_percent("140", StepAction::Increment).unwrap(),
+            None
+        );
+        assert_eq!(
+            step_ui_font_scale_percent("85.5", StepAction::Decrement).unwrap(),
+            Some("85".to_string())
+        );
+        assert_eq!(
+            step_ui_font_scale_percent("139.5", StepAction::Increment).unwrap(),
+            Some("140".to_string())
+        );
+        let (field, _) = step_ui_font_scale_percent("1.0", StepAction::Increment).unwrap_err();
+        assert_eq!(field, SettingsField::UiFontScale);
+    }
+
+    #[gpui::test]
+    fn ui_font_scale_percent_round_trips_and_rejects_out_of_range(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original_scale = 1.125_f32;
+        let original = Settings {
+            ui_font_scale: original_scale,
+            ..Settings::default()
+        };
+        let (form, window) =
+            cx.add_window_view(|w, cx| SettingsModal::new(original.clone(), path.clone(), w, cx));
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.attach(SettingsSection::General, w, cx);
+                assert_eq!(form.ui_font_scale.read(cx).value().as_ref(), "112.5");
+                assert!(!form.has_changes(cx));
+                form.switch_section(SettingsSection::Appearance, w, cx);
+                w.focus(&form.ui_font_scale.focus_handle(cx), cx);
+            });
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes("up");
+        window.run_until_parked();
+        assert_eq!(
+            form.read_with(window, |form, cx| form.ui_font_scale.read(cx).value())
+                .as_ref(),
+            "113.5"
+        );
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.switch_section(SettingsSection::General, w, cx);
+
+                form.ui_font_scale
+                    .update(cx, |input, cx| input.set_value("150", w, cx));
+                assert!(form.has_changes(cx));
+                form.save(false, w, cx);
+                assert_eq!(form.ui_font_scale.read(cx).value().as_ref(), "150");
+                assert_eq!(form.section(), SettingsSection::Appearance);
+                assert!(form.ui_font_scale.focus_handle(cx).is_focused(w));
+                assert!(form.error.as_deref().unwrap().contains("界面字号缩放"));
+                assert!(form.take_saved().is_none());
+                assert!(!path.exists());
+
+                form.ui_font_scale
+                    .update(cx, |input, cx| input.set_value("112.5", w, cx));
+                assert!(!form.has_changes(cx));
+                form.save(false, w, cx);
+                let (saved, changed) = form.take_saved().unwrap();
+                assert!(!changed);
+                assert_eq!(saved.ui_font_scale, original_scale);
+                assert_eq!(
+                    Settings::load_at(path.clone()).unwrap().ui_font_scale,
+                    original_scale
+                );
+
+                form.ui_font_scale
+                    .update(cx, |input, cx| input.set_value("125%", w, cx));
+                assert!(form.has_changes(cx));
+                form.save(false, w, cx);
+                let (saved, changed) = form.take_saved().unwrap();
+                assert!(changed);
+                assert_eq!(saved.ui_font_scale, 1.25);
+                assert_eq!(form.ui_font_scale.read(cx).value().as_ref(), "125");
+                assert_eq!(Settings::load_at(path).unwrap().ui_font_scale, 1.25);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn ui_font_scale_reopens_persisted_values_at_bounds(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (scale, expected) in [(0.85_f32, "85"), (1.125_f32, "112.5"), (1.40_f32, "140")] {
+            let settings = Settings {
+                ui_font_scale: scale,
+                ..Settings::default()
+            };
+            settings.save_at(path.clone()).unwrap();
+            let loaded = Settings::load_at(path.clone()).unwrap();
+            let (form, window) =
+                cx.add_window_view(|w, cx| SettingsModal::new(loaded, path.clone(), w, cx));
+            window.update(|w, app| {
+                form.update(app, |form, cx| {
+                    form.attach(SettingsSection::Appearance, w, cx);
+                    assert_eq!(form.ui_font_scale.read(cx).value().as_ref(), expected);
+                    assert!(!form.has_changes(cx));
+                });
+            });
+        }
+    }
+}

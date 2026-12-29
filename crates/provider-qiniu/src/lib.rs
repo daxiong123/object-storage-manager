@@ -13,16 +13,16 @@
 mod sign;
 
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::OnceCell;
 
-use futures_util::StreamExt;
 use object_storage_core::{ByteProgress, StorageError, StorageProvider};
 use object_storage_domain::{
     Bucket, CloudObject, ListObjectsRequest, ListingEntry, ObjectPage, ProviderKind,
 };
 use reqwest::header::AUTHORIZATION;
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub use sign::QiniuCredential;
 
@@ -48,9 +48,6 @@ struct RegionQueryBody {
 struct RegionQueryHost {
     /// 上传服务域名组（preferred 在前）
     up: RegionQueryDomains,
-    /// 下载源站/区域 IO 域名组（可作为绑定下载域名失败时的回退）。
-    #[serde(default)]
-    io: RegionQueryDomains,
     /// 该 host 的缓存有效期（秒）；缺省 86400（官方 default_ttl）。
     /// ttl 在 host 级别而非响应顶层（官方 RegionResponseBody 同构）。
     #[serde(default = "default_region_ttl")]
@@ -81,20 +78,21 @@ pub struct QiniuProvider {
     rsf_base: reqwest::Url,
     rs_base: reqwest::Url,
     up_base: reqwest::Url,
-    /// 下载域名协议（生产恒为 https；测试指向本地 mock 时切 http）
-    download_use_https: bool,
-    /// 区域缓存（bucket → 上传端点）：UC /v4/query 结果 + 到期时刻。
+    #[cfg(test)]
+    local_http_download: bool,
+    /// 按桶共享进行中的 UC 查询和有效期内的上传端点。
     /// 只缓存 up 域名（本 App 用到的区域能力只有上传；下载走空间绑定域名，
     /// 删除/列举走全局 RS/RSF，均可路由）。
-    region_cache: std::sync::Mutex<std::collections::HashMap<String, CachedUpEndpoint>>,
+    region_cache:
+        std::sync::Mutex<std::collections::HashMap<String, Arc<OnceCell<CachedUpEndpoint>>>>,
 }
 
 /// 区域上传端点缓存条目。
 struct CachedUpEndpoint {
     /// 上传域名（https 前缀在用时装上，避免缓存里混协议）
     host: String,
-    /// 缓存到期时刻（UC 响应 ttl；到期后重新查询）
-    expires_at: std::time::Instant,
+    queried_at: Instant,
+    ttl: Duration,
 }
 
 impl QiniuProvider {
@@ -141,12 +139,7 @@ impl QiniuProvider {
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
-        let download_http = reqwest::Client::builder()
-            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            // 不设总超时（下载可能持续数十分钟），响应体读停滞才超时。
-            .read_timeout(Duration::from_secs(60))
-            .use_rustls_tls()
+        let download_http = Self::download_client_builder()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         let upload_http = reqwest::Client::builder()
@@ -165,7 +158,8 @@ impl QiniuProvider {
             rsf_base,
             rs_base,
             up_base,
-            download_use_https: true,
+            #[cfg(test)]
+            local_http_download: false,
             region_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -188,18 +182,33 @@ impl QiniuProvider {
             .map_err(|e| StorageError::InvalidInput(format!("URL 拼接失败: {e}")))
     }
 
-    /// 测试专用：下载域名走 http（本地 mock 无 TLS）
+    fn download_client_builder() -> reqwest::ClientBuilder {
+        // 签名在查询串中，禁止重定向降级或通过 Referer 转发签名。
+        reqwest::Client::builder()
+            .https_only(true)
+            .referer(false)
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60))
+            .use_rustls_tls()
+    }
+
     #[cfg(test)]
-    fn set_download_use_https(&mut self, use_https: bool) {
-        self.download_use_https = use_https;
+    fn use_local_download_server(&mut self) {
+        self.local_http_download = true;
+        self.download_http = Self::download_client_builder()
+            .https_only(false)
+            .no_proxy()
+            .build()
+            .unwrap();
     }
 
     fn download_scheme(&self) -> &'static str {
-        if self.download_use_https {
-            "https://"
-        } else {
-            "http://"
+        #[cfg(test)]
+        if self.local_http_download {
+            return "http://";
         }
+        "https://"
     }
 
     /// 查询空间绑定的下载域名。UC `GET /v2/domains?tbl=<bucket>`，V2 签名，
@@ -230,36 +239,29 @@ impl QiniuProvider {
         Ok(domains)
     }
 
+    /// 仅返回空间实际绑定的下载域名（UC `/v2/domains`）。
+    ///
+    /// 不把区域公共源站 `io.domains`（如 `iovip.qbox.me`）拼进下载域名列表：
+    /// 公共源站无法仅凭 `/{key}` 路由到具体空间，直接请求必返 HTTP 404 `no such domain`，
+    /// 还会屏蔽「空间未绑定可用下载域名」的明确提示，或让复制外链生成必 404 的死链。
+    /// 当空间同时绑定自定义域名和七牛临时测试域名时，优先排自定义域名。
     async fn bucket_download_domains(&self, bucket: &str) -> Result<Vec<String>, StorageError> {
-        let mut domains: Vec<String> = self
-            .bucket_domains(bucket)
-            .await?
-            .into_iter()
-            .filter(|d| !d.is_empty())
-            .collect();
-        match self.bucket_io_domains(bucket).await {
-            Ok(io_domains) => {
-                for domain in io_domains.into_iter().filter(|d| !d.is_empty()) {
-                    if !domains.iter().any(|existing| existing == &domain) {
-                        domains.push(domain);
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("[qiniu] io domain query failed (bucket={bucket}): {error}");
+        let mut domains = Vec::new();
+        let mut rejected = 0;
+        for raw in self.bucket_domains(bucket).await? {
+            let Some(host) = download_domain_host(&raw) else {
+                rejected += 1;
+                continue;
+            };
+            if !domains.contains(&host) {
+                domains.push(host);
             }
         }
+        if rejected > 0 {
+            eprintln!("[qiniu] event=download_domain_rejected count={rejected}");
+        }
+        domains.sort_by_key(|domain| is_qiniu_test_domain(domain));
         Ok(domains)
-    }
-
-    async fn bucket_io_domains(&self, bucket: &str) -> Result<Vec<String>, StorageError> {
-        let body = self.query_region_body(bucket).await?;
-        let Some(first) = body.hosts.first() else {
-            return Err(StorageError::InvalidResponse(format!(
-                "bucket_io_domains: 空间 {bucket} 区域查询返回空 hosts"
-            )));
-        };
-        Ok(first.io.domains.clone())
     }
 
     /// 查询空间所在区域的上传域名。UC `GET /v4/query?ak=&bucket=`
@@ -270,31 +272,57 @@ impl QiniuProvider {
     /// 结果按 bucket 缓存（TTL 取响应 `ttl` 秒，缺省 86400）；查询失败回退
     /// 默认智能上传入口 `upload.qiniup.com`（可路由任意区域，慢但可用）。
     async fn bucket_up_host(&self, bucket: &str) -> String {
-        // 1) 缓存命中（未过期）直接用
-        if let Some(host) = self.cached_up_host(bucket) {
-            return host;
-        }
-        // 2) UC 查询
-        match self.query_up_host(bucket).await {
-            Ok((host, ttl)) => {
-                self.cache_up_host(bucket, &host, ttl);
-                host
+        // 只在选取或换代查询时锁表，等待网络时同桶共享结果、不同桶独立。
+        // 初始化任务被暂停或取消后，OnceCell 会让等待者接手，不会永久卡住该桶。
+        let query = {
+            let mut cache = self.region_cache.lock().expect("区域缓存锁毒化");
+            let cell = cache.entry(bucket.to_owned()).or_default();
+            if let Some(entry) = cell.get()
+                && entry.queried_at.elapsed() >= entry.ttl
+            {
+                *cell = Arc::default();
             }
-            Err(error) => {
-                eprintln!(
-                    "[qiniu] region query failed (bucket={bucket}), fallback to {DEFAULT_UP_ENDPOINT_HOST}: {error}"
-                );
-                DEFAULT_UP_ENDPOINT_HOST.to_string()
-            }
-        }
+            Arc::clone(cell)
+        };
+        let result = query.get_or_init(|| self.resolve_up_endpoint(bucket)).await;
+        result.host.clone()
     }
 
-    fn cached_up_host(&self, bucket: &str) -> Option<String> {
-        let cache = self.region_cache.lock().expect("区域缓存锁毒化");
-        cache
-            .get(bucket)
-            .filter(|c| c.expires_at > std::time::Instant::now())
-            .map(|c| c.host.clone())
+    async fn resolve_up_endpoint(&self, bucket: &str) -> CachedUpEndpoint {
+        let started = Instant::now();
+        let (host, ttl_secs) = match self.query_up_host(bucket).await {
+            Ok(found) => {
+                eprintln!(
+                    "[qiniu] event=upload_region_resolved elapsed_ms={} ttl_secs={}",
+                    started.elapsed().as_millis(),
+                    found.1
+                );
+                found
+            }
+            Err(error) => {
+                // 沿用默认入口，仅本轮等待者共享失败结果，下一轮重新查询。
+                // 查询 URL 含 AK 和空间名，不打印原始网络错误或响应正文。
+                let kind = match error {
+                    StorageError::Network(_) => "network",
+                    StorageError::Auth(_) => "auth",
+                    StorageError::RateLimited(_) => "rate_limit",
+                    StorageError::Api { .. } => "api",
+                    StorageError::InvalidResponse(_) => "response",
+                    StorageError::InvalidInput(_) => "input",
+                    StorageError::Io(_) => "io",
+                };
+                eprintln!(
+                    "[qiniu] event=upload_region_fallback reason={kind} elapsed_ms={} host={DEFAULT_UP_ENDPOINT_HOST}",
+                    started.elapsed().as_millis()
+                );
+                (DEFAULT_UP_ENDPOINT_HOST.to_owned(), 0)
+            }
+        };
+        CachedUpEndpoint {
+            host,
+            ttl: Duration::from_secs(ttl_secs),
+            queried_at: Instant::now(),
+        }
     }
 
     /// 本地 mock 测试模式：UC 端点指向 127.0.0.1/localhost 时，上传也直接
@@ -304,17 +332,6 @@ impl QiniuProvider {
             self.uc_base.host_str(),
             Some("127.0.0.1") | Some("localhost")
         )
-    }
-
-    fn cache_up_host(&self, bucket: &str, host: &str, ttl_secs: u64) {
-        let mut cache = self.region_cache.lock().expect("区域缓存锁毒化");
-        cache.insert(
-            bucket.to_string(),
-            CachedUpEndpoint {
-                host: host.to_string(),
-                expires_at: std::time::Instant::now() + std::time::Duration::from_secs(ttl_secs),
-            },
-        );
     }
 
     async fn query_up_host(&self, bucket: &str) -> Result<(String, u64), StorageError> {
@@ -376,29 +393,24 @@ impl QiniuProvider {
             return Err(StorageError::InvalidInput("ttl_secs 必须大于 0".into()));
         }
         let domains = self.bucket_download_domains(bucket).await?;
-        let Some(domain) = domains.first().filter(|d| !d.is_empty()) else {
-            return Err(StorageError::InvalidResponse(format!(
-                "signed_get_url: 空间 {bucket} 未绑定可用下载域名（请在七牛控制台绑定 CDN/测试域名）"
-            )));
-        };
+        let domain = domains.first().ok_or_else(no_download_domain)?;
         self.signed_download_url_for_domain(domain, key, ttl_secs)
     }
 
     fn signed_download_url_for_domain(
         &self,
-        domain: &str,
+        host: &str,
         key: &str,
         ttl_secs: u64,
     ) -> Result<reqwest::Url, StorageError> {
+        let scheme = self.download_scheme();
         let deadline = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| StorageError::InvalidInput(format!("signed_get_url: 系统时间异常: {e}")))?
             .as_secs()
             + ttl_secs;
         let url: reqwest::Url = format!(
-            "{}{}/{}?e={deadline}",
-            self.download_scheme(),
-            domain,
+            "{scheme}{host}/{}?e={deadline}",
             sign::percent_encode_path_value(key)
         )
         .parse()
@@ -419,17 +431,6 @@ impl QiniuProvider {
         }
     }
 
-    /// 下载失败时删除半成品文件；删除也失败则并入错误信息（不静默吞掉）
-    async fn download_cleanup_failed(dest: &Path, cause: String) -> StorageError {
-        match tokio::fs::remove_file(dest).await {
-            Ok(()) => StorageError::Io(format!("download_object: {cause}；已清理半成品文件")),
-            Err(rm) => StorageError::Io(format!(
-                "download_object: {cause}；且清理半成品文件失败: {rm}（残留：{}）",
-                dest.display()
-            )),
-        }
-    }
-
     /// 统一的非 2xx 错误映射（七牛错误响应体为 `{"error": "..."}`，
     /// 且会使用 631/612 等非标准 HTTP 状态码）
     async fn check_status(
@@ -441,27 +442,12 @@ impl QiniuProvider {
         if status.is_success() {
             return Ok(resp);
         }
-        let body = resp.text().await.unwrap_or_default();
-        eprintln!(
-            "[qiniu] {context} HTTP {} body={}",
-            status.as_u16(),
-            truncate(&body, 800)
-        );
-        #[derive(Deserialize)]
-        struct ErrorBody {
-            #[serde(default)]
-            error: Option<String>,
-        }
-        let message = serde_json::from_str::<ErrorBody>(&body)
-            .ok()
-            .and_then(|e| e.error)
-            .unwrap_or_else(|| {
-                if status.as_u16() == 403 && body.contains("403 Forbidden") {
-                    "下载域名拒绝访问，通常是私有空间签名下载或域名配置不匹配".into()
-                } else {
-                    truncate(&body, 500)
-                }
-            });
+        eprintln!("[qiniu] {context} HTTP {}", status.as_u16());
+        // 错误正文损坏时保留已收到的状态分类，尤其是鉴权、限流和写入冲突。
+        let message = match short_body(resp, "错误响应").await {
+            Ok(bytes) => error_message(status.as_u16(), &String::from_utf8_lossy(&bytes)),
+            Err(err) => err.to_string(),
+        };
         match status.as_u16() {
             401 => Err(StorageError::Auth(format!("{context}: {message}"))),
             429 | 573 | 579 => Err(StorageError::RateLimited(format!(
@@ -473,6 +459,56 @@ impl QiniuProvider {
             }),
         }
     }
+}
+
+/// 仅用于错误信息和表单上传回执。超时从收到响应头开始，不限制发送文件的总用时。
+async fn short_body(mut response: reqwest::Response, label: &str) -> Result<Vec<u8>, StorageError> {
+    tokio::time::timeout(object_storage_core::IO_STALL_TIMEOUT, async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            StorageError::Network(format!("七牛{label}读取失败：{}", error.without_url()))
+        })? {
+            if chunk.len() > 64 * 1024 - bytes.len() {
+                return Err(StorageError::InvalidResponse(format!("七牛{label}过大")));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| StorageError::Network(format!("七牛{label}读取超时")))?
+}
+
+fn error_message(status: u16, body: &str) -> String {
+    #[derive(Deserialize)]
+    struct ErrorBody {
+        error: String,
+    }
+    match serde_json::from_str::<ErrorBody>(body) {
+        Ok(response) => response.error,
+        Err(_) if status == 403 && body.contains("403 Forbidden") => {
+            "下载域名拒绝访问，通常是私有空间签名下载或域名配置不匹配".into()
+        }
+        Err(_) => truncate(body, 500),
+    }
+}
+
+async fn verify_upload_receipt(response: reqwest::Response, key: &str) -> Result<(), StorageError> {
+    // 上传策略未指定 returnBody，默认回执应同时包含对象键和服务端内容哈希。
+    #[derive(Deserialize)]
+    struct Receipt {
+        key: String,
+        hash: String,
+    }
+    let body = short_body(response, "上传回执").await?;
+    let receipt = serde_json::from_slice::<Receipt>(&body)
+        .map_err(|_| StorageError::InvalidResponse("七牛上传回执缺失或格式异常".into()))?;
+    if receipt.key != key || receipt.hash.trim().is_empty() {
+        return Err(StorageError::InvalidResponse(
+            "七牛上传回执的对象键不符或哈希为空".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn text_or_invalid(resp: reqwest::Response, context: &str) -> Result<String, StorageError> {
@@ -504,6 +540,37 @@ fn with_attempted_download_hosts(error: StorageError, hosts: &[String]) -> Stora
         }
         StorageError::Io(message) => StorageError::Io(format!("{message}{suffix}")),
     }
+}
+
+fn no_download_domain() -> StorageError {
+    StorageError::InvalidResponse(
+        "空间未绑定可用下载域名，请在七牛控制台配置支持 HTTPS 的域名".into(),
+    )
+}
+
+/// UC 只应返回下载主机或 HTTPS 源地址。拒绝包含路径、用户信息或其他协议的条目。
+fn download_domain_host(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let host = match raw.split_once("://") {
+        Some((scheme, host)) if scheme.eq_ignore_ascii_case("https") => host,
+        Some(_) => return None,
+        None => raw,
+    };
+    let host = host.strip_suffix('/').unwrap_or(host);
+    if host.contains(['/', '\\', '@', '?', '#']) || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = reqwest::Url::parse(&format!("https://{host}")).ok()?;
+    download_url_host(&url)
+}
+
+fn is_qiniu_test_domain(host_port: &str) -> bool {
+    let host = host_port
+        .split(':')
+        .next()
+        .unwrap_or(host_port)
+        .to_ascii_lowercase();
+    host.ends_with(".bkt.clouddn.com") || host.ends_with("-bkt.clouddn.com")
 }
 
 fn download_url_host(url: &reqwest::Url) -> Option<String> {
@@ -665,13 +732,14 @@ impl StorageProvider for QiniuProvider {
         })
     }
 
-    async fn download_object_to_file(
+    async fn stage_download(
         &self,
         bucket: &str,
         key: &str,
         dest: &Path,
+        plan: &object_storage_core::DownloadPlan,
         progress: Option<ByteProgress>,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<object_storage_core::StagedDownload, StorageError> {
         if bucket.is_empty() {
             return Err(StorageError::InvalidInput("bucket 不能为空".into()));
         }
@@ -683,120 +751,48 @@ impl StorageProvider for QiniuProvider {
         }
 
         let domains = self.bucket_download_domains(bucket).await?;
-        if domains.is_empty() {
-            return Err(StorageError::InvalidResponse(format!(
-                "download_object: 空间 {bucket} 未绑定可用下载域名（请在七牛控制台绑定 CDN/测试域名）"
-            )));
-        }
-
         let mut attempted_hosts = Vec::new();
-        let mut last_error = None;
-        let mut resp = None;
-        for (domain_ix, domain) in domains.iter().enumerate() {
+        for (index, domain) in domains.iter().enumerate() {
             let signed_url = self.signed_download_url_for_domain(domain, key, 3600)?;
-            let host = download_url_host(&signed_url).unwrap_or_else(|| domain.to_string());
-            attempted_hosts.push(host.clone());
-            let result = async {
-                // 下载专用客户端不带总超时（大文件）
-                let resp = self
-                    .download_http
-                    .get(signed_url)
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        // 签名下载 URL（含 token）不得进错误文本
-                        StorageError::Network(format!("download_object: {}", e.without_url()))
-                    })?;
-                self.check_status(resp, &format!("download_object[{host}]"))
-                    .await
-            }
-            .await;
-            match result {
-                Ok(ok) => {
-                    resp = Some(ok);
-                    break;
+            let target = format!("{}{domain}", self.download_scheme());
+            attempted_hosts.push(target.clone());
+            let result = match self.download_http.get(signed_url).send().await {
+                Ok(resp) => {
+                    self.check_status(resp, &format!("download_object[{target}]"))
+                        .await
                 }
-                Err(error) => {
-                    let can_try_next = domain_ix + 1 < domains.len()
-                        && Self::should_try_next_download_domain(&error);
-                    if can_try_next {
-                        eprintln!(
-                            "[qiniu] download via host {host} failed, trying next domain: {error}"
-                        );
-                        last_error = Some(error);
-                        continue;
-                    }
-                    return Err(with_attempted_download_hosts(error, &attempted_hosts));
-                }
-            }
-        }
-        let resp = resp.ok_or_else(|| {
-            last_error
-                .map(|error| with_attempted_download_hosts(error, &attempted_hosts))
-                .unwrap_or_else(|| {
-                    StorageError::InvalidResponse(format!(
-                    "download_object: 空间 {bucket} 未绑定可用下载域名（请在七牛控制台绑定 CDN/测试域名）"
-                ))
-                })
-        })?;
-        let content_len = resp.content_length();
-
-        // 流式落盘：分块写，不驻留整文件（内存红线，agents.md §2）。
-        // 中途失败则清理半成品文件后响报（错误永不静默）。
-        let guard = object_storage_core::PartialFileGuard::new(dest);
-        let mut file = tokio::fs::File::create(guard.temp_path())
-            .await
-            .map_err(|e| {
-                StorageError::Io(format!(
-                    "download_object: 创建本地文件 {} 失败: {e}",
-                    dest.display()
-                ))
-            })?;
-        let mut total: u64 = 0;
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            // 下载 URL 带 `token=AK:签名`，reqwest 的 Display 会把整条 URL 拼进错误文本，
-            // 必须 without_url，否则签名会进 UI 与日志。
-            let chunk = chunk.map_err(|e| {
-                StorageError::Network(format!(
-                    "download_object: 接收数据中断: {}",
+                Err(e) => Err(StorageError::Network(format!(
+                    "无法建立安全下载连接，请检查网络及域名的 HTTPS 配置（{}）",
                     e.without_url()
-                ))
-            })?;
-            if let Err(e) = file.write_all(&chunk).await {
-                return Err(Self::download_cleanup_failed(
-                    guard.temp_path(),
-                    format!("写入本地文件失败: {e}"),
-                )
-                .await);
+                ))),
+            };
+            match result {
+                Ok(resp) => {
+                    return object_storage_core::StagedDownload::receive(
+                        resp, dest, plan, progress,
+                    )
+                    .await;
+                }
+                Err(error)
+                    if index + 1 < domains.len()
+                        && Self::should_try_next_download_domain(&error) =>
+                {
+                    eprintln!("[qiniu] event=download_next_domain attempt={}", index + 1);
+                }
+                Err(error) => return Err(with_attempted_download_hosts(error, &attempted_hosts)),
             }
-            total += chunk.len() as u64;
-            if let Some(cb) = &progress {
-                cb(total, content_len);
-            }
         }
-        if let Err(e) = file.flush().await {
-            return Err(Self::download_cleanup_failed(
-                guard.temp_path(),
-                format!("写入本地文件失败: {e}"),
-            )
-            .await);
-        }
-        if let Err(e) = guard.commit() {
-            return Err(StorageError::Io(format!(
-                "download_object: 写入目标文件 {} 失败: {e}",
-                dest.display()
-            )));
-        }
-        Ok(total)
+        Err(no_download_domain())
     }
 
-    async fn upload_object_from_file(
+    async fn upload_open_file(
         &self,
         bucket: &str,
         key: &str,
-        source: &Path,
+        file: tokio::fs::File,
+        create_only: bool,
         progress: Option<ByteProgress>,
+        commit: object_storage_core::UploadCommit,
     ) -> Result<u64, StorageError> {
         if bucket.is_empty() {
             return Err(StorageError::InvalidInput("bucket 不能为空".into()));
@@ -804,32 +800,16 @@ impl StorageProvider for QiniuProvider {
         if key.is_empty() {
             return Err(StorageError::InvalidInput("key 不能为空".into()));
         }
-        let meta = tokio::fs::metadata(source).await.map_err(|e| {
-            StorageError::Io(format!(
-                "upload_object: 读取本地文件 {} 失败: {e}",
-                source.display()
-            ))
-        })?;
-        if meta.is_dir() {
-            return Err(StorageError::InvalidInput(format!(
-                "upload_object: {} 是目录，本里程碑只上传文件",
-                source.display()
-            )));
-        }
-        let file_len = meta.len();
-        let file = tokio::fs::File::open(source).await.map_err(|e| {
-            StorageError::Io(format!(
-                "upload_object: 打开本地文件 {} 失败: {e}",
-                source.display()
-            ))
-        })?;
-
+        let upload = object_storage_core::UploadBody::new(file, progress, commit)
+            .await?
+            .with_read_ahead();
+        let file_len = upload.size();
         let deadline = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| StorageError::InvalidInput(format!("upload_object: 系统时间异常: {e}")))?
             .as_secs()
             + 3600;
-        let token = sign::upload_token(&self.cred, bucket, key, deadline);
+        let token = sign::upload_token(&self.cred, bucket, key, deadline, create_only);
         // 区域上传域名：UC /v4/query 解析（带缓存）；非华东 bucket 上传到
         // 华东域名会被慢路由甚至拒绝，因此必须按 bucket 解析。
         // 测试模式（本地 mock）直接用注入的 up_base。
@@ -841,73 +821,47 @@ impl StorageProvider for QiniuProvider {
                 .parse()
                 .map_err(|e| StorageError::InvalidInput(format!("上传端点不合法: {e}")))?
         };
-        let file_name = source
-            .file_name()
-            .and_then(|n| n.to_str())
+        let file_name = key
+            .rsplit('/')
+            .next()
+            .filter(|n| !n.is_empty())
             .unwrap_or("file")
-            .to_string();
-
-        // 64KiB 分块读盘，wrap_stream 喂给 multipart；已知长度让 reqwest 算 Content-Length。
-        // 进度按「已交给 HTTP body 的字节」计（与实际上传进度同阶）。
-        if let Some(cb) = &progress {
-            cb(0, Some(file_len));
-        }
-        let stream = futures_util::stream::unfold(
-            (file, 0u64, progress, file_len),
-            |(mut file, done, progress, file_len)| async move {
-                let mut buf = vec![0u8; 64 * 1024];
-                match file.read(&mut buf).await {
-                    Ok(0) => None,
-                    Ok(n) => {
-                        buf.truncate(n);
-                        let done = done + n as u64;
-                        if let Some(cb) = &progress {
-                            cb(done, Some(file_len));
-                        }
-                        Some((
-                            Ok::<_, std::io::Error>(buf),
-                            (file, done, progress, file_len),
-                        ))
-                    }
-                    Err(e) => Some((Err(e), (file, done, progress, file_len))),
-                }
-            },
-        );
-        let tracker = object_storage_core::StallTracker::new();
-        let tracker_stream = tracker.clone();
-        let stream = stream.map(move |item| {
-            if item.is_ok() {
-                tracker_stream.touch();
-            }
-            item
-        });
-        let part = reqwest::multipart::Part::stream_with_length(
-            reqwest::Body::wrap_stream(stream),
-            file_len,
-        )
-        .file_name(file_name)
-        .mime_str("application/octet-stream")
-        .map_err(|e| StorageError::InvalidInput(format!("upload_object: MIME 设置失败: {e}")))?;
-        let form = reqwest::multipart::Form::new()
-            .text("token", token)
-            .text("key", key.to_string())
-            .part("file", part);
-        let send = async {
-            self.upload_http
-                .post(up_url)
-                .multipart(form)
-                .send()
-                .await
-                .map_err(|e| StorageError::Network(format!("upload_object: {e}")))
+            .to_owned();
+        let sending = Instant::now();
+        let resp = upload
+            .send(|body| {
+                let part = reqwest::multipart::Part::stream_with_length(body, file_len)
+                    .file_name(file_name)
+                    .mime_str("application/octet-stream")
+                    .map_err(|e| StorageError::InvalidInput(format!("上传 MIME 设置失败：{e}")))?;
+                let form = reqwest::multipart::Form::new()
+                    .text("token", token)
+                    .text("key", key.to_string())
+                    .part("file", part);
+                Ok(self.upload_http.post(up_url).multipart(form))
+            })
+            .await?;
+        let context = if create_only && resp.status().as_u16() == 614 {
+            "云端目标已存在或发生写入冲突，请刷新后重新选择名称"
+        } else {
+            "upload_object"
         };
-        let resp = object_storage_core::with_stall_timeout(
-            send,
-            &tracker,
-            object_storage_core::IO_STALL_TIMEOUT,
-        )
-        .await?;
-        let _resp = self.check_status(resp, "upload_object").await?;
-        Ok(file_len)
+        let headers = Instant::now();
+        let status = resp.status().as_u16();
+        // 消费完整回执才能复用 HTTP/1.1 连接。提交后回执异常交给队列提示核对云端。
+        let result = match self.check_status(resp, context).await {
+            Ok(receipt) => verify_upload_receipt(receipt, key).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() || sending.elapsed() >= Duration::from_secs(1) {
+            eprintln!(
+                "[qiniu] event=upload_response status={status} to_headers_ms={} receipt_ms={} confirmed={}",
+                headers.duration_since(sending).as_millis(),
+                headers.elapsed().as_millis(),
+                result.is_ok()
+            );
+        }
+        result.map(|_| file_len)
     }
 
     async fn delete_object(&self, bucket: &str, key: &str) -> Result<(), StorageError> {
@@ -948,6 +902,7 @@ impl StorageProvider for QiniuProvider {
 
 #[cfg(test)]
 mod tests {
+    mod upload;
     use super::*;
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener};
@@ -955,6 +910,7 @@ mod tests {
     use std::thread;
 
     struct CapturedRequest {
+        body: Vec<u8>,
         request_line: String,
         headers: Vec<(String, String)>,
     }
@@ -1017,7 +973,13 @@ mod tests {
                     buf.extend_from_slice(&chunk[..n]);
                 }
             }
+            let header_end = buf
+                .windows(4)
+                .position(|chunk| chunk == b"\r\n\r\n")
+                .unwrap()
+                + 4;
             *captured_clone.lock().unwrap() = Some(CapturedRequest {
+                body: buf[header_end..].to_vec(),
                 request_line,
                 headers,
             });
@@ -1035,6 +997,108 @@ mod tests {
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let base = format!("http://{addr}");
         QiniuProvider::with_all_endpoints(cred, &base, &base, &base, &base).unwrap()
+    }
+
+    #[test]
+    fn create_only_upload_binds_policy_to_request_and_rejects_conflict() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let path =
+            std::env::temp_dir().join(format!("stratum-qiniu-commit-{}", std::process::id()));
+        std::fs::write(&path, b"upload payload").unwrap();
+        for (create_only, status) in [(true, 200), (false, 200), (true, 614)] {
+            let (addr, captured) = spawn_mock(
+                status,
+                if status == 200 {
+                    r#"{"hash":"etag","key":"a/b.bin"}"#
+                } else {
+                    r#"{"error":"file exists"}"#
+                },
+            );
+            let provider = test_provider(addr);
+            let committed = Arc::new(AtomicUsize::new(0));
+            let calls = committed.clone();
+            let file = tokio::fs::File::from_std(std::fs::File::open(&path).unwrap());
+            let result = tokio().block_on(provider.upload_open_file(
+                "b1",
+                "a/b.bin",
+                file,
+                create_only,
+                None,
+                Arc::new(move |meta| {
+                    assert_eq!(meta.len(), 14);
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+            ));
+            if status == 200 {
+                assert_eq!(result.unwrap(), 14)
+            } else {
+                assert!(
+                    matches!(result, Err(StorageError::Api { status: 614, .. })),
+                    "{result:?}"
+                )
+            }
+            assert_eq!(committed.load(Ordering::SeqCst), 1);
+            use base64::{Engine, engine::general_purpose::URL_SAFE};
+            let request = captured.lock().unwrap().take().unwrap();
+            let form = std::str::from_utf8(&request.body).unwrap();
+            let token = form
+                .split_once("name=\"token\"\r\n\r\n")
+                .unwrap()
+                .1
+                .lines()
+                .next()
+                .unwrap();
+            let policy = URL_SAFE.decode(token.rsplit(':').next().unwrap()).unwrap();
+            assert_eq!(sign::sign_with_data(&provider.cred, &policy), token);
+            let policy: serde_json::Value = serde_json::from_slice(&policy).unwrap();
+            assert_eq!(policy["scope"], "b1:a/b.bin");
+            if create_only {
+                assert_eq!(policy["insertOnly"], 1);
+                assert_eq!(policy["forceInsertOnly"], true);
+            } else {
+                assert!(policy.get("insertOnly").is_none());
+                assert!(policy.get("forceInsertOnly").is_none());
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn download_folder_lists_flat_pages_with_encoded_cursor() {
+        let mut request = ListObjectsRequest::new("b1");
+        request.prefix = Some("images/".into());
+        request.limit = 1000;
+        let (addr, _) = spawn_mock(
+            200,
+            r#"{"marker":"page/2","items":[{"key":"images/a/1.png","fsize":4,"putTime":0}]}"#,
+        );
+        let page = tokio()
+            .block_on(test_provider(addr).list_objects(request.clone()))
+            .unwrap();
+        assert!(
+            matches!(&page.entries[..],[ListingEntry::Object(obj)] if obj.key=="images/a/1.png" && obj.size==4)
+        );
+        assert_eq!(page.next_marker.as_deref(), Some("page/2"));
+        request.marker = page.next_marker;
+        let (addr, captured) = spawn_mock(
+            200,
+            r#"{"marker":"","items":[{"key":"images/b/1.png","fsize":0,"putTime":0}]}"#,
+        );
+        let page = tokio()
+            .block_on(test_provider(addr).list_objects(request))
+            .unwrap();
+        assert!(!page.has_more());
+        assert!(
+            matches!(&page.entries[..],[ListingEntry::Object(obj)] if obj.key=="images/b/1.png" && obj.size==0)
+        );
+        let line = captured.lock().unwrap().take().unwrap().request_line;
+        assert!(
+            line.contains("prefix=images%2F")
+                && line.contains("marker=page%2F2")
+                && !line.contains("delimiter="),
+            "{line}"
+        );
     }
 
     fn tokio() -> tokio::runtime::Runtime {
@@ -1225,7 +1289,7 @@ mod tests {
         let rsf = format!("http://{addr_b}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
 
         let dir = std::env::temp_dir().join(format!(
             "cloudstorage-dl-{}-{}",
@@ -1304,7 +1368,7 @@ mod tests {
         let rsf = format!("http://{addr_b}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
 
         let dir = std::env::temp_dir().join(format!(
             "cloudstorage-dl404-{}-{}",
@@ -1351,7 +1415,7 @@ mod tests {
         let rsf = format!("http://{good_addr}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
 
         let dir = std::env::temp_dir().join(format!(
             "cloudstorage-dl-retry-{}-{}",
@@ -1390,7 +1454,7 @@ mod tests {
         let rsf = format!("http://{addr_b}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
         let dest =
             std::env::temp_dir().join(format!("cloudstorage-forbidden-{}", std::process::id()));
 
@@ -1554,12 +1618,12 @@ mod tests {
             "/v4/query 是公开接口，不带 Authorization"
         );
 
-        // 缓存写入后命中（不再发请求）
-        provider.cache_up_host("b1", "cached.example.com", 600);
-        assert_eq!(
-            provider.cached_up_host("b1").as_deref(),
-            Some("cached.example.com")
-        );
+        // 直接调用真实解析入口，首次成功后即使一次性服务已关闭也应命中缓存。
+        let (addr, _) = spawn_mock(200, body);
+        let provider = test_provider(addr);
+        let runtime = tokio();
+        assert_eq!(runtime.block_on(provider.bucket_up_host("b1")), host);
+        assert_eq!(runtime.block_on(provider.bucket_up_host("b1")), host);
     }
 
     #[test]
@@ -1611,5 +1675,139 @@ mod tests {
             .block_on(provider.signed_get_url("b1", "a", 0))
             .unwrap_err();
         assert!(matches!(err, StorageError::InvalidInput(_)), "实际 {err:?}");
+    }
+
+    #[test]
+    fn empty_bound_domains_fails_actionably_without_falling_back_to_io_vip() {
+        let (uc_dl, _) = spawn_mock(200, "[]");
+        let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
+        let provider = QiniuProvider::with_endpoints(
+            cred.clone(),
+            &format!("http://{uc_dl}"),
+            &format!("http://{uc_dl}"),
+        )
+        .unwrap();
+        let dest =
+            std::env::temp_dir().join(format!("cloudstorage-nodomain-{}", std::process::id()));
+        let dl_err = tokio()
+            .block_on(provider.download_object_to_file("b1", "a.txt", &dest, None))
+            .unwrap_err();
+        match &dl_err {
+            StorageError::InvalidResponse(msg) => {
+                assert!(msg.contains("未绑定可用下载域名"), "实际: {msg}");
+                assert!(!msg.contains("iovip"), "不应回退到公共源站: {msg}");
+            }
+            other => panic!("应报 InvalidResponse，实际: {other:?}"),
+        }
+
+        let (uc_url, _) = spawn_mock(200, "[]");
+        let provider = QiniuProvider::with_endpoints(
+            cred,
+            &format!("http://{uc_url}"),
+            &format!("http://{uc_url}"),
+        )
+        .unwrap();
+        let url_err = tokio()
+            .block_on(provider.signed_get_url("b1", "a.txt", 3600))
+            .unwrap_err();
+        match &url_err {
+            StorageError::InvalidResponse(msg) => {
+                assert!(msg.contains("未绑定可用下载域名"), "实际: {msg}");
+                assert!(
+                    !msg.contains("iovip"),
+                    "复制外链不应生成公共源站链接: {msg}"
+                );
+            }
+            other => panic!("应报 InvalidResponse，实际: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn signed_get_url_prioritizes_custom_https_domain_and_never_downgrades() {
+        for (body, prefix) in [
+            (
+                r#"["http://plain.example.com","demo.hn-bkt.clouddn.com","https://cdn.example.com/"]"#,
+                "https://cdn.example.com/",
+            ),
+            (
+                r#"["demo.bkt.clouddn.com"]"#,
+                "https://demo.bkt.clouddn.com/",
+            ),
+        ] {
+            let provider = test_provider(spawn_mock(200, body).0);
+            let url = tokio()
+                .block_on(provider.signed_get_url("b1", "a.txt", 3600))
+                .unwrap();
+            assert!(url.starts_with(prefix));
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_domain_for_both_signed_links_and_downloads() {
+        const UNSAFE: &str = r#"["http://plain.example.com","https://user@cdn.example.com","test.com/path","test.com?token=secret","ftp://invalid"]"#;
+        let provider = test_provider(spawn_mock(200, UNSAFE).0);
+        let err = tokio()
+            .block_on(provider.signed_get_url("b1", "a.txt", 3600))
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTPS"));
+        let provider = test_provider(spawn_mock(200, UNSAFE).0);
+        let dest = std::env::temp_dir().join(format!("stratum-no-http-{}", std::process::id()));
+        let err = tokio()
+            .block_on(provider.download_object_to_file("b1", "a.txt", &dest, None))
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTPS"));
+        assert!(!err.to_string().contains("secret"));
+        assert!(!dest.exists());
+        let err = tokio()
+            .block_on(provider.download_http.get("http://127.0.0.1:9/").send())
+            .unwrap_err();
+        assert!(err.is_builder());
+    }
+
+    #[test]
+    fn tls_failure_tries_next_https_domain_without_plaintext_retry() {
+        let listeners = [
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+        ];
+        let addresses = listeners.each_ref().map(|l| l.local_addr().unwrap());
+        let servers = listeners.each_ref().map(|l| {
+            let listener = l.try_clone().unwrap();
+            thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut first = [0; 1];
+                stream.read_exact(&mut first).unwrap();
+                assert_eq!(first[0], 0x16, "应首先发起 TLS 握手");
+            })
+        });
+        let domains = format!(r#"["{}","{}"]"#, addresses[0], addresses[1]);
+        let provider = test_provider(spawn_mock(200, domains.leak()).0);
+        let dest = std::env::temp_dir().join(format!("stratum-tls-only-{}", std::process::id()));
+        let err = tokio().block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                provider.download_object_to_file("b1", "private.txt", &dest, None),
+            )
+            .await
+            .unwrap()
+            .unwrap_err()
+        });
+        let message = err.to_string();
+        for ((listener, server), addr) in listeners.into_iter().zip(servers).zip(addresses) {
+            assert!(message.contains(&format!("https://{addr}")));
+            server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+        assert!(!message.contains("http://"));
+        assert!(!message.contains("private.txt"));
+        assert!(!message.contains("token="));
+        assert!(!dest.exists());
     }
 }

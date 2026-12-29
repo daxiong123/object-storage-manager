@@ -86,11 +86,17 @@ pub(crate) fn upload_token(
     bucket: &str,
     key: &str,
     deadline_unix: u64,
+    create_only: bool,
 ) -> String {
-    let policy = serde_json::json!({
+    let mut policy = serde_json::json!({
         "scope": format!("{bucket}:{key}"),
         "deadline": deadline_unix,
     });
+    if create_only {
+        // Kodo 的 insertOnly 仍允许同名同 hash 返回成功。新建模式同时拒绝重复内容。
+        policy["insertOnly"] = serde_json::json!(1);
+        policy["forceInsertOnly"] = serde_json::json!(true);
+    }
     sign_with_data(cred, policy.to_string().as_bytes())
 }
 

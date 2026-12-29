@@ -1,12 +1,12 @@
 //! 主窗口 Workspace。
 //!
-//! 结构（agents.md §7）：Unified Titlebar + Sidebar(180/220/360) + Content。
-//! - Titlebar 只放**窗口级导航**：侧栏开关、后退/前进、当前位置（面包屑 / ⌘L 路径框）。
+//! 主窗口采用贯通侧栏和内容区两列布局。
+//! - 统一标题栏提供导航、当前位置、版本更新与传输入口。
 //! - 对象区的操作（上传 / 更多 / 过滤）在**表格正上方**的工具栏里（`object_list.rs` 的
 //!   `render_object_toolbar`，操作在左、搜索在右）：它们作用于对象列表而非窗口，放在表格
 //!   正上方更贴近作用范围，也不必和标题栏的窗口拖拽区抢位置。
-//! - Sidebar 折叠为 44px 图标栏（规范硬指标；gpui-component 自带 Sidebar 固定 255px/48px，
-//!   无法满足，故自建，用其 Icon/主题 token 保持视觉一致）。
+//! - 自建侧栏通过 `RAIL_WIDTH` 定义折叠宽度，
+//!   避免受库组件固定宽度限制。
 //! - Sidebar 宽度用 gpui-component Resizable；折叠/展开切换布局变体（不同的 resizable group id），
 //!   使每种变体各自记住拖拽后的宽度。
 //! - Action 处理见 `crate::actions`：⌘⌥S / ⌘W / ⌘Q 与菜单共享同一 Action。
@@ -35,13 +35,13 @@ use gpui::{
     px, uniform_list,
 };
 use gpui_component::{
-    ActiveTheme, Disableable as _, Icon, IconName, Sizable, Size, Theme, button::Button,
-    button::ButtonVariants as _, checkbox::Checkbox, h_flex, input::Editor, input::EditorState,
-    input::Input, input::InputEvent, input::InputState, resizable::h_resizable,
-    resizable::resizable_panel, scroll::ScrollableElement, spinner::Spinner, v_flex,
+    ActiveTheme, Disableable as _, FocusTrapElement as _, Icon, IconName, Sizable, Size, Theme,
+    button::Button, button::ButtonVariants as _, checkbox::Checkbox, h_flex, input::Editor,
+    input::EditorState, input::Input, input::InputEvent, input::InputState, resizable::h_resizable,
+    resizable::resizable_panel, spinner::Spinner, v_flex,
 };
 
-use object_storage_app::{AppServices, PersistedTransfer};
+use object_storage_app::AppServices;
 use object_storage_core::ByteProgress;
 use object_storage_domain::{
     Account, Bucket, CloudObject, ListObjectsRequest, ListingEntry, ProviderKind,
@@ -92,8 +92,7 @@ mod preview;
 mod prompt;
 mod quit;
 mod rename;
-// 重命名弹层的外观单独导出：离屏预览要靠它渲染（见 `rename.rs` 的 `rename_dialog`）。
-pub use rename::{RenameDialogCallback, rename_dialog};
+pub use rename::inline_rename_field;
 mod selection;
 mod settings;
 mod sidebar;
@@ -122,10 +121,10 @@ use self::titlebar::{breadcrumb_prefixes, collapse_breadcrumb};
 use self::transfers::*;
 use self::update::UpdateState;
 
-/// 左栏折叠后的 Rail 宽度（design.md §3.9：50–52px）。
+/// 侧栏折叠为图标栏时的宽度。
 pub(super) const RAIL_WIDTH: Pixels = px(52.);
 
-/// Sidebar 默认宽度（design.md §3.9：默认 226，范围 180–360）。
+/// 侧栏首次展开时的默认宽度。
 pub(super) const SIDEBAR_DEFAULT: Pixels = px(226.);
 
 pub(super) const SIDEBAR_MIN: Pixels = px(180.);
@@ -272,17 +271,17 @@ pub struct WorkspaceView {
     loading_more: bool,
     /// 下一页标记；None 或空 = 没有更多
     next_marker: Option<String>,
-    /// 当前浏览的目录前缀（None = 根目录），以 `/` 结尾
+    /// 当前浏览目录。目录以前缀表示，以 `/` 结尾。
     current_prefix: Option<String>,
-    /// 导航历史（规范 ⌘[ ⌘]）：`nav_back` 待回退栈，`nav_forward` 回退后可
-    /// 前进栈。条目为历史位置（None = 根目录）。下钻/跳转压 back 清 forward；
+    /// 桶内的回退栈和前进栈分别响应 ⌘[ 和 ⌘]。
+    /// 历史项为浏览目录（None 表示根目录）。跳转会清空前进栈。
     /// 跳桶清空全部（历史只在桶内有意义）。
     nav_back: Vec<Option<String>>,
     nav_forward: Vec<Option<String>>,
     /// 当前预览/详情对象 Key（entries 内查找）
     selected_object_key: Option<String>,
-    /// 多选集合（规范 §7：Click/⌘Click/⇧Click/⌘A）。有序去重；
-    /// `selected_object_key` 始终是其中最后一项（主选），供预览/详情。
+    /// 文件选择集合按插入顺序去重。
+    /// 目录仅作为下载目标，不加入批量文件操作。
     selected_object_keys: indexmap::IndexSet<String>,
     /// 范围选择锚点（对象序号；上次普通/⌘点击的对象，不含目录前缀）。
     selection_anchor: Option<usize>,
@@ -290,8 +289,10 @@ pub struct WorkspaceView {
     renaming: Option<(String, Entity<InputState>)>,
     /// rename 后台执行中（防重入）。
     renaming_busy: bool,
-    /// 重命名弹层里就地显示的错误（校验类问题不写这里，见 `rename.rs`）
+    /// 行内重命名的校验与提交错误。
     rename_error: Option<String>,
+    /// 行内重命名期间监听工作区重新获焦，用于处理窗口切回同帧直接点到其他控件的取消。
+    rename_focus_sub: Option<gpui::Subscription>,
     /// 工具栏的**前缀搜索**框（参照实现叫「文件前缀搜索」）。
     ///
     /// 懒创建：`WorkspaceView::new` 拿不到 `Window`，所以在首次渲染时建（同
@@ -300,10 +301,11 @@ pub struct WorkspaceView {
     /// 语义与服务端一致：提交时把输入值作为 `ListObjectsRequest::prefix` **重新列举**，
     /// 因此能查到「还没加载出来」的对象；本地过滤做不到这点。
     search_input: Option<Entity<InputState>>,
+    /// 已提交的空间内搜索前缀。编辑搜索框时继续显示这一前缀的结果。
+    search_prefix: Option<String>,
     /// ⌘L 路径跳转输入框（Some = 打开中；回车跳转，Esc 经 DismissFilter 关闭）。
     path_input: Option<Entity<InputState>>,
-    /// 标题栏面包屑 `…` 的祖先菜单是否展开（设计稿 2026-12：点 … 列出被折叠的上级，
-    /// 而不是旧版直接跳到某一层前缀）。
+    /// 面包屑 `…` 菜单是否展开。菜单列出被折叠的上级目录。
     breadcrumb_menu_open: bool,
     /// 复制路径按钮的短暂勾选反馈（1.3s 后由 `breadcrumb_copy_gen` 校验回落）。
     breadcrumb_copied: bool,
@@ -320,6 +322,7 @@ pub struct WorkspaceView {
     display_order: Vec<usize>,
     /// 对象列表的虚拟滚动句柄（`uniform_list` 绑定；键盘导航用它把选中行滚进视野）。
     object_list_scroll: UniformListScrollHandle,
+    upload_sync: objects::upload_sync::UploadSync,
     /// 每页条数（底栏右下角选择器；默认 `OBJECTS_PAGE_LIMIT`）。
     page_limit: u32,
     /// 「每页条数」菜单是否展开，以及触发点的窗口坐标。
@@ -327,10 +330,11 @@ pub struct WorkspaceView {
     page_limit_menu_at: Option<Point<Pixels>>,
     /// 应用设置（settings.json 快照；⌘, 可改）。
     settings: object_storage_persistence::Settings,
-    /// settings.json 路径（模态展示与保存用）。
+    /// 设置文件的读写路径。
     settings_path: PathBuf,
-    /// 设置模态（⌘,）。Some 时渲染遮罩。
+    /// 唯一设置窗口的编辑状态，供通知与退出检查共享。
     settings_modal: Option<Entity<SettingsModal>>,
+    settings_window: settings::SettingsWindow,
     /// 系统外观变化的订阅。**必须持有到视图销毁**：gpui 的 `Subscription` 是
     /// RAII，drop 即退订（`subscription.rs` 的 `Drop` 直接调 `unsubscribe()`）。
     /// 曾经把它绑成窗口创建闭包里的局部变量，于是闭包返回时订阅就被取消，
@@ -340,6 +344,7 @@ pub struct WorkspaceView {
     downloading: bool,
     /// 上传选文件面板打开中（防重入）
     uploading: bool,
+    upload_scans: usize,
     /// 远端删除进行中
     deleting: bool,
     /// 预览对象下载/打开进行中
@@ -355,7 +360,8 @@ pub struct WorkspaceView {
     /// 文本对象超过 `TEXT_PREVIEW_MAX_BYTES`：不给编辑器，浮层只提供「用系统应用打开」
     preview_oversized: bool,
     /// 图片预览缩放（0.5–2.0；100% = 1.0）。
-    preview_zoom: f32,
+    preview_picture: preview::PictureTransform,
+    preview_edit: preview::TextPreview,
     /// 图片预览透明棋盘格开关（透明 PNG 默认开启）。
     preview_checker: bool,
     /// 文本编辑器自动换行（默认开启）。
@@ -403,6 +409,8 @@ pub struct WorkspaceView {
     menu_highlight: Option<usize>,
     /// 传输面板是否展开（显示每任务明细）。收起态仅显示一行汇总。
     transfers_expanded: bool,
+    transfer_panel: TransferPanelState,
+    exit_busy: bool,
     /// 当前是否显示对象详情弹层。
     details_overlay_open: bool,
     /// 当前是否显示「关于」弹层（独立于设置模态）。
@@ -414,6 +422,7 @@ pub struct WorkspaceView {
     copying_url: bool,
     /// 新建目录弹窗输入。
     create_folder_input: Option<Entity<InputState>>,
+    create_folder_error: Option<String>,
     /// 新建目录上传占位对象中。
     creating_folder: bool,
     /// 复制/移动目标选择弹窗。
@@ -431,8 +440,8 @@ pub struct WorkspaceView {
     quit_prompt_open: bool,
     /// 自动更新状态（检查 / 下载 / 已就绪 / 手动检查结果）。
     update_state: UpdateState,
-    /// 更新安装确认面板已弹出（与 ⌘Q / 删除 / 保存确认共用 gpui 的单 prompt 约束）。
-    update_prompt_open: bool,
+    /// 更新检查、安装和已安装版本说明使用同一个上层弹窗。
+    release: update::ReleasePanel,
 
     // ---- 串台防护：账号/对象/预览各自的自增代号 ----
     bucket_gen: u64,
@@ -440,10 +449,9 @@ pub struct WorkspaceView {
     preview_gen: u64,
 }
 
-/// 对象多选语义（规范 §7：Click / ⌘Click / ⇧Click / ⌘A）的纯决策逻辑。
+/// 鼠标和键盘共用的选择意图。
 ///
-/// 独立成自由函数以便单测：输入当前选中集合、按键修饰符与点击位置，
-/// 输出新选中集合与是否触发预览（仅普通 Click 主选行为触发预览）。
+/// 修饰键决定替换、切换或扩展选区。双击打开由行激活逻辑单独处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObjectSelectionIntent {
     /// ⌘Click：切换点击项的选中态（不改变其它项）。
@@ -458,11 +466,10 @@ pub(crate) struct ObjectSelectionIntent {
     pub clicked_index: Option<usize>,
 }
 
-/// 点击命中的条目类型：对象参与多选，目录前缀不参与（点击即下钻）。
+/// 点击命中的条目类型。文件可多选，目录只可单选下载，双击进入。
 pub(crate) enum ClickedEntry {
     Object(String),
-    /// 目录前缀点击：命中项不进选择集合；载荷 key 仅为语义完整性保留。
-    CommonPrefix(#[allow(dead_code)] String),
+    CommonPrefix(String),
     None,
 }
 
@@ -487,9 +494,10 @@ pub(super) const BREADCRUMB_MAX_VISIBLE: usize = 4;
 ///
 /// `size` 在后台目录递归时一并取得（`entry.metadata()`），供上传大小上限在
 /// **入队前**筛选，避免为了判断大小再回 UI 线程 stat 一遍。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) struct FolderUploadFile {
     source: PathBuf,
+    metadata: std::fs::Metadata,
     relative_key: String,
     display_name: String,
     size: u64,
@@ -503,8 +511,9 @@ impl gpui::Focusable for WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_pending_notification(window, cx);
         self.ensure_preview_text_editor(window, cx);
-        // 原生菜单栏跟随状态（隐藏/显示边栏、传输抽屉、各项 disabled）。
+        // 原生菜单栏跟随状态（隐藏/显示边栏、传输面板、各项 disabled）。
         // `sync_app_menus` 内部判等，状态没变就什么都不做。
         self.sync_app_menus(cx);
         // 前缀搜索框是工具栏常驻控件：懒创建（new() 拿不到 Window）
@@ -515,82 +524,104 @@ impl Render for WorkspaceView {
             .relative() // 模态遮罩层的定位基准
             .size_full()
             .min_h_0()
-            .key_context(if self.pending_prompt.is_some() {
-                "PromptRoot"
-            } else {
-                "Workspace"
-            })
+            .key_context(
+                if self.pending_prompt.is_some()
+                    || self.transfers_expanded
+                    || self.release.open()
+                    || self.exit_busy
+                {
+                    "PromptRoot"
+                } else {
+                    "Workspace"
+                },
+            )
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if this.open_menu().is_some() {
                         this.close_all_menus(window, cx);
                     }
+                    // 从外部应用点回本窗口非输入区（first_mouse）时只激活窗口，
+                    // 阻止事件继续冒泡到根节点 track_focus 抢走正在进行的行内重命名焦点。
+                    if event.first_mouse && this.renaming.is_some() {
+                        window.prevent_default();
+                    }
                 }),
             )
-            .on_action(cx.listener(Self::handle_menu_select_prev))
-            .on_action(cx.listener(Self::handle_menu_select_next))
-            .on_action(cx.listener(Self::handle_menu_confirm))
-            .on_action(cx.listener(Self::handle_menu_dismiss))
-            .on_action(cx.listener(Self::handle_toggle_sidebar))
             .on_action(cx.listener(Self::handle_quit))
             .on_action(cx.listener(Self::handle_close_window))
-            .on_action(cx.listener(Self::handle_open_command_palette))
-            .on_action(cx.listener(Self::handle_open_add_modal))
-            .on_action(cx.listener(Self::handle_open_edit_account))
-            .on_action(cx.listener(Self::handle_download_object))
-            .on_action(cx.listener(Self::handle_preview_object))
-            .on_action(cx.listener(Self::handle_upload_files))
-            .on_action(cx.listener(Self::handle_upload_folder))
-            .on_action(cx.listener(Self::handle_refresh))
+            .on_action(cx.listener(Self::handle_open_settings))
             .on_action(cx.listener(Self::handle_hide_app))
             .on_action(cx.listener(Self::handle_hide_other_apps))
             .on_action(cx.listener(Self::handle_show_all_apps))
             .on_action(cx.listener(Self::handle_minimize_window))
             .on_action(cx.listener(Self::handle_zoom_window))
-            .on_action(cx.listener(Self::handle_open_transfer_drawer))
-            .on_action(cx.listener(Self::handle_pause_all_transfers))
-            .on_action(cx.listener(Self::handle_resume_all_transfers))
-            .on_action(cx.listener(Self::handle_delete_object))
-            .on_action(cx.listener(Self::handle_copy_object_url))
-            .on_action(cx.listener(Self::handle_save_text_object))
-            .on_action(cx.listener(Self::handle_format_code))
-            .on_action(cx.listener(Self::handle_select_all))
-            .on_action(cx.listener(Self::handle_select_object_prev))
-            .on_action(cx.listener(Self::handle_select_object_next))
-            .on_action(cx.listener(Self::handle_select_object_prev_range))
-            .on_action(cx.listener(Self::handle_select_object_next_range))
-            .on_action(cx.listener(Self::handle_rename_object))
-            .on_action(cx.listener(Self::handle_dismiss_rename))
-            .on_action(cx.listener(Self::handle_focus_object_search))
-            .on_action(cx.listener(Self::handle_dismiss_filter))
-            .on_action(cx.listener(Self::handle_select_bucket_by_name))
-            .on_action(cx.listener(Self::handle_open_settings))
-            .on_action(cx.listener(Self::handle_open_about))
-            .on_action(cx.listener(Self::handle_check_for_updates))
-            .on_action(cx.listener(Self::handle_open_object))
-            .on_action(cx.listener(Self::handle_reveal_in_finder))
-            .on_action(cx.listener(Self::handle_navigate_back))
-            .on_action(cx.listener(Self::handle_navigate_forward))
-            .on_action(cx.listener(Self::handle_focus_path))
+            .when(
+                !self.exit_busy && !self.release.open() && self.pending_prompt.is_none(),
+                |root| {
+                    root.on_action(cx.listener(Self::handle_open_command_palette))
+                        .on_action(cx.listener(Self::handle_open_transfer_drawer))
+                        .on_action(cx.listener(Self::handle_pause_all_transfers))
+                        .on_action(cx.listener(Self::handle_resume_all_transfers))
+                },
+            )
+            .when(
+                !self.exit_busy
+                    && !self.transfers_expanded
+                    && !self.release.open()
+                    && self.pending_prompt.is_none(),
+                |root| {
+                    root.on_action(cx.listener(Self::handle_menu_select_prev))
+                        .on_action(cx.listener(Self::handle_menu_select_next))
+                        .on_action(cx.listener(Self::handle_menu_confirm))
+                        .on_action(cx.listener(Self::handle_menu_dismiss))
+                        .on_action(cx.listener(Self::handle_toggle_sidebar))
+                        .on_action(cx.listener(Self::handle_open_add_modal))
+                        .on_action(cx.listener(Self::handle_open_edit_account))
+                        .on_action(cx.listener(Self::handle_download_object))
+                        .on_action(cx.listener(Self::handle_preview_object))
+                        .on_action(cx.listener(Self::handle_upload_files))
+                        .on_action(cx.listener(Self::handle_upload_folder))
+                        .on_action(cx.listener(Self::handle_refresh))
+                        .on_action(cx.listener(Self::handle_delete_object))
+                        .on_action(cx.listener(Self::handle_copy_object_url))
+                        .on_action(cx.listener(Self::handle_save_text_object))
+                        .on_action(cx.listener(Self::handle_format_code))
+                        .on_action(cx.listener(Self::handle_select_all))
+                        .on_action(cx.listener(Self::handle_select_object_prev))
+                        .on_action(cx.listener(Self::handle_select_object_next))
+                        .on_action(cx.listener(Self::handle_select_object_prev_range))
+                        .on_action(cx.listener(Self::handle_select_object_next_range))
+                        .on_action(cx.listener(Self::handle_rename_object))
+                        .on_action(cx.listener(Self::handle_dismiss_rename))
+                        .on_action(cx.listener(Self::handle_focus_object_search))
+                        .on_action(cx.listener(Self::handle_dismiss_filter))
+                        .on_action(cx.listener(Self::handle_select_bucket_by_name))
+                        .on_action(cx.listener(Self::handle_open_about))
+                        .on_action(cx.listener(Self::handle_check_for_updates))
+                        .on_action(cx.listener(Self::handle_open_release_notes))
+                        .on_action(cx.listener(Self::handle_open_object))
+                        .on_action(cx.listener(Self::handle_reveal_in_finder))
+                        .on_action(cx.listener(Self::handle_navigate_back))
+                        .on_action(cx.listener(Self::handle_navigate_forward))
+                        .on_action(cx.listener(Self::handle_focus_path))
+                },
+            )
             .bg(theme.background)
             .text_color(theme.foreground)
             // Full-Height 贯通侧栏 + 内容列（顶栏 / 工具栏 / 列表 / 状态条）。
             .child(self.render_body(&theme, cx));
 
+        if self.transfers_expanded {
+            root = root.child(self.render_transfer_panel(&theme, window, cx));
+        }
         // 模态遮罩层（先渲染 → 在下层），命令面板后渲染盖在其上。
         if let Some(modal) = self.account_modal.clone() {
             root = root.child(self.render_account_modal_overlay(&modal, &theme, cx));
         }
-        if let Some(modal) = self.settings_modal.clone() {
-            root = root.child(self.render_settings_modal_overlay(&modal, &theme, cx));
-        }
         if self.details_overlay_open {
             root = root.child(self.render_details_overlay(&theme, cx));
-        }
-        if self.renaming.is_some() {
-            root = root.child(self.render_rename_overlay(&theme, cx));
         }
         if self.preview_overlay_open {
             // 焦点在弹层元素挂载后设置（mouse_down 里设置会被同一点击覆盖）
@@ -609,24 +640,74 @@ impl Render for WorkspaceView {
         if let Some(palette) = self.palette.clone() {
             root = root.child(self.render_palette_overlay(&palette, &theme, cx));
         }
+        if self.release.open() {
+            root = root.child(self.render_release(&theme, window, cx));
+        } else if self.release.installed && !self.any_overlay_open() {
+            root = root.child(self.render_installed_notice(&theme, cx));
+        }
         if self.pending_prompt.is_some() {
             root = root.child(self.render_prompt_overlay(&theme, cx));
+        }
+        if self.exit_busy {
+            root = root.child(
+                overlay::mask(&theme).occlude().child(
+                    overlay::surface(&theme).p(tokens::pad_sheet()).child(
+                        h_flex()
+                            .items_center()
+                            .gap(tokens::gap_group())
+                            .child(Spinner::new().with_size(Size::Small))
+                            .child(if self.release.open() {
+                                "正在保存队列并准备安装…"
+                            } else {
+                                "正在准备退出…"
+                            }),
+                    ),
+                ),
+            );
         }
         root
     }
 }
 
+/// 输入框是否处于 IME 组合态（存在未确认的预编辑文本）。
+///
+/// macOS 原生拼音下 AppKit 通常会先拦截组合态回车，但第三方输入法回流或测试
+/// 派发仍可能让单行 `InputState::enter` 直接发射 `InputEvent::PressEnter`；在
+/// 业务提交入口再检查 `marked_text_range`，避免选词回车误触发远端操作或跳转。
+pub(super) fn input_is_ime_composing(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    input.update(cx, |state, cx| {
+        gpui::EntityInputHandler::marked_text_range(state, window, cx).is_some()
+    })
+}
+
 impl WorkspaceView {
     pub fn new(services: Arc<AppServices>, cx: &mut Context<Self>) -> Self {
-        // 设置（settings.json）：损坏必须显式报错退出（Fail Fast），
-        // 与数据库打不开同级——不能静默重置吞掉用户的自定义配置。
-        let (settings, settings_path) = {
-            let path = object_storage_persistence::settings_path()
-                .expect("无法定位设置文件目录（Application Support）");
-            let settings = object_storage_persistence::Settings::load_at(path.clone())
-                .unwrap_or_else(|error| panic!("设置文件损坏或不可读（{path:?}）：{error}"));
-            (settings, path)
-        };
+        let path = object_storage_persistence::settings_path()
+            .expect("无法定位设置文件目录（Application Support）");
+        Self::with_settings_path(services, path, cx)
+    }
+
+    /// 测试也走同一条设置读写路径，但不读取或写入使用者的应用目录。
+    #[cfg(test)]
+    fn for_test(services: Arc<AppServices>, cx: &mut Context<Self>) -> Self {
+        let directory = tempfile::tempdir().expect("测试设置目录");
+        let path = directory.path().join("settings.json");
+        cx.on_release(move |_, _| drop(directory)).detach();
+        Self::with_settings_path(services, path, cx)
+    }
+
+    fn with_settings_path(
+        services: Arc<AppServices>,
+        settings_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // 设置损坏必须显式报错，与数据库打不开同级，不能静默重置。
+        let settings = object_storage_persistence::Settings::load_at(settings_path.clone())
+            .unwrap_or_else(|error| panic!("设置文件损坏或不可读（{settings_path:?}）：{error}"));
         crate::theme::apply_settings(&settings, None, cx);
         // 传输引擎：任务执行体注入 AppServices 下载（provider 构建即锁即放），
         // 引擎把 future spawn 到 AppServices 的 tokio 运行时上（abort 即断流）。
@@ -636,30 +717,77 @@ impl WorkspaceView {
                 let services = Arc::clone(&services);
                 Box::pin(async move {
                     let (_, provider) = services
-                        .build_provider(&request.account_id)
+                        .build_transfer_provider(&request)
+                        .await
                         .map_err(|e| e.to_string())?;
                     let progress = request.progress.clone();
                     let cb: ByteProgress =
                         Arc::new(move |done, total| progress.report(done, total));
                     match request.op {
-                        TransferOp::Download => provider
-                            .download_object_to_file(
-                                &request.bucket,
-                                &request.key,
-                                &request.dest,
-                                Some(cb),
-                            )
-                            .await
-                            .map_err(|e| e.to_string()),
-                        TransferOp::Upload => provider
-                            .upload_object_from_file(
-                                &request.bucket,
-                                &request.key,
-                                &request.dest,
-                                Some(cb),
-                            )
-                            .await
-                            .map_err(|e| e.to_string()),
+                        TransferOp::Download => {
+                            request.progress.begin_io()?;
+                            download::run_download(&provider, &request, cb).await
+                        }
+                        TransferOp::Upload => {
+                            if request.is_text_save {
+                                preview::verify_text_save_source(
+                                    &provider,
+                                    &request.bucket,
+                                    &request.key,
+                                    &request.dest,
+                                )
+                                .await?;
+                            }
+                            let file = services.open_upload_source(&request).await?;
+                            let progress = request.progress.clone();
+                            let source = request.dest.clone();
+                            request.progress.begin_io()?;
+                            let started = std::time::Instant::now();
+                            let result = provider
+                                .upload_open_file(
+                                    &request.bucket,
+                                    &request.key,
+                                    file,
+                                    !request.is_text_save,
+                                    Some(cb),
+                                    Arc::new(move |identity| {
+                                        progress.validate_upload_handle(identity)?;
+                                        identity.verify_path(&source).map_err(|reason| {
+                                            format!("提交前无法核对源文件：{reason}，请核对后重新提交")
+                                        })?;
+                                        progress.begin_upload_commit()?;
+                                        if started.elapsed().as_secs() >= 1 {
+                                            eprintln!("[transfer] event=upload_last_chunk attempt={progress:?} bytes={} elapsed_ms={}",
+                                                identity.len(), started.elapsed().as_millis());
+                                        }
+                                        Ok(())
+                                    }),
+                                )
+                                .await
+                                .map_err(|e| {
+                                    if matches!(e, object_storage_core::StorageError::Io(_)) {
+                                        request.progress.mark_upload_source_issue();
+                                    } else if !request.is_text_save
+                                        && matches!(
+                                            e,
+                                            object_storage_core::StorageError::Network(_)
+                                                | object_storage_core::StorageError::RateLimited(_)
+                                        )
+                                    {
+                                        request.progress.mark_retryable();
+                                    }
+                                    e.to_string()
+                                });
+                            if result.is_err() || started.elapsed().as_secs() >= 1 {
+                                eprintln!(
+                                    "[transfer] event=upload_finished attempt={:?} ok={} elapsed_ms={}",
+                                    request.progress,
+                                    result.is_ok(),
+                                    started.elapsed().as_millis()
+                                );
+                            }
+                            result
+                        }
                     }
                 })
             })
@@ -670,7 +798,120 @@ impl WorkspaceView {
             settings.transfer_concurrency as usize,
         ));
 
-        // 系统事件 → 传输引擎（spec §25/§26，P0）。
+        // GPUI 的测试调度器只能在测试线程上被唤醒，真实的系统回调在其他线程运行。
+        if !cfg!(test) {
+            Self::install_transfer_monitors(&engine);
+        }
+
+        let mut this = Self {
+            focus_handle: cx.focus_handle(),
+            overlay_focus: cx.focus_handle(),
+            prompt_focus: cx.focus_handle(),
+            pending_prompt: None,
+            sidebar_collapsed: false,
+            palette: None,
+            account_modal: None,
+            services,
+            accounts: Vec::new(),
+            accounts_state: AsyncState::Idle,
+            selected_account_id: None,
+            account_click_gen: 0,
+            account_nodes: HashMap::new(),
+            account_load_seq: 0,
+            buckets: Vec::new(),
+            buckets_state: AsyncState::Idle,
+            selected_bucket: None,
+            entries: Vec::new(),
+            objects_state: AsyncState::Idle,
+            loading_more: false,
+            next_marker: None,
+            current_prefix: None,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            selected_object_key: None,
+            selected_object_keys: indexmap::IndexSet::new(),
+            selection_anchor: None,
+            renaming: None,
+            renaming_busy: false,
+            rename_error: None,
+            rename_focus_sub: None,
+            search_input: None,
+            search_prefix: None,
+            path_input: None,
+            object_sort: ObjectSort::default(),
+            display_order: Vec::new(),
+            object_list_scroll: UniformListScrollHandle::new(),
+            upload_sync: Default::default(),
+            page_limit: OBJECTS_PAGE_LIMIT,
+            page_limit_menu_open: false,
+            page_limit_menu_at: None,
+            settings,
+            settings_path,
+            settings_modal: None,
+            settings_window: settings::SettingsWindow::default(),
+            appearance_subscription: None,
+            downloading: false,
+            uploading: false,
+            upload_scans: 0,
+            deleting: false,
+            previewing: false,
+            preview_path: None,
+            preview_path_owner: None,
+            preview_text: None,
+            text_editor: None,
+            preview_oversized: false,
+            preview_picture: preview::PictureTransform::default(),
+            preview_edit: preview::TextPreview::default(),
+            preview_checker: false,
+            preview_wrap: true,
+            preview_copied: false,
+            preview_copy_gen: 0,
+            preview_diagnostic: None,
+            preview_formatted: false,
+            preview_image_dims: None,
+            preview_overlay_open: false,
+            preview_needs_focus: false,
+            object_menu_open: None,
+            object_menu_at: None,
+            toolbar_menu: None,
+            toolbar_menu_at: None,
+            object_menu_targets: Vec::new(),
+            menu_highlight: None,
+            last_app_menu_state: None,
+            transfers_expanded: false,
+            transfer_panel: TransferPanelState::new(cx.focus_handle()),
+            exit_busy: false,
+            details_overlay_open: false,
+            delete_prompt_open: false,
+            save_prompt_open: false,
+            copying_url: false,
+            create_folder_input: None,
+            create_folder_error: None,
+            creating_folder: false,
+            copy_move: None,
+            copy_move_busy: false,
+            copy_move_gen: 0,
+            download_message: None,
+            engine: Arc::clone(&engine),
+            transfers: Vec::new(),
+            quit_prompt_open: false,
+            update_state: UpdateState::Idle,
+            release: update::ReleasePanel::new(cx.focus_handle()),
+            bucket_gen: 0,
+            object_gen: 0,
+            preview_gen: 0,
+            breadcrumb_menu_open: false,
+            breadcrumb_copied: false,
+            breadcrumb_copy_gen: 0,
+        };
+        this.load_accounts(cx);
+        Self::subscribe_transfers(engine, cx);
+        this.restore_persisted_transfers(cx);
+        this
+    }
+
+    fn install_transfer_monitors(engine: &Arc<TransferEngine>) {
+        // 将系统睡眠、唤醒与网络路径变化交给传输引擎。
         // - 睡眠 → suspend_all
         // - 网络断开（NWPathMonitor 非 satisfied）→ suspend_all
         // - 网络恢复（satisfied）→ resume_all
@@ -679,10 +920,10 @@ impl WorkspaceView {
         //   状态不变（NWPathMonitor 不再回调）时也不会永远停在 Waiting。
         // 回调只碰引擎（Send+Sync，无 gpui 实体），UI 经 watch 订阅自动刷新。
         // 约束：WorkspaceView 单窗口一次性创建，重复 new 会叠加监视器。
-        let engine_sleep = Arc::clone(&engine);
-        let engine_down = Arc::clone(&engine);
-        let engine_up = Arc::clone(&engine);
-        let engine_wake = Arc::clone(&engine);
+        let engine_sleep = Arc::clone(engine);
+        let engine_down = Arc::clone(engine);
+        let engine_up = Arc::clone(engine);
+        let engine_wake = Arc::clone(engine);
         let path_available = Arc::new(AtomicBool::new(true));
         let wake_epoch = Arc::new(AtomicU64::new(0));
         let path_available_down = Arc::clone(&path_available);
@@ -718,103 +959,6 @@ impl WorkspaceView {
                 engine_up.resume_all();
             }),
         );
-
-        let mut this = Self {
-            focus_handle: cx.focus_handle(),
-            overlay_focus: cx.focus_handle(),
-            prompt_focus: cx.focus_handle(),
-            pending_prompt: None,
-            sidebar_collapsed: false,
-            palette: None,
-            account_modal: None,
-            services,
-            accounts: Vec::new(),
-            accounts_state: AsyncState::Idle,
-            selected_account_id: None,
-            account_click_gen: 0,
-            account_nodes: HashMap::new(),
-            account_load_seq: 0,
-            buckets: Vec::new(),
-            buckets_state: AsyncState::Idle,
-            selected_bucket: None,
-            entries: Vec::new(),
-            objects_state: AsyncState::Idle,
-            loading_more: false,
-            next_marker: None,
-            current_prefix: None,
-            nav_back: Vec::new(),
-            nav_forward: Vec::new(),
-            selected_object_key: None,
-            selected_object_keys: indexmap::IndexSet::new(),
-            selection_anchor: None,
-            renaming: None,
-            renaming_busy: false,
-            rename_error: None,
-            search_input: None,
-            path_input: None,
-            object_sort: ObjectSort::default(),
-            display_order: Vec::new(),
-            object_list_scroll: UniformListScrollHandle::new(),
-            page_limit: OBJECTS_PAGE_LIMIT,
-            page_limit_menu_open: false,
-            page_limit_menu_at: None,
-            settings,
-            settings_path,
-            settings_modal: None,
-            appearance_subscription: None,
-            downloading: false,
-            uploading: false,
-            deleting: false,
-            previewing: false,
-            preview_path: None,
-            preview_path_owner: None,
-            preview_text: None,
-            text_editor: None,
-            preview_oversized: false,
-            preview_zoom: 1.0,
-            preview_checker: false,
-            preview_wrap: true,
-            preview_copied: false,
-            preview_copy_gen: 0,
-            preview_diagnostic: None,
-            preview_formatted: false,
-            preview_image_dims: None,
-            preview_overlay_open: false,
-            preview_needs_focus: false,
-            object_menu_open: None,
-            object_menu_at: None,
-            toolbar_menu: None,
-            toolbar_menu_at: None,
-            object_menu_targets: Vec::new(),
-            menu_highlight: None,
-            last_app_menu_state: None,
-            transfers_expanded: false,
-            details_overlay_open: false,
-            delete_prompt_open: false,
-            save_prompt_open: false,
-            copying_url: false,
-            create_folder_input: None,
-            creating_folder: false,
-            copy_move: None,
-            copy_move_busy: false,
-            copy_move_gen: 0,
-            download_message: None,
-            engine: Arc::clone(&engine),
-            transfers: Vec::new(),
-            quit_prompt_open: false,
-            update_state: UpdateState::Idle,
-            update_prompt_open: false,
-            bucket_gen: 0,
-            object_gen: 0,
-            preview_gen: 0,
-            breadcrumb_menu_open: false,
-            breadcrumb_copied: false,
-            breadcrumb_copy_gen: 0,
-        };
-        this.load_accounts(cx);
-        this.restore_persisted_transfers(cx);
-        Self::subscribe_transfers(engine, cx);
-        this
     }
 
     /// 订阅系统外观变化，把亮/暗同步到主题（窗口创建后调用一次）。
@@ -854,13 +998,15 @@ impl WorkspaceView {
 
     /// 是否有任何会接管焦点的弹层/面板还开着（菜单不算：菜单不抢焦点）。
     pub(super) fn any_overlay_open(&self) -> bool {
-        self.preview_overlay_open
+        self.transfers_expanded
+            || self.release.open()
+            || self.exit_busy
+            || self.preview_overlay_open
             || self.details_overlay_open
             || self.create_folder_input.is_some()
             || self.renaming.is_some()
             || self.copy_move.is_some()
             || self.account_modal.is_some()
-            || self.settings_modal.is_some()
             || self.palette.is_some()
             || self.pending_prompt.is_some()
     }
@@ -871,7 +1017,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // Full-Height 贯通侧栏：侧栏顶到窗口上缘（承载红黄绿灯与折叠按钮），
-        // 右侧内容列自上而下 = 44px 顶栏 → 传输抽屉 → 40px 轻量工具栏 → 列表 → 状态条。
+        // 右侧内容列自上而下 = 44px 顶栏 → 40px 轻量工具栏 → 列表 → 状态条。
         let sidebar = if self.sidebar_collapsed {
             // 折叠态 = 52px Rail + 1px 竖分隔线 + 内容列。**内容列不能不画**：
             // 走查 P1-1 的「⌘⌥S 后整块白屏」就是这里漏了 `render_content_column`，
@@ -914,7 +1060,7 @@ impl WorkspaceView {
             .child(sidebar)
     }
 
-    /// 右侧内容列：44px 顶栏 + 传输抽屉 + render_content（工具栏/列表/状态条）。
+    /// 右侧内容列：44px 顶栏 + render_content（工具栏/列表/状态条）。传输浮层不参与这里的布局。
     fn render_content_column(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .flex_1()
@@ -923,7 +1069,6 @@ impl WorkspaceView {
             .h_full()
             .bg(theme.background)
             .child(self.render_title_bar(theme, cx))
-            .child(self.render_transfer_panel(theme, cx))
             .child(self.render_content(theme, cx))
     }
 }

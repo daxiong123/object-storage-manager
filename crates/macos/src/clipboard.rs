@@ -1,4 +1,4 @@
-//! NSPasteboard（规范 §21：Copy URL / Signed URL；签名链接可 N 秒后自动清除）
+//! NSPasteboard 支持复制对象链接，并可在指定时间后清除仍在剪贴板里的签名链接。
 //!
 //! 直接走 AppKit `NSPasteboard`，不经 shell / pbcopy。类型用
 //! `public.utf8-plain-text`（即 `NSPasteboardTypeString`）。

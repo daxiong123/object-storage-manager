@@ -3,7 +3,7 @@
 use super::*;
 
 impl ObjectSelectionIntent {
-    /// 不带动词的点击 / 方向键：**替换**勾选集合为当前项（单一选择真源，design.md §3.3）。
+    /// 普通单击或方向键移动时，选区只保留目标文件。
     ///
     /// 这是「未加修饰键」的唯一定义处——`apply_object_selection` 用它决定是否动集合，
     /// 调用方也用它决定「主选取点击项」还是「取集合末项」，两边不会走偏。
@@ -129,8 +129,7 @@ pub(crate) fn visible_object_keys(
 /// 免得日后一处改了一处没改；单测锁死「单击不激活」这一点——把判据放松成
 /// `>= 1` 会让单击既选中又打开，等于回到「点一下就跳走」。
 ///
-/// `renaming`：重命名弹层开着时不激活——否则一次双击既打开预览又在弹层后面
-/// 改变视图，回来时用户已经不知道自己刚才在改哪个对象了。
+/// 双击编辑中的名称只选择文本，不能激活对象预览。
 pub(crate) fn row_activation(click_count: usize, renaming: bool) -> bool {
     click_count >= 2 && !renaming
 }
@@ -156,7 +155,7 @@ impl WorkspaceView {
         self.selected_object_key = None;
         self.selected_object_keys.clear();
         self.selection_anchor = None;
-        self.renaming = None;
+        self.discard_rename();
         self.object_menu_open = None;
         self.toolbar_menu = None;
         self.details_overlay_open = false;
@@ -193,18 +192,28 @@ impl WorkspaceView {
         self.selected_object_keys = next;
         self.selected_object_key = Some(key.to_string());
         self.selection_anchor = anchor;
-        self.renaming = None;
+        self.discard_rename();
     }
 
-    /// 对象行点击 → 多选语义（规范 §7）。纯决策在 `apply_object_selection`，
-    /// 这里只负责取上下文 + 回写状态；预览由文件名/预览按钮显式触发。
+    /// 将行点击转换为选择意图，交给 `apply_object_selection` 计算并回写。
+    /// 双击预览由行激活回调单独处理。
     pub(super) fn handle_object_row_click(
         &mut self,
-        ix: usize,
         clicked: ClickedEntry,
         modifiers: gpui::Modifiers,
         cx: &mut Context<Self>,
     ) {
+        // 文件夹只能作为单独的下载目标，不能进入按文件索引计算的多选范围。
+        if let ClickedEntry::CommonPrefix(prefix) = &clicked {
+            if modifiers.platform && self.selected_download_directory() == Some(prefix.as_str()) {
+                self.clear_object_selection();
+                cx.notify();
+            } else {
+                self.select_download_directory(prefix, cx);
+            }
+            return;
+        }
+        self.discard_rename();
         let (baseline, baseline_anchor) =
             (self.selected_object_keys.clone(), self.selection_anchor);
         // ⇧Click 的范围按**屏幕上的显示顺序**算（与键盘 ⇧↑↓ 同一套）：按服务商返回顺序算
@@ -221,8 +230,7 @@ impl WorkspaceView {
             ClickedEntry::Object(key) => {
                 ordered_keys.iter().position(|object_key| object_key == key)
             }
-            ClickedEntry::CommonPrefix(_) => Some(ix),
-            ClickedEntry::None => None,
+            _ => None,
         };
         let intent = ObjectSelectionIntent {
             command: modifiers.platform,
@@ -256,7 +264,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// 键盘导航后的主选：与集合保持一致（非 ⇧ 时集合只有一项）。
+    pub(super) fn selection_summary(&self) -> Option<String> {
+        if !self.selected_object_keys.is_empty() {
+            return Some(format!("已选 {} 个文件", self.selected_object_keys.len()));
+        }
+        self.selected_download_directory()
+            .map(|_| "已选 1 个文件夹".into())
+    }
+
     /// ⌘A：全选当前列表中的对象（不含目录前缀）。命令面板/模态打开时忽略。
     pub(super) fn handle_select_all(
         &mut self,
@@ -264,7 +279,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.is_some() || self.account_modal.is_some() || self.preview_overlay_open {
+        if self.any_overlay_open() || self.renaming_busy {
             return;
         }
         if self.selected_bucket.is_none() {
@@ -277,6 +292,9 @@ impl WorkspaceView {
             clicked_index: None,
         };
         let ordered_keys = object_keys(&self.entries);
+        if ordered_keys.is_empty() {
+            return;
+        }
         let (next, anchor, _) = apply_object_selection(
             intent,
             &ordered_keys,
@@ -287,13 +305,14 @@ impl WorkspaceView {
         self.selected_object_keys = next;
         self.selected_object_key = self.selected_object_keys.last().cloned();
         self.selection_anchor = anchor;
+        self.object_menu_open = None;
+        self.toolbar_menu = None;
         cx.notify();
     }
 
     pub(super) fn object_keyboard_nav_blocked(&self) -> bool {
         self.palette.is_some()
             || self.account_modal.is_some()
-            || self.settings_modal.is_some()
             || self.renaming.is_some()
             || self.renaming_busy
             || self.path_input.is_some()
@@ -364,6 +383,7 @@ impl WorkspaceView {
     /// 刻意复用 `apply_object_selection`，不在复选框里另写一份「加入/移出集合」：
     /// 选择语义（主选、锚点、目录前缀不参与）只在一处定义，否则两处迟早不同步。
     pub(super) fn toggle_object_key_selection(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.discard_rename();
         let ordered_keys = object_keys(&self.entries);
         let Some(clicked_index) = ordered_keys.iter().position(|candidate| candidate == key) else {
             return;
@@ -395,10 +415,9 @@ impl WorkspaceView {
         extend: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.object_keyboard_nav_blocked() {
+        if self.object_keyboard_nav_blocked() || self.preview_overlay_open {
             return;
         }
-        let extend = extend && !self.preview_overlay_open;
         let order = display_entry_order(&self.entries, self.object_sort);
         let keys = visible_object_keys(&self.entries, &order);
         if keys.is_empty() {
@@ -418,7 +437,6 @@ impl WorkspaceView {
             extend,
         );
         let next_primary = keys.get(target).cloned();
-        let changed = next != self.selected_object_keys || next_primary != self.selected_object_key;
         self.selected_object_keys = next;
         self.selected_object_key = next_primary;
         self.selection_anchor = next_anchor.and_then(|index| {
@@ -437,11 +455,7 @@ impl WorkspaceView {
             self.object_list_scroll
                 .scroll_to_item(slot, ScrollStrategy::Nearest);
         }
-        if self.preview_overlay_open && changed {
-            self.start_object_preview(cx);
-        } else {
-            cx.notify();
-        }
+        cx.notify();
     }
 }
 
@@ -458,4 +472,97 @@ pub(super) fn display_slot_of_key(
     order
         .iter()
         .position(|&ix| entries.get(ix).and_then(object_key) == Some(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, Modifiers, size};
+
+    #[gpui::test]
+    fn folder_checkbox_is_exclusive_and_select_all_counts_only_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| WorkspaceView::for_test(services, cx));
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        cx.simulate_resize(size(px(1024.), px(680.)));
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.selected_bucket = Some("bucket".into());
+                v.selected_account_id = Some("test".into());
+                v.entries = (0..21)
+                    .map(|i| ListingEntry::CommonPrefix(format!("dir{i}/")))
+                    .chain((0..48).map(|i| {
+                        ListingEntry::Object(CloudObject {
+                            key: format!("file{i}"),
+                            size: 10,
+                            mime_type: None,
+                            etag: None,
+                            put_time_millis: 0,
+                        })
+                    }))
+                    .collect();
+                v.objects_state = AsyncState::Idle;
+                v.restore_workspace_focus(w, cx);
+                cx.notify();
+            });
+            _ = w.draw(cx);
+        });
+        let checkbox = |bounds: Bounds<Pixels>| point(bounds.left() + px(7.), bounds.center().y);
+        let folder = checkbox(cx.debug_bounds("directory-check-0").unwrap());
+        let header = checkbox(cx.debug_bounds("file-select-all").unwrap());
+        cx.simulate_click(folder, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selected_object_key.as_deref(), Some("dir0/"));
+            assert_eq!(v.selection_summary().as_deref(), Some("已选 1 个文件夹"));
+            assert!(v.can_download_selection());
+            assert!(v.action_target_keys().is_empty());
+        });
+        cx.simulate_click(folder, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert!(v.selected_object_key.is_none(), "uncheck folder")
+        });
+        cx.simulate_click(folder, Modifiers::default());
+        cx.simulate_click(header, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selected_object_keys.len(), 48);
+            assert_eq!(v.selection_summary().as_deref(), Some("已选 48 个文件"));
+            assert!(
+                v.action_target_keys()
+                    .iter()
+                    .all(|key| key.starts_with("file"))
+            );
+        });
+        cx.simulate_click(folder, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert!(v.action_target_keys().is_empty());
+            assert_eq!(v.selected_object_key.as_deref(), Some("dir0/"));
+        });
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.entries.truncate(21);
+                assert!(!v.app_menu_state(cx).can_select_all_files);
+                v.handle_select_all(&SelectObjectAll, w, cx);
+                assert_eq!(v.selected_object_key.as_deref(), Some("dir0/"));
+                cx.notify();
+            });
+            _ = w.draw(cx);
+        });
+        cx.simulate_click(header, Modifiers::default());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.selected_object_key.as_deref(), Some("dir0/"))
+        });
+    }
 }

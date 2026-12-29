@@ -1,26 +1,37 @@
 //! Transfer Engine：传输队列 + 状态机 + 事件驱动通知。
 //!
-//! 职责边界（agents.md §4/§5）：本 crate 只管「任务排队、并发调度、状态流转、
-//! 事件广播」，**不知道任何云服务商与网络细节**——任务执行体由调用方以
+//! 引擎只负责任务排队、并发调度、状态流转和
+//! 事件广播。云服务商与网络细节由调用方通过
 //! [`TaskRunner`] 闭包注入（UI 层组装：闭包里调 AppServices → provider），
 //! 运行时句柄由调用方提供（AppServices 的 tokio Runtime）。因此本 crate
 //! 可用假 runner 做全状态机单测，不依赖 app/provider/gpui。
 //!
-//! 规范硬约束（spec §25 P0 / agents.md Transfer 行）：
+//! 系统事件与进度通知必须遵守以下约束。
 //! - 系统睡眠 / 断网 → [`TransferEngine::suspend_all`] 把 Running 置为
 //!   **Waiting**（绝不误标 Failed），唤醒/网络恢复 → [`TransferEngine::resume_all`]
-//!   自动恢复。这两个入口由后续里程碑接 NSWorkspace willSleep/willWake 与
-//!   NWPathMonitor，引擎只提供语义正确的 API 并保证可单测。
+//!   自动恢复。这两个入口由系统事件 NSWorkspace willSleep/willWake 与
+//!   NWPathMonitor 驱动，并与退出冻结独立。
 //! - 事件驱动，不轮询：状态每次变更 bump 一枚 watch 令牌，UI 订阅
 //!   [`TransferEngine::subscribe`]，`changed().await` 后取快照刷新（gpui
 //!   侧是常驻 async 任务，无定时器）。
 //!
 //! 取消/暂停语义：每个运行尝试的 wrapper 任务持 [`tokio::task::JoinHandle`]，
-//! 暂停/挂起/取消即 `abort()`——future 在下一个 await 点被丢弃，reqwest 连接
-//! 随之 teardown（下载从零重启：`File::create` 截断旧残留）。完成回调带
+//! 尚未提交的任务在暂停/挂起/取消时 `abort()`——future 在下一个 await 点被丢弃，reqwest 连接
+//! 随之 teardown。下载每次从零写独立临时文件，最终提交阶段不可中断。完成回调带
 //! attempt 代号，过期回调（abort 与重跑竞态）直接丢弃，防旧结果覆盖新状态。
 
-use std::collections::VecDeque;
+mod batch;
+mod queue;
+pub use queue::RestorePlan;
+mod state;
+use batch::{Batch, Binding};
+pub use batch::{
+    BatchCounts, BatchSummary, InterruptedProgress, RestoreItem, RetryStatus, TransferCheckpoint,
+    TransferItem,
+};
+use object_storage_core::{DownloadIdentity, DownloadPlan};
+use object_storage_domain::Account;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -61,6 +72,8 @@ pub enum TransferState {
     Completed,
     /// 已失败（`error` 字段为人话原因）
     Failed,
+    /// 准备阶段跳过，详情见 error
+    Skipped,
     /// 用户取消
     Cancelled,
 }
@@ -76,6 +89,7 @@ impl TransferState {
             TransferState::Completed => "已完成",
             TransferState::Failed => "失败",
             TransferState::Cancelled => "已取消",
+            TransferState::Skipped => "已跳过",
         }
     }
 
@@ -90,7 +104,7 @@ impl TransferState {
         )
     }
 
-    /// 是否为终态（Completed/Failed/Cancelled）。
+    /// 是否为终态（Completed/Failed/Skipped/Cancelled）。
     pub fn is_finished(self) -> bool {
         !self.is_active()
     }
@@ -123,6 +137,14 @@ pub enum TransferOp {
     Upload,
 }
 
+/// 同一轮界面更新中，每个任务只携带一次最新进度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgressUpdate {
+    pub id: TransferId,
+    pub done: u64,
+    pub total: Option<u64>,
+}
+
 /// 任务进度回写。可从 runner 的 future 里调用；**禁止在 runner 闭包的同步部分调用**
 /// （pump 持锁调用 runner 构造 future，同步 report 会自锁）。
 #[derive(Clone)]
@@ -146,12 +168,9 @@ impl ProgressSink {
     pub fn report(&self, done: u64, total: Option<u64>) {
         let notify = {
             let mut st = self.inner.lock();
-            let Some(slot) = st.slot_mut(self.id) else {
+            let Some(slot) = self.current(&mut st) else {
                 return;
             };
-            if slot.attempt != self.attempt {
-                return;
-            }
             slot.task.bytes_done = done;
             slot.task.bytes_total = total;
             let now = Instant::now();
@@ -161,6 +180,7 @@ impl ProgressSink {
                 || total.is_some_and(|t| done >= t);
             if due {
                 slot.last_progress_notify = Some(now);
+                st.changed_progress.insert(self.id);
                 true
             } else {
                 false
@@ -180,6 +200,12 @@ pub struct TransferRequest {
     pub dest: PathBuf,
     pub op: TransferOp,
     pub progress: ProgressSink,
+    pub is_text_save: bool,
+    pub restored: bool,
+    pub is_retry: bool,
+    /// 同一任务暂停、断网后从头重传。
+    pub restarted: bool,
+    pub download_plan: DownloadPlan,
 }
 
 /// 任务执行体：引擎把 future spawn 到调用方提供的 tokio 运行时上。
@@ -193,15 +219,59 @@ pub type TaskRunner = Arc<
         + Sync,
 >;
 
+/// 与提交时同一服务商和凭据身份，防止本地记录被编辑后误用旧上传结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadAccount {
+    pub id: String,
+    binding: Option<[u8; 32]>,
+}
+
+impl From<&Account> for UploadAccount {
+    fn from(value: &Account) -> Self {
+        Self {
+            id: value.id.clone(),
+            binding: Some(batch::account_binding(value)),
+        }
+    }
+}
+
+/// 单个普通上传确认成功时的列表同步事件，仅供工作区在内存中消费。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedObject {
+    pub account: UploadAccount,
+    pub bucket: String,
+    pub region: Option<String>,
+    /// 实际提交的对象键，包含冲突处理后的名称。
+    pub key: String,
+    /// 本次提交只有一个成员，恢复批次计入上次运行已结束的成员。
+    pub single: bool,
+}
+
 /// 传输任务（对外只读快照）。
 #[derive(Debug, Clone)]
 pub struct TransferTask {
     pub id: TransferId,
     pub kind: TransferKind,
+    pub batch_id: String,
+    pub retry_of: Option<TransferId>,
+    pub retry_status: Option<RetryStatus>,
+    pub retryable: bool,
+    /// 仅普通上传在提交之前出现的源文件问题，须经用户确认才能重新绑定来源。
+    pub source_issue: bool,
+    /// 上次中断的本地读写位置，不表示服务端已确认的偏移。
+    pub interrupted: Option<InterruptedProgress>,
+    /// 已到达不可安全中断的提交阶段。
+    pub committing: bool,
+    pub is_text_save: bool,
+    pub legacy: bool,
+    /// 本批已结算但不在当前明细中的计数，按批次取一次。
+    pub prior: BatchCounts,
+    pub download_plan: DownloadPlan,
+    pub downloaded: Option<(PathBuf, DownloadIdentity)>,
     /// UI 展示名（调用方入队时给定，如对象名末段）
     pub display_name: String,
     pub state: TransferState,
-    /// 失败原因（仅 Failed 非空；人话文本，可直接展示）
+    /// 失败原因（Failed 或 Skipped 非空；人话文本，可直接展示）
     pub error: Option<String>,
     pub enqueued_at_millis: u64,
     pub finished_at_millis: Option<u64>,
@@ -213,34 +283,42 @@ pub struct TransferTask {
 
 struct TaskSlot {
     task: TransferTask,
+    /// 从快照恢复的补传缺少进程内父行 ID。展示时把它放回原批次，调度与结算仍独立。
+    restored_origin: Option<String>,
     /// 当前运行尝试的 wrapper 任务句柄（仅 Running 持有；abort 即中止）
     handle: Option<JoinHandle<()>>,
     /// 当前运行尝试代号：完成回调据此丢弃过期结果（防旧 abort 竞态覆盖新状态）
     attempt: u64,
     last_progress_notify: Option<Instant>,
+    counting_io: bool,
+    removed: bool,
+    downloaded: Option<(PathBuf, DownloadIdentity)>,
+    can_retry: bool,
+    binding: Binding,
+    retry_sources: Vec<String>,
+    restored: bool,
 }
 
+#[derive(Default)]
 struct EngineState {
-    tasks: Vec<TaskSlot>,
+    tasks: BTreeMap<TransferId, TaskSlot>,
+    batches: HashMap<String, Batch>,
+    running: usize,
+    settled: Vec<BatchSummary>,
+    terminal_saves: Vec<TransferTask>,
+    uploaded_objects: Vec<UploadedObject>,
+    /// 进度订阅与状态变更共用 watch。令牌可以合并，结构变化不能被后来的进度覆盖。
+    needs_snapshot: bool,
+    changed_progress: BTreeSet<TransferId>,
     /// FIFO 待启动队列（存 id；pump 时校验状态仍为 Queued）
     order: VecDeque<TransferId>,
     next_id: u64,
     next_attempt: u64,
     /// 引擎级挂起（系统睡眠/断网）：true 时不启动任何新任务
     suspended: bool,
-}
-
-impl EngineState {
-    fn slot_mut(&mut self, id: TransferId) -> Option<&mut TaskSlot> {
-        self.tasks.iter_mut().find(|slot| slot.task.id == id)
-    }
-
-    fn running_count(&self) -> usize {
-        self.tasks
-            .iter()
-            .filter(|slot| slot.task.state == TransferState::Running)
-            .count()
-    }
+    exit_hold: bool,
+    /// 已在 SQLite 事务内确认接收，尚未发布到可见队列。
+    restoring: bool,
 }
 
 struct EngineInner {
@@ -278,20 +356,14 @@ impl EngineInner {
             if slot.task.state != TransferState::Running {
                 return;
             }
-            slot.handle = None;
-            let now = now_millis();
             match result {
                 Ok(n) => {
-                    slot.task.state = TransferState::Completed;
-                    slot.task.error = None;
-                    slot.task.finished_at_millis = Some(now);
                     slot.task.bytes_done = n;
                     slot.task.bytes_total = Some(n);
+                    st.finish(id, TransferState::Completed, None);
                 }
                 Err(message) => {
-                    slot.task.state = TransferState::Failed;
-                    slot.task.error = Some(message);
-                    slot.task.finished_at_millis = Some(now);
+                    st.finish(id, TransferState::Failed, Some(message));
                 }
             }
         }
@@ -301,70 +373,66 @@ impl EngineInner {
     /// 尽量启动 Queued 任务填满并发槽位；未挂起才会真正启动。
     fn pump(self: &Arc<Self>) {
         let mut st = self.lock();
-        if st.suspended {
+        st.needs_snapshot = true;
+        if st.suspended || st.exit_hold {
             return; // 挂起期间不启动任何任务（Queued 原地等待恢复）
         }
         let max_parallel = self.max_parallel.load(Ordering::Relaxed);
-        while st.running_count() < max_parallel {
+        while st.running < max_parallel {
             let Some(id) = st.order.pop_front() else {
                 break;
             };
-            // 先用不可变借用校验状态，避免与 next_attempt 的可变借用冲突
-            let is_queued = st
+            if !st
                 .tasks
-                .iter()
-                .find(|slot| slot.task.id == id)
-                .is_some_and(|slot| slot.task.state == TransferState::Queued);
-            if !is_queued {
-                continue; // 已被暂停/取消/移除：跳过，继续下一个
+                .get(&id)
+                .is_some_and(|slot| slot.task.state == TransferState::Queued)
+            {
+                continue;
             }
-            let kind = st
-                .tasks
-                .iter()
-                .find(|slot| slot.task.id == id)
-                .map(|slot| slot.task.kind.clone())
-                .expect("上方刚确认任务存在");
             st.next_attempt += 1;
             let attempt = st.next_attempt;
-            let progress = ProgressSink {
-                inner: Arc::clone(self),
-                id,
-                attempt,
+            let EngineState { tasks, running, .. } = &mut *st;
+            let slot = tasks.get_mut(&id).expect("已核对排队项");
+            let t = &mut slot.task;
+            let (key, local) = match &t.kind {
+                TransferKind::Download { key, dest, .. } => (key, dest),
+                TransferKind::Upload { key, source, .. } => (key, source),
             };
-            let request = match &kind {
-                TransferKind::Download {
-                    account_id,
-                    bucket,
-                    key,
-                    dest,
-                } => TransferRequest {
-                    account_id: account_id.clone(),
-                    bucket: bucket.clone(),
-                    key: key.clone(),
-                    dest: dest.clone(),
-                    op: TransferOp::Download,
-                    progress: progress.clone(),
+            // 覆盖许可仅能交给第一次尝试；恢复和显式重试永不带出旧许可。
+            let download_plan = t.download_plan.clone();
+            t.download_plan.replace = None;
+            let request = TransferRequest {
+                account_id: t.kind.account_id().to_owned(),
+                bucket: t.kind.bucket().to_owned(),
+                key: key.clone(),
+                dest: local.clone(),
+                op: t.kind.op(),
+                progress: ProgressSink {
+                    inner: Arc::clone(self),
+                    id,
+                    attempt,
                 },
-                TransferKind::Upload {
-                    account_id,
-                    bucket,
-                    key,
-                    source,
-                } => TransferRequest {
-                    account_id: account_id.clone(),
-                    bucket: bucket.clone(),
-                    key: key.clone(),
-                    dest: source.clone(),
-                    op: TransferOp::Upload,
-                    progress,
-                },
+                is_text_save: t.is_text_save,
+                restored: slot.restored,
+                is_retry: !slot.retry_sources.is_empty(),
+                restarted: slot.attempt != 0,
+                download_plan,
             };
-            let slot = st.slot_mut(id).expect("上方刚确认任务存在");
+            *running += 1;
             slot.attempt = attempt;
-            slot.task.state = TransferState::Running;
-            slot.task.bytes_done = 0;
-            slot.task.bytes_total = None;
+            slot.can_retry = false;
             slot.last_progress_notify = None;
+            slot.downloaded = None;
+            t.state = TransferState::Running;
+            t.source_issue = false;
+            if let Some(last) = t.interrupted {
+                eprintln!(
+                    "[transfer] event=restart_from_zero task={} previous_bytes={}",
+                    id.0, last.done
+                );
+            }
+            t.bytes_done = 0;
+            t.bytes_total = None;
             let future = (self.runner)(request);
             let engine = Arc::clone(self);
             // wrapper：fut 结束后回引擎登记结果；引擎 abort wrapper 即中止 fut
@@ -399,13 +467,7 @@ impl TransferEngine {
                 max_parallel: AtomicUsize::new(max_parallel.max(1)),
                 runner,
                 handle,
-                state: Mutex::new(EngineState {
-                    tasks: Vec::new(),
-                    order: VecDeque::new(),
-                    next_id: 0,
-                    next_attempt: 0,
-                    suspended: false,
-                }),
+                state: Mutex::new(EngineState::default()),
                 changes,
             }),
         }
@@ -419,205 +481,41 @@ impl TransferEngine {
         self.inner.pump_and_notify();
     }
 
-    /// 入队一个下载任务，返回任务 id。立即按并发余量启动。
-    pub fn enqueue_download(
-        &self,
-        account_id: impl Into<String>,
-        bucket: impl Into<String>,
-        key: impl Into<String>,
-        dest: PathBuf,
-        display_name: impl Into<String>,
-    ) -> TransferId {
-        let mut st = self.inner.lock();
-        st.next_id += 1;
-        let id = TransferId(st.next_id);
-        st.tasks.push(TaskSlot {
-            task: TransferTask {
-                id,
-                kind: TransferKind::Download {
-                    account_id: account_id.into(),
-                    bucket: bucket.into(),
-                    key: key.into(),
-                    dest,
-                },
-                display_name: display_name.into(),
-                state: TransferState::Queued,
-                error: None,
-                enqueued_at_millis: now_millis(),
-                finished_at_millis: None,
-                bytes_done: 0,
-                bytes_total: None,
-            },
-            handle: None,
-            attempt: 0,
-            last_progress_notify: None,
-        });
-        st.order.push_back(id);
-        drop(st);
-        self.inner.pump_and_notify();
-        id
-    }
-
-    /// 入队一个上传任务，返回任务 id。立即按并发余量启动。
-    pub fn enqueue_upload(
-        &self,
-        account_id: impl Into<String>,
-        bucket: impl Into<String>,
-        key: impl Into<String>,
-        source: PathBuf,
-        display_name: impl Into<String>,
-    ) -> TransferId {
-        let mut st = self.inner.lock();
-        st.next_id += 1;
-        let id = TransferId(st.next_id);
-        st.tasks.push(TaskSlot {
-            task: TransferTask {
-                id,
-                kind: TransferKind::Upload {
-                    account_id: account_id.into(),
-                    bucket: bucket.into(),
-                    key: key.into(),
-                    source,
-                },
-                display_name: display_name.into(),
-                state: TransferState::Queued,
-                error: None,
-                enqueued_at_millis: now_millis(),
-                finished_at_millis: None,
-                bytes_done: 0,
-                bytes_total: None,
-            },
-            handle: None,
-            attempt: 0,
-            last_progress_notify: None,
-        });
-        st.order.push_back(id);
-        drop(st);
-        self.inner.pump_and_notify();
-        id
-    }
-
-    /// 用户暂停：Running 先 abort（下一个 await 点断开），再置 Paused；
-    /// Queued 直接置 Paused（pump 跳过非 Queued）。其余状态无操作。
-    pub fn pause(&self, id: TransferId) -> bool {
-        let handle = {
-            let mut st = self.inner.lock();
-            let Some(slot) = st.slot_mut(id) else {
-                return false;
-            };
-            match slot.task.state {
-                TransferState::Queued => {
-                    slot.task.state = TransferState::Paused;
-                    None
-                }
-                TransferState::Running => {
-                    slot.task.state = TransferState::Paused;
-                    slot.handle.take()
-                }
-                _ => return false,
-            }
-        };
-        if let Some(handle) = handle {
-            handle.abort(); // 在锁外 abort，避免与 complete 回调同锁竞争窗口拉长
-        }
-        self.inner.pump_and_notify();
-        true
-    }
-
-    /// 重新入队未完成任务（Paused/Waiting/Failed/Cancelled → Queued）
-    /// 并尝试启动。Completed 是终态不可复用；失败重试也走这里。
-    pub fn resume(&self, id: TransferId) -> bool {
-        let mut st = self.inner.lock();
-        let Some(slot) = st.slot_mut(id) else {
-            return false;
-        };
-        match slot.task.state {
-            TransferState::Paused
-            | TransferState::Waiting
-            | TransferState::Failed
-            | TransferState::Cancelled => {
-                slot.task.state = TransferState::Queued;
-                slot.task.error = None;
-                st.order.push_back(id);
-                drop(st);
-                self.inner.pump_and_notify();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// 取消任务（活动任务先 abort；终态任务无操作）。
-    pub fn cancel(&self, id: TransferId) -> bool {
-        let handle = {
-            let mut st = self.inner.lock();
-            let Some(slot) = st.slot_mut(id) else {
-                return false;
-            };
-            if !slot.task.state.is_active() {
-                return false;
-            }
-            slot.task.state = TransferState::Cancelled;
-            slot.task.finished_at_millis = Some(now_millis());
-            slot.handle.take()
-        };
-        if let Some(handle) = handle {
-            handle.abort();
-        }
-        self.inner.pump_and_notify();
-        true
-    }
-
-    /// 从列表移除任务（活动任务先 abort）。
-    pub fn remove(&self, id: TransferId) -> bool {
-        let handle = {
-            let mut st = self.inner.lock();
-            let Some(index) = st.tasks.iter().position(|slot| slot.task.id == id) else {
-                return false;
-            };
-            let mut slot = st.tasks.remove(index);
-            let handle = slot.handle.take();
-            slot.task.state = TransferState::Cancelled;
-            drop(slot);
-            handle
-        };
-        if let Some(handle) = handle {
-            handle.abort();
-        }
-        self.inner.pump_and_notify();
-        true
-    }
-
-    /// 清除终态任务，返回清除数量。
-    pub fn clear_finished(&self) -> usize {
-        let mut st = self.inner.lock();
-        let before = st.tasks.len();
-        st.tasks.retain(|slot| slot.task.state.is_active());
-        let removed = before - st.tasks.len();
-        drop(st);
-        if removed > 0 {
-            self.inner.pump_and_notify();
-        }
-        removed
-    }
-
     /// **P0 入口**：系统睡眠 / 网络断开时调用。
-    /// 所有 Running 任务被 abort 并置为 **Waiting**（绝不误标 Failed）；
+    /// 可中断的 Running 任务被 abort 并置为 **Waiting**。已提交项等待真实结果；
     /// Queued 任务保持排队，挂起期间不启动。唤醒/网络恢复调用
     /// [`Self::resume_all`] 自动继续。
     pub fn suspend_all(&self) {
+        self.hold(false);
+    }
+
+    /// 冻结到队列落盘或安装完成。期间恢复网络不能解除退出冻结。
+    pub fn hold_for_exit(&self) {
+        self.hold(true);
+    }
+
+    fn hold(&self, exiting: bool) {
         let handles: Vec<JoinHandle<()>> = {
             let mut st = self.inner.lock();
-            st.suspended = true;
-            st.tasks
-                .iter_mut()
-                .filter_map(|slot| {
-                    if slot.task.state == TransferState::Running {
-                        slot.task.state = TransferState::Waiting;
-                        slot.handle.take()
-                    } else {
-                        None
-                    }
+            if exiting {
+                st.exit_hold = true
+            } else {
+                st.suspended = true
+            }
+            st.time_commits(false);
+            let ids: Vec<_> = st
+                .tasks
+                .values()
+                .filter_map(|s| {
+                    (s.task.state == TransferState::Running && !s.task.committing)
+                        .then_some(s.task.id)
+                })
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    let handle = st.stop(id);
+                    st.slot_mut(id).unwrap().task.state = TransferState::Waiting;
+                    handle
                 })
                 .collect()
         };
@@ -630,12 +528,29 @@ impl TransferEngine {
     /// **P0 入口**：系统唤醒 / 网络恢复时调用。
     /// 解除挂起，所有 Waiting 任务回到 Queued 并按并发上限继续。
     pub fn resume_all(&self) {
+        self.release(false);
+    }
+
+    /// 保存或安装失败，只解除当前退出冻结。断网和用户手动暂停的任务仍不启动。
+    pub fn release_exit_hold(&self) {
+        self.release(true);
+    }
+
+    fn release(&self, exiting: bool) {
         {
             let mut st = self.inner.lock();
-            st.suspended = false;
+            if exiting {
+                st.exit_hold = false
+            } else {
+                st.suspended = false
+            }
+            if st.suspended || st.exit_hold {
+                return;
+            }
+            st.time_commits(true);
             let waiting: Vec<TransferId> = st
                 .tasks
-                .iter()
+                .values()
                 .filter(|slot| slot.task.state == TransferState::Waiting)
                 .map(|slot| slot.task.id)
                 .collect();
@@ -655,8 +570,45 @@ impl TransferEngine {
         self.inner
             .lock()
             .tasks
-            .iter()
-            .map(|slot| slot.task.clone())
+            .values()
+            .filter(|slot| !slot.removed)
+            .map(TaskSlot::snapshot)
+            .collect()
+    }
+
+    /// 仅供消费结算事件的同一个界面订阅者使用。涉及增删、提交和状态变更时
+    /// 返回 None，调用方必须取全量快照。普通进度不克隆不相关行及其路径和错误。
+    pub fn take_progress(&self) -> Option<Vec<ProgressUpdate>> {
+        let mut st = self.inner.lock();
+        if st.needs_snapshot
+            || !st.terminal_saves.is_empty()
+            || !st.settled.is_empty()
+            || !st.uploaded_objects.is_empty()
+        {
+            return None;
+        }
+        std::mem::take(&mut st.changed_progress)
+            .into_iter()
+            .map(|id| {
+                let task = &st.tasks.get(&id)?.task;
+                (task.state == TransferState::Running).then_some(ProgressUpdate {
+                    id,
+                    done: task.bytes_done,
+                    total: task.bytes_total,
+                })
+            })
+            .collect()
+    }
+
+    /// 与 take_progress 配对，普通 snapshot 与退出落盘不会确认界面进度。
+    pub fn take_snapshot(&self) -> Vec<TransferTask> {
+        let mut st = self.inner.lock();
+        st.changed_progress.clear();
+        st.needs_snapshot = false;
+        st.tasks
+            .values()
+            .filter(|slot| !slot.removed)
+            .map(TaskSlot::snapshot)
             .collect()
     }
 
@@ -670,8 +622,8 @@ impl TransferEngine {
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .expect("传输时间不能早于 Unix 纪元")
+        .as_millis() as u64
 }
 
 #[cfg(test)]
@@ -749,10 +701,12 @@ mod tests {
             2,
         );
         let mut rx = engine.subscribe();
-        let id1 =
-            engine.enqueue_download("a1", "bkt", "k1.txt", PathBuf::from("/tmp/x1"), "k1.txt");
-        let id2 =
-            engine.enqueue_download("a1", "bkt", "k2.txt", PathBuf::from("/tmp/x2"), "k2.txt");
+        let id1 = engine
+            .enqueue_download("a1", "bkt", "k1.txt", PathBuf::from("/tmp/x1"), "k1.txt")
+            .unwrap();
+        let id2 = engine
+            .enqueue_download("a1", "bkt", "k2.txt", PathBuf::from("/tmp/x2"), "k2.txt")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.len() == 2 && tasks.iter().all(|t| t.state == TransferState::Completed)
         })
@@ -770,8 +724,12 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (runner, gate) = gated_runner(Arc::clone(&log), 1);
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        let id1 = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
-        let id2 = engine.enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2");
+        let id1 = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
+        let id2 = engine
+            .enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.iter().any(|t| t.state == TransferState::Running)
         })
@@ -808,8 +766,12 @@ mod tests {
             })
         });
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
-        engine.enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2");
+        engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
+        engine
+            .enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks
                 .iter()
@@ -854,7 +816,9 @@ mod tests {
         // 第 1 次调用挂起（被 abort 也不会返回），第 2 次（resume 后重跑）直接成功
         let (runner, _gate) = gated_runner(Arc::clone(&log), 1);
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        let id = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
+        let id = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks
                 .first()
@@ -881,7 +845,9 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (runner, _gate) = gated_runner(Arc::clone(&log), 1);
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        let id = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
+        let id = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
         wait_for(&engine, 2000, |t| {
             t.first().is_some_and(|t| t.state == TransferState::Running)
         })
@@ -900,8 +866,12 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (runner, gate) = gated_runner(Arc::clone(&log), 1);
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 2);
-        let id1 = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
-        let id2 = engine.enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2");
+        let id1 = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
+        let id2 = engine
+            .enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.iter().any(|t| t.state == TransferState::Running)
         })
@@ -921,7 +891,9 @@ mod tests {
         );
         // 挂起期间新入队也不启动：runner 调用次数不增长（挂起前 k1/k2 可能
         // 都已开跑，基线取实测值）
-        engine.enqueue_download("a1", "bkt", "k3", PathBuf::from("/tmp/c"), "k3");
+        engine
+            .enqueue_download("a1", "bkt", "k3", PathBuf::from("/tmp/c"), "k3")
+            .unwrap();
         let baseline = log.lock().unwrap().len();
         assert!(baseline >= 1, "挂起前至少 k1 已开跑");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -958,6 +930,7 @@ mod tests {
             let call = calls_for_runner.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 if call == 0 {
+                    req.progress.mark_retryable();
                     Err("网络中断：连接被重置".to_string())
                 } else {
                     Ok(9)
@@ -965,7 +938,9 @@ mod tests {
             })
         });
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        let id = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
+        let id = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks
                 .first()
@@ -975,14 +950,19 @@ mod tests {
         let task = &engine.snapshot()[0];
         assert_eq!(task.error.as_deref(), Some("网络中断：连接被重置"));
         assert!(task.finished_at_millis.is_some());
-        // 失败任务允许重试：回 Queued 重跑成功
-        assert!(engine.resume(id));
+        assert!(!engine.resume(id));
+        let retry = engine.retry_failed(&[id]).unwrap();
+        assert_eq!(retry.len(), 1);
         wait_for(&engine, 2000, |tasks| {
             tasks
-                .first()
+                .last()
                 .is_some_and(|t| t.state == TransferState::Completed)
         })
         .await;
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot[0].state, TransferState::Failed);
+        assert_eq!(snapshot[0].retry_status, Some(RetryStatus::Completed));
+        assert_ne!(snapshot[0].batch_id, snapshot[1].batch_id);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
@@ -991,8 +971,12 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (runner, gate) = gated_runner(Arc::clone(&log), 1);
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        let id1 = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
-        let id2 = engine.enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2");
+        let id1 = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
+        let id2 = engine
+            .enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.iter().any(|t| t.state == TransferState::Running)
         })
@@ -1025,8 +1009,12 @@ mod tests {
             instant_runner(Arc::clone(&log)),
             1,
         );
-        let id1 = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
-        engine.enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2");
+        let id1 = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
+        engine
+            .enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.len() == 2 && tasks.iter().all(|t| t.state == TransferState::Completed)
         })
@@ -1042,8 +1030,12 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (runner, gate) = gated_runner(Arc::clone(&log), 1);
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        let _id1 = engine.enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1");
-        let id2 = engine.enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2");
+        let _id1 = engine
+            .enqueue_download("a1", "bkt", "k1", PathBuf::from("/tmp/a"), "k1")
+            .unwrap();
+        let id2 = engine
+            .enqueue_download("a1", "bkt", "k2", PathBuf::from("/tmp/b"), "k2")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.iter().any(|t| t.state == TransferState::Running)
         })
@@ -1114,13 +1106,15 @@ mod tests {
             instant_runner(Arc::clone(&log)),
             2,
         );
-        engine.enqueue_upload(
-            "a1",
-            "bkt",
-            "up.bin",
-            PathBuf::from("/tmp/up.bin"),
-            "up.bin",
-        );
+        engine
+            .enqueue_upload(
+                "a1",
+                "bkt",
+                "up.bin",
+                PathBuf::from("/tmp/up.bin"),
+                "up.bin",
+            )
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.len() == 1 && tasks[0].state == TransferState::Completed
         })
@@ -1145,7 +1139,9 @@ mod tests {
             })
         });
         let engine = TransferEngine::new(tokio::runtime::Handle::current(), runner, 1);
-        engine.enqueue_upload("a1", "bkt", "p.bin", PathBuf::from("/tmp/p.bin"), "p.bin");
+        engine
+            .enqueue_upload("a1", "bkt", "p.bin", PathBuf::from("/tmp/p.bin"), "p.bin")
+            .unwrap();
         wait_for(&engine, 2000, |tasks| {
             tasks.iter().any(|t| {
                 t.state == TransferState::Running
@@ -1164,3 +1160,6 @@ mod tests {
         assert_eq!(task.bytes_total, Some(7));
     }
 }
+
+#[cfg(test)]
+mod batch_tests;

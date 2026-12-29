@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+libc = "0.2"
+object-storage-transfer.workspace = true
 object-storage-domain = { workspace = true }
 object-storage-persistence = { workspace = true }
 object-storage-macos = { workspace = true }

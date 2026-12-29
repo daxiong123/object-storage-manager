@@ -8,6 +8,11 @@ repository.workspace = true
 
 [dependencies]
 tokio.workspace = true
+object-storage-domain.workspace = true
+object-storage-core.workspace = true
+uuid.workspace = true
+serde.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 # 引擎测试需要断言超时兜底（time 已在 workspace features 中）

@@ -1,180 +1,167 @@
-//! 传输面板与队列：持久化恢复、watch 订阅、任务条目渲染（design.md §3.11）。
-//!
-//! 关键修复：**每条任务是一个条目容器**，只在整条任务底部画 1px 分割线；
-//! 失败原因与主行同属该容器（整块 `danger 3%` 极淡底、无行内分割线、无负 margin），
-//! 左对齐文件名以 `2px danger_border` 竖线引导，完整换行不截断。
-
-use gpui::Hsla;
+//! 传输生命周期和事件订阅。读取快照、消费完成事件及写入历史都在渲染之外。
+mod model;
+mod notifications;
+mod panel;
 
 use super::*;
+pub(super) use model::TransferPanelState;
+use object_storage_transfer::{BatchCounts, BatchSummary, RetryStatus, TransferId};
 
-/// 任务归属账号（删除账号时按它清掉该账号的全部传输任务）。
 pub(super) fn transfer_account_id(task: &TransferTask) -> &str {
-    match &task.kind {
-        TransferKind::Download { account_id, .. } | TransferKind::Upload { account_id, .. } => {
-            account_id
-        }
-    }
+    task.kind.account_id()
 }
 
-/// 活动任务 → 持久化行。
-pub(super) fn persistable_from_snapshot(
-    tasks: &[TransferTask],
-    region_of: impl Fn(&str, &str) -> Option<String>,
-) -> Vec<PersistedTransfer> {
-    tasks
-        .iter()
-        .filter(|t| t.state.is_active())
-        .map(|t| {
-            let (kind, account_id, bucket, key, local) = match &t.kind {
-                TransferKind::Download {
-                    account_id,
-                    bucket,
-                    key,
-                    dest,
-                } => (
-                    "download",
-                    account_id.clone(),
-                    bucket.clone(),
-                    key.clone(),
-                    dest.clone(),
-                ),
-                TransferKind::Upload {
-                    account_id,
-                    bucket,
-                    key,
-                    source,
-                } => (
-                    "upload",
-                    account_id.clone(),
-                    bucket.clone(),
-                    key.clone(),
-                    source.clone(),
-                ),
-            };
-            let region = region_of(&account_id, &bucket);
-            let state = if t.state == TransferState::Paused {
-                "paused"
-            } else {
-                "queued"
-            };
-            PersistedTransfer {
-                kind: kind.into(),
-                account_id,
-                bucket,
-                object_key: key,
-                dest: local.to_string_lossy().into_owned(),
-                display_name: t.display_name.clone(),
-                state: state.into(),
-                region,
-                enqueued_at_millis: t.enqueued_at_millis as i64,
-            }
-        })
-        .collect()
-}
-
-/// 任务对应的对象 key（文件类型图标判据）。
-fn transfer_object_key(task: &TransferTask) -> &str {
-    match &task.kind {
-        TransferKind::Upload { key, .. } | TransferKind::Download { key, .. } => key,
-    }
-}
-
-/// 把错误文案拆成（正文, RequestId 尾段）。RequestId 用等宽字体单独呈现。
-fn split_request_id(error: &str) -> (String, Option<String>) {
-    if let Some(index) = error.find("RequestId") {
-        let (head, tail) = error.split_at(index);
-        (head.trim_end().to_string(), Some(tail.to_string()))
-    } else {
-        (error.to_string(), None)
-    }
-}
-
-/// 状态圆点颜色（6px）：进行中 accent / 完成 success / 失败 danger / 等待 warning。
-fn transfer_state_color(state: TransferState, c: crate::theme::AppColors) -> Hsla {
-    match state {
-        TransferState::Failed => c.danger,
-        TransferState::Completed => c.success,
-        TransferState::Waiting | TransferState::Paused => c.warning,
-        TransferState::Queued | TransferState::Running => c.accent,
-        TransferState::Cancelled => c.faint_foreground,
-    }
+enum HistoryChange {
+    Save(Vec<BatchSummary>),
+    ClearThrough(i64),
+    ClearBatches(Vec<String>),
 }
 
 impl WorkspaceView {
     pub(super) fn restore_persisted_transfers(&mut self, cx: &mut Context<Self>) {
-        let services = Arc::clone(&self.services);
+        let services = self.services.clone();
+        let engine = self.engine.clone();
+        self.transfer_panel.restoring = true;
         cx.spawn(async move |this, cx| {
-            let taken = {
-                let services = Arc::clone(&services);
-                cx.background_executor()
-                    .spawn(async move { services.take_transfers() })
-                    .await
-            };
-            this.update(cx, |this, cx| {
-                match taken {
-                    Ok(items) if !items.is_empty() => {
-                        for item in items {
-                            if let Some(region) = &item.region {
-                                services.remember_bucket_region(
-                                    &item.account_id,
-                                    &item.bucket,
-                                    region,
-                                );
-                            }
-                            let local = PathBuf::from(item.dest);
-                            let id = if item.kind == "upload" {
-                                this.engine.enqueue_upload(
-                                    item.account_id,
-                                    item.bucket,
-                                    item.object_key,
-                                    local,
-                                    item.display_name,
-                                )
-                            } else {
-                                this.engine.enqueue_download(
-                                    item.account_id,
-                                    item.bucket,
-                                    item.object_key,
-                                    local,
-                                    item.display_name,
-                                )
-                            };
-                            if item.state == "paused" {
-                                this.engine.pause(id);
-                            }
+            let (history, restored) = cx
+                .background_executor()
+                .spawn(async move {
+                    let history = services.transfer_history();
+                    let restored = match &history {
+                        Ok(records) => {
+                            services.restore_transfer_queue_with_history(&engine, records)
+                        }
+                        // 只读历史加载失败在前台单独说明，不能据此阻止活动队列恢复。
+                        Err(_) => services.restore_transfer_queue(&engine),
+                    };
+                    (history, restored)
+                })
+                .await;
+            if let Err(error) = this.update(cx, |this, cx| {
+                this.transfer_panel.restoring = false;
+                match history {
+                    Ok(entries) => {
+                        this.transfer_panel.history = entries;
+                    }
+                    Err(error) => this.transfer_error(format!("无法读取最近的传输摘要：{error}")),
+                }
+                this.consume_transfers(cx);
+                match restored {
+                    Ok(count) => {
+                        if this.transfer_panel.message == this.transfer_panel.restore_error {
+                            this.transfer_panel.message = None;
+                        }
+                        this.transfer_panel.restore_error = None;
+                        if count > 0 {
+                            this.download_message = Some(DownloadMessage {
+                                is_error: false,
+                                text: format!("已恢复 {count} 项传输，手动暂停的任务仍保持暂停"),
+                            });
                         }
                     }
-                    Ok(_) => {}
-                    Err(e) => {
-                        this.download_message = Some(DownloadMessage {
-                            is_error: true,
-                            text: format!("读取已保存的传输队列失败：{e}"),
-                        });
+                    Err(error) => {
+                        let message = format!("无法恢复传输，原队列已保留：{error}");
+                        this.transfer_panel.restore_error = Some(message.clone());
+                        this.transfer_error(message);
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            }) {
+                eprintln!("[传输] 恢复结果未送达：{error}");
+            }
         })
         .detach();
+    }
+
+    pub(super) fn transfer_error(&mut self, message: String) {
+        eprintln!("[传输] {message}");
+        self.transfer_panel.message = Some(message.clone());
+        self.download_message = Some(DownloadMessage {
+            text: message,
+            is_error: true,
+        });
+    }
+
+    /// 单写者按引擎事件顺序执行。退出先等待最后一笔，清除操作不会越过结算写入。
+    fn write_history(&mut self, change: HistoryChange, cx: &mut Context<Self>) {
+        let previous = self.transfer_panel.history_writes.take();
+        let services = self.services.clone();
+        self.transfer_panel.history_writes = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let errors = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut errors = Vec::new();
+                    match change {
+                        HistoryChange::Save(entries) => {
+                            for entry in entries {
+                                if let Err(error) = services.save_transfer_summary(&entry) {
+                                    errors.push(format!(
+                                        "批次 {} 的摘要保存失败：{error}",
+                                        entry.batch_id
+                                    ));
+                                }
+                            }
+                        }
+                        HistoryChange::ClearBatches(ids) => {
+                            if let Err(error) = services.clear_transfer_batches(&ids) {
+                                errors.push(format!(
+                                    "清除本地历史失败，重新打开应用后记录可能再次出现：{error}"
+                                ));
+                            }
+                        }
+                        HistoryChange::ClearThrough(cutoff) => {
+                            if let Err(error) = services.clear_completed_history_before(cutoff) {
+                                errors.push(format!("无法清除成功摘要：{error}"));
+                            }
+                        }
+                    }
+                    errors
+                })
+                .await;
+            if !errors.is_empty() {
+                for error in &errors {
+                    eprintln!("[传输] {error}");
+                }
+                if let Err(error) = this.update(cx, |view, cx| {
+                    view.transfer_error(errors.join("；"));
+                    cx.notify();
+                }) {
+                    eprintln!("[传输] 历史操作失败，无法回填：{error}");
+                }
+            }
+        }));
     }
 
     pub(super) fn subscribe_transfers(engine: Arc<TransferEngine>, cx: &mut Context<Self>) {
         let mut changes = engine.subscribe();
         cx.spawn(async move |this, cx| {
-            loop {
-                if changes.changed().await.is_err() {
-                    break;
-                }
-                let snapshot = engine.snapshot();
-                let alive = this
+            while changes.changed().await.is_ok() {
+                if this
                     .update(cx, |this, cx| {
-                        this.transfers = snapshot;
-                        cx.notify();
+                        // 等历史基数装载完毕再消费恢复队列的快速终态，避免被旧摘要覆盖。
+                        if this.transfer_panel.restoring {
+                            return;
+                        }
+                        if let Some(changes) = this.engine.take_progress() {
+                            if changes.is_empty() {
+                                return;
+                            }
+                            if this
+                                .transfer_panel
+                                .apply_progress(&mut this.transfers, changes)
+                            {
+                                cx.notify();
+                                return;
+                            }
+                            eprintln!("[传输] 进度对应的任务已变化，重新读取完整队列");
+                        }
+                        this.consume_transfers(cx);
                     })
-                    .is_ok();
-                if !alive {
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -182,426 +169,313 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// 传输抽屉（钉在 44px 顶栏下方）：汇总条 36px + 展开态任务列表 + 可选底栏。
-    pub(super) fn render_transfer_panel(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let transfers = &self.transfers;
-        if transfers.is_empty() {
-            return div().into_any_element();
+    pub(super) fn consume_transfers(&mut self, cx: &mut Context<Self>) {
+        // 除 watch 外，退出、面板操作等也会主动消费。恢复回调在装载摘要后统一处理。
+        if self.transfer_panel.restoring {
+            return;
         }
-        let c = crate::theme::app_colors(theme.mode);
-        let active: Vec<&TransferTask> = transfers.iter().filter(|t| t.state.is_active()).collect();
-        let finished: Vec<&TransferTask> =
-            transfers.iter().filter(|t| t.state.is_finished()).collect();
-        let total_count = transfers.len();
-        let active_count = active.len();
-        let total_done: u64 = transfers.iter().map(|t| t.bytes_done).sum();
-        let total_size: u64 = transfers.iter().filter_map(|t| t.bytes_total).sum();
-        let overall_pct = if total_size > 0 {
-            (total_done as f32 / total_size as f32 * 100.0).clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
-        let has_active = !active.is_empty();
-        let summary_text = if active_count > 0 {
-            format!("{active_count} 个传输中")
-        } else {
-            format!("{total_count} 个已完成")
-        };
-
-        let summary = h_flex()
-            .id("transfer-summary")
-            .w_full()
-            .h(px(36.))
-            .px(px(14.))
-            .gap(px(10.))
-            .items_center()
-            .bg(c.surface_subtle)
-            .border_b_1()
-            .border_color(c.border)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.transfers_expanded = !this.transfers_expanded;
-                cx.notify();
-            }))
-            .when(has_active, |row| {
-                row.child(Spinner::new().with_size(Size::XSmall))
-            })
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap(px(4.))
-                    .whitespace_nowrap()
-                    .text_size(tokens::label())
-                    .text_color(c.foreground)
-                    .child(summary_text)
-                    .when(active_count > 0, |row| {
-                        row.child(
-                            div()
-                                .text_color(c.muted_foreground)
-                                .child(format!("· 共 {total_count} 项")),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(96.))
-                    .h(px(4.))
-                    .rounded(px(3.))
-                    .bg(c.border_strong)
-                    .overflow_hidden()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded(px(3.))
-                            .bg(c.accent)
-                            .w(px(96. * overall_pct / 100.)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(tokens::label())
-                    .text_color(c.muted_foreground)
-                    .child(if total_size > 0 {
-                        format!("{} / {}", format_size(total_done), format_size(total_size))
-                    } else {
-                        format_size(total_done)
-                    }),
-            )
-            .child(div().flex_1())
-            .child(
-                Icon::new(if self.transfers_expanded {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
+        let uploads = self.engine.drain_uploaded_objects();
+        self.observe_uploads(uploads, cx);
+        let saves = self.engine.drain_terminal_saves();
+        if !saves.is_empty() {
+            self.observe_preview_saves(&saves, cx);
+        }
+        let events = self.engine.drain_settled();
+        // 跨重启恢复的重试可能只有上一会话摘要。与 SQLite 同步修正，避免
+        // 用户刚看到补传成功，切回「需处理」仍旧看到原批失败。
+        for event in &events {
+            if event.is_retry
+                && event.retry_successes > 0
+                && let Some(entry) = self.transfer_panel.history.iter_mut().find(|entry| {
+                    entry.account_id == event.account_id
+                        && entry.op == event.op
+                        && event.retry_sources.contains(&entry.batch_id)
                 })
-                .flex_shrink_0()
-                .size(tokens::text(14.))
-                .text_color(c.muted_foreground),
-            );
-
-        let mut panel = v_flex()
-            .w_full()
-            .flex_shrink_0()
-            .bg(c.background)
-            .border_b_1()
-            .border_color(c.border_strong)
-            .child(summary);
-
-        if self.transfers_expanded {
-            let mut list = v_flex()
-                .w_full()
-                .max_h(tokens::text(320.))
-                .overflow_y_scrollbar();
-            let last = transfers.len().saturating_sub(1);
-            for (ix, task) in transfers.iter().enumerate() {
-                list = list.child(self.transfer_task_row(task.clone(), ix == last, theme, cx));
-            }
-            panel = panel.child(list);
-            if !finished.is_empty() {
-                panel = panel.child(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .px(px(14.))
-                        .py(px(6.))
-                        .border_t_1()
-                        .border_color(c.border)
-                        .bg(c.surface_subtle)
-                        .child(
-                            ui::btn_ghost_sm(cx, "transfers-clear-finished", "清除已完成")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.engine.clear_finished();
-                                    this.transfers = this.engine.snapshot();
-                                    cx.notify();
-                                })),
-                        ),
-                );
+            {
+                let fixed = event.retry_successes.min(entry.counts.failed);
+                entry.counts.failed -= fixed;
+                entry.counts.completed += fixed;
             }
         }
-
-        panel.into_any_element()
+        self.transfers = self.engine.take_snapshot();
+        self.transfer_panel.update(&self.transfers);
+        for summary in &events {
+            self.notify_settlement(summary, cx);
+        }
+        if !events.is_empty() {
+            self.write_history(HistoryChange::Save(events), cx);
+        }
+        if self.quit_prompt_open {
+            self.refresh_quit_prompt(cx);
+        }
+        cx.notify();
     }
 
-    /// 单条任务（`.tp-entry`）：主行 + 同容器内失败原因；只在整条任务底部画分隔线。
-    pub(super) fn transfer_task_row(
-        &self,
+    pub(super) fn remove_account_transfers(&mut self, account_id: &str) {
+        let mut ids = self.engine.remove_account(account_id);
+        self.transfer_panel.history.retain(|entry| {
+            if entry.account_id != account_id {
+                return true;
+            }
+            ids.push(entry.batch_id.clone());
+            false
+        });
+        object_storage_macos::notifications::remove(&ids);
+        self.transfers
+            .retain(|t| transfer_account_id(t) != account_id);
+        self.transfer_panel.update(&self.transfers);
+    }
+
+    fn clear_successes(&mut self, cx: &mut Context<Self>) {
+        self.transfer_panel.more = false;
+        self.consume_transfers(cx);
+        let cutoff = chrono::Utc::now().timestamp_millis();
+        let ids: Vec<_> = self
+            .transfer_panel
+            .groups
+            .iter()
+            .filter(|g| g.success_only())
+            .map(|g| g.id.clone())
+            .collect();
+        self.engine.clear_completed();
+        self.transfer_panel
+            .history
+            .retain(|entry| entry.counts.completed != entry.counts.total());
+        self.write_history(HistoryChange::ClearThrough(cutoff), cx);
+        object_storage_macos::notifications::remove(&ids);
+        self.consume_transfers(cx);
+    }
+
+    fn clear_ended(&mut self, only: Option<&str>, cx: &mut Context<Self>) {
+        self.transfer_panel.more = false;
+        if self.transfer_panel.restoring
+            || self.transfer_panel.restore_error.is_some()
+            || self.exit_busy
+        {
+            self.transfer_error("请先完成队列恢复或保存，再清除记录。".into());
+            cx.notify();
+            return;
+        }
+        self.consume_transfers(cx);
+        let selected: Vec<_> = self
+            .transfer_panel
+            .groups
+            .iter()
+            .filter(|g| g.active.is_empty() && only.is_none_or(|id| id == g.id))
+            .map(|g| g.id.clone())
+            .collect();
+        match self.engine.clear_ended_batches(&selected) {
+            Err(error) => self.transfer_error(error),
+            Ok(ids) if ids.is_empty() => {
+                self.transfer_panel.message = Some("没有可以清除的已结束记录。".into());
+            }
+            Ok(ids) => {
+                self.transfer_panel
+                    .history
+                    .retain(|entry| ids.binary_search(&entry.batch_id).is_err());
+                self.transfer_panel
+                    .expanded
+                    .retain(|id| ids.binary_search(id).is_err());
+                if !cfg!(test) {
+                    object_storage_macos::notifications::remove(&ids);
+                }
+                self.write_history(HistoryChange::ClearBatches(ids), cx);
+            }
+        }
+        self.consume_transfers(cx);
+    }
+
+    fn confirm_resubmit_upload(
+        &mut self,
         task: TransferTask,
-        is_last: bool,
-        theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let c = crate::theme::app_colors(theme.mode);
-        let pct = match task.bytes_total {
-            Some(total) if total > 0 => {
-                (task.bytes_done as f32 / total as f32 * 100.0).clamp(0.0, 100.0)
-            }
-            _ => 0.0,
+    ) {
+        let TransferKind::Upload {
+            source,
+            bucket,
+            key,
+            ..
+        } = task.kind
+        else {
+            return;
         };
-        let bytes_label = match task.bytes_total {
-            Some(total) => format!("{} / {}", format_size(task.bytes_done), format_size(total)),
-            None => format_size(task.bytes_done),
-        };
-        let state_color = transfer_state_color(task.state, c);
-        let key = transfer_object_key(&task);
-        let is_error = task.state == TransferState::Failed;
-
-        // 进度条着色：进行中 accent / 完成 success / 失败柔和 danger 短条 / 等待 warning。
-        let (bar_track, bar_fill) = match task.state {
-            TransferState::Completed => (c.border_strong, c.success),
-            TransferState::Failed => (c.danger_soft, c.danger.opacity(0.55)),
-            TransferState::Waiting | TransferState::Paused => (c.border_strong, c.warning),
-            _ => (c.border_strong, c.accent),
-        };
-        let fill_pct = if is_error { pct.max(20.0) } else { pct };
-
-        let mut block = v_flex()
-            .id(("transfer-row", task.id.0))
-            .w_full()
-            .when(!is_last, |block| block.border_b_1().border_color(c.border))
-            .bg(if is_error {
-                c.danger.opacity(0.03)
-            } else {
-                c.background
-            });
-
-        let row = h_flex()
-            .w_full()
-            .px(px(14.))
-            .when(is_error, |row| row.pb(px(5.)).pt(px(8.)))
-            .when(!is_error, |row| row.py(px(8.)))
-            .gap(px(14.))
-            .items_center()
-            .text_size(tokens::text(12.))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(
-                        crate::file_type::file_type_icon(key, theme.mode)
-                            .flex_shrink_0()
-                            .size(tokens::text(14.)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(c.foreground)
-                            .child(task.display_name.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(76.))
-                    .flex_shrink_0()
-                    .h(px(4.))
-                    .rounded(px(3.))
-                    .bg(bar_track)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded(px(3.))
-                            .bg(bar_fill)
-                            .w(px(76. * fill_pct / 100.)),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(104.))
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_align(gpui::TextAlign::Right)
-                    .text_color(c.muted_foreground)
-                    .text_size(tokens::text(11.))
-                    .child(bytes_label),
-            )
-            .child(
-                h_flex()
-                    .w(px(74.))
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(tokens::text(12.))
-                    .text_color(if is_error || task.state == TransferState::Completed {
-                        state_color
-                    } else {
-                        c.muted_foreground
-                    })
-                    .child(ui::status_dot(state_color))
-                    .child(div().whitespace_nowrap().child(task.state.label())),
-            )
-            .child(
-                div()
-                    .w(px(52.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(match task.state {
-                        TransferState::Queued
-                        | TransferState::Running
-                        | TransferState::Waiting
-                        | TransferState::Paused => {
-                            ui::btn_ghost_sm(cx, ("transfer-cancel", task.id.0), "取消")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.engine.cancel(task.id);
-                                    this.transfers = this.engine.snapshot();
-                                    cx.notify();
-                                }))
-                                .into_any_element()
-                        }
-                        TransferState::Failed => {
-                            ui::btn_secondary_sm(cx, ("transfer-resume", task.id.0), "重试")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.engine.resume(task.id);
-                                    this.transfers = this.engine.snapshot();
-                                    cx.notify();
-                                }))
-                                .into_any_element()
-                        }
-                        TransferState::Completed | TransferState::Cancelled => {
-                            div().into_any_element()
-                        }
-                    }),
-            );
-
-        block = block.child(row);
-        if let Some(error) = &task.error {
-            let (head, request_id) = split_request_id(error);
-            let mut err_box = v_flex().w_full().pl(px(36.)).pr(px(14.)).pb(px(10.));
-            let mut line = v_flex()
-                .flex_1()
-                .min_w_0()
-                .pl(px(9.))
-                .py(px(2.))
-                .border_l_2()
-                .border_color(c.danger_border)
-                .gap(px(2.))
-                .text_size(tokens::label())
-                .text_color(c.danger);
-            if !head.is_empty() {
-                line = line.child(div().min_w_0().child(head));
-            }
-            if let Some(tail) = request_id {
-                line = line.child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(tokens::caption())
-                        .opacity(0.88)
-                        .child(tail),
+        let id = task.id;
+        let path = source.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let metadata = cx
+                .background_executor()
+                .spawn(async move { std::fs::symlink_metadata(path) })
+                .await;
+            let sheet = this.update_in(cx, |view, w, cx| {
+                if !view.transfers_expanded
+                    || view.pending_prompt.is_some()
+                    || view.exit_busy
+                    || !view
+                        .transfers
+                        .iter()
+                        .any(|t| t.id == id && model::may_resubmit(t))
+                {
+                    return None;
+                }
+                let metadata = match metadata {
+                    Ok(meta) if meta.is_file() => meta,
+                    Ok(_) => {
+                        view.transfer_error("原路径已不是普通文件，请重新选择上传文件。".into());
+                        cx.notify();
+                        return None;
+                    }
+                    Err(error) => {
+                        view.transfer_error(format!("无法读取当前源文件，请核对后重试：{error}"));
+                        cx.notify();
+                        return None;
+                    }
+                };
+                if upload::upload_exceeds_cap(metadata.len(), view.settings.max_upload_size_mb) {
+                    view.transfer_error("当前文件超过上传大小上限，请先检查传输设置。".into());
+                    cx.notify();
+                    return None;
+                }
+                view.dismiss_transfers(w, cx);
+                let rx = view.prompt_sheet(
+                    w,
+                    cx,
+                    "resubmit-upload",
+                    PromptTone::Warning,
+                    Icon::new(IconName::TriangleAlert),
+                    "重新上传当前文件？",
+                    "源文件可能已更改。确认后将重新检查文件和原上传目标，不会覆盖同名对象。",
+                    Some(PromptNote::new(
+                        PromptNoteTone::Neutral,
+                        format!(
+                            "文件：{}（{}）\n目标：{bucket}/{key}",
+                            source.display(),
+                            format_size(metadata.len())
+                        ),
+                    )),
+                    vec![
+                        PromptButtonSpec::new("取消", PromptButtonStyle::Outline),
+                        PromptButtonSpec::new("重新上传", PromptButtonStyle::Primary),
+                    ],
+                    0,
                 );
+                Some((rx, metadata))
+            });
+            let (rx, metadata) = match sheet {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return,
+                Err(error) => {
+                    eprintln!("[传输] 无法打开重新上传确认：{error}");
+                    return;
+                }
+            };
+            let confirmed = rx.await == Ok(1);
+            if let Err(error) = this.update_in(cx, |view, w, cx| {
+                if confirmed {
+                    let accepted = view.engine.resubmit_upload(id, &metadata);
+                    view.show_retry_result(accepted, cx);
+                }
+                if !view.any_overlay_open() {
+                    view.open_transfers(w, cx);
+                }
+            }) {
+                eprintln!("[传输] 无法处理重新上传确认：{error}");
             }
-            err_box = err_box.child(line);
-            block = block.child(err_box);
-        }
-
-        block
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use object_storage_transfer::TransferId;
-
-    use super::*;
-
-    fn task(id: u64, key: &str, state: TransferState, bytes_total: Option<u64>) -> TransferTask {
-        TransferTask {
-            id: TransferId(id),
-            kind: TransferKind::Download {
-                account_id: "a".into(),
-                bucket: "b".into(),
-                key: key.into(),
-                dest: PathBuf::from("/tmp/x"),
-            },
-            display_name: display_name(key).to_string(),
-            state,
-            error: None,
-            enqueued_at_millis: 0,
-            finished_at_millis: None,
-            bytes_done: 10,
-            bytes_total,
-        }
+        })
+        .detach();
     }
 
-    #[test]
-    fn summary_counts_active_tasks_and_known_bytes() {
-        let tasks = [
-            task(1, "a/photo.jpg", TransferState::Running, Some(20)),
-            task(2, "b/doc.pdf", TransferState::Paused, None),
-            task(3, "c/x.txt", TransferState::Failed, Some(30)),
-            task(4, "d/y.zip", TransferState::Completed, Some(50)),
-            task(5, "e/z.bin", TransferState::Cancelled, Some(50)),
-        ];
-        let active = tasks.iter().filter(|t| t.state.is_active()).count();
-        let finished = tasks.iter().filter(|t| t.state.is_finished()).count();
-        assert_eq!((active, finished), (2, 3));
-        let total_done: u64 = tasks.iter().map(|t| t.bytes_done).sum();
-        let total_size: u64 = tasks.iter().filter_map(|t| t.bytes_total).sum();
-        assert_eq!(total_done, 50);
-        assert_eq!(total_size, 150);
+    fn retry_transfers(&mut self, ids: &[TransferId], cx: &mut Context<Self>) {
+        let result = self.engine.retry_failed(ids);
+        self.show_retry_result(result, cx);
     }
 
-    #[test]
-    fn file_icon_kind_follows_the_transferred_key() {
-        use crate::file_type::{FileIconKind, file_icon_kind};
-
-        let download = task(1, "dir/photo.JPG", TransferState::Running, Some(1));
-        let upload = TransferTask {
-            kind: TransferKind::Upload {
-                account_id: "a".into(),
-                bucket: "b".into(),
-                key: "docs/report.md".into(),
-                source: PathBuf::from("/tmp/report.md"),
-            },
-            ..task(2, "", TransferState::Running, Some(1))
+    fn show_retry_result(
+        &mut self,
+        result: Result<Vec<TransferId>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let accepted = match result {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                self.transfer_error(error);
+                cx.notify();
+                return;
+            }
         };
-        assert_eq!(
-            file_icon_kind(transfer_object_key(&download)),
-            FileIconKind::Image
-        );
-        assert_eq!(
-            file_icon_kind(transfer_object_key(&upload)),
-            FileIconKind::Text
-        );
-        assert_eq!(transfer_account_id(&upload), "a");
+        self.transfer_panel.message = if accepted.is_empty() {
+            Some("这些任务的状态已改变，没有可以重试的任务。".into())
+        } else {
+            self.transfer_panel.problems_only = false;
+            None
+        };
+        self.consume_transfers(cx);
     }
 
-    #[test]
-    fn request_id_is_split_for_monospace_rendering() {
-        let (head, tail) = split_request_id("上传失败：403 AccessDenied RequestId=abc123");
-        assert_eq!(head, "上传失败：403 AccessDenied");
-        assert_eq!(tail.as_deref(), Some("RequestId=abc123"));
-        assert_eq!(split_request_id("普通错误"), ("普通错误".into(), None));
+    pub(super) fn toggle_transfers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.transfers_expanded {
+            self.dismiss_transfers(window, cx);
+        } else if !self.any_overlay_open() {
+            self.open_transfers(window, cx);
+        }
     }
 
-    #[test]
-    fn failed_tasks_are_rendered_in_a_single_container() {
-        // 结构约束：失败原因必须是主行的兄弟节点（同一 block），且错误块在主行之后、
-        // 不在主行内部；主行不画底部分割线（只有整条任务底部画）。
-        let source = include_str!("transfers.rs");
-        let block_fn = source
-            .split("pub(super) fn transfer_task_row")
-            .nth(1)
-            .and_then(|tail| tail.split("#[cfg(test)]").next())
-            .expect("找不到 transfer_task_row");
-        assert!(
-            block_fn.contains(".when(!is_last, |block|"),
-            "只在整条任务底部画 1px 分隔线"
-        );
-        assert!(
-            block_fn.find("block = block.child(row)").unwrap()
-                < block_fn.find("if let Some(error) = &task.error").unwrap(),
-            "失败原因紧跟主行之后、位于同一 block 内"
-        );
+    fn open_transfers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_menu().is_some() {
+            self.close_all_menus(window, cx);
+        }
+        if !self.transfers_expanded {
+            self.transfer_panel.previous = window.focused(cx);
+        }
+        self.transfers_expanded = true;
+        self.transfer_panel.needs_focus = true;
+        self.transfer_panel.more = false;
+        let cutoff = chrono::Utc::now().timestamp_millis() - 86_400_000;
+        let history = &mut self.transfer_panel.history;
+        let n = history.len();
+        history.retain(|entry| entry.finished_at_millis >= cutoff);
+        if n != history.len() {
+            self.transfer_panel.update(&self.transfers);
+        }
+        if self.transfer_panel.problems_only && self.transfer_panel.rows.is_empty() {
+            self.transfer_panel.problems_only = false;
+            self.transfer_panel.rebuild(&self.transfers, true);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_transfers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.transfers_expanded = false;
+        self.transfer_panel.menu_focus = None;
+        self.transfer_panel.needs_focus = false;
+        self.transfer_panel.more = false;
+        if let Some(previous) = self.transfer_panel.previous.take() {
+            window.focus(&previous, cx);
+        } else {
+            self.restore_workspace_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn follow_pending_notification(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.transfer_panel.pending_target.is_none()
+            || self.transfer_panel.restoring
+            || self.pending_prompt.is_some()
+            || self.palette.is_some()
+            || (!self.transfers_expanded && self.any_overlay_open())
+        {
+            return;
+        }
+        let Some(id) = self.transfer_panel.pending_target.take() else {
+            return;
+        };
+        self.open_transfers(window, cx);
+        self.transfer_panel.locate(&id, &self.transfers);
     }
 }
+#[cfg(test)]
+mod tests;

@@ -14,10 +14,13 @@ use object_storage_domain::{Account, ProviderKind};
 use object_storage_macos::KeychainCredentialStore;
 use object_storage_persistence::{AccountRepository, PersistedTransfer, PersistenceError};
 use object_storage_qiniu::{QiniuCredential, QiniuProvider};
-use object_storage_tencent::{TencentCredential, TencentProvider};
+use object_storage_tencent::{BucketRegions, TencentCredential, TencentProvider};
 
 use crate::provider::BuiltProvider;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -66,8 +69,11 @@ pub struct AccountUpdate {
 /// 账号领域服务
 #[derive(Debug)]
 pub struct AccountService {
-    repo: AccountRepository,
+    pub(crate) repo: AccountRepository,
     keychain: KeychainCredentialStore,
+    /// 只保留最近使用的账号。与元数据共用 AppServices 的账号锁，避免旧请求在换密钥后重新填充缓存。
+    session_provider: RefCell<Option<(Account, BuiltProvider)>>,
+    regions: RefCell<HashMap<String, BucketRegions>>,
 }
 
 impl AccountService {
@@ -76,6 +82,8 @@ impl AccountService {
         Ok(Self {
             repo: AccountRepository::open(db_path)?,
             keychain: KeychainCredentialStore::new(),
+            session_provider: RefCell::new(None),
+            regions: RefCell::new(HashMap::new()),
         })
     }
 
@@ -202,6 +210,10 @@ impl AccountService {
         let credentials_changed = provider != current.provider
             || access_key != current.access_key
             || new_secret.is_some();
+        if credentials_changed {
+            // 即使后续回滚失败，下一次操作也必须读取当前生效的凭据。
+            self.invalidate_identity(id);
+        }
 
         if let Some(secret) = new_secret {
             let previous = self.keychain.load(id)?;
@@ -253,6 +265,7 @@ impl AccountService {
 
     /// 删除账号：先删 SQLite 元数据，再删 Keychain Secret
     pub fn delete(&self, id: &str) -> Result<(), AccountError> {
+        self.invalidate_identity(id);
         if !self.repo.delete(id)? {
             return Err(AccountError::NotFound(id.to_string()));
         }
@@ -261,20 +274,74 @@ impl AccountService {
         Ok(())
     }
 
-    /// 取账号 Secret（每次从 Keychain 现取；本层不做缓存——会话级缓存在
-    /// AppServices 编排层，见其 `cached_secret` 字段注释）。
-    /// 先校验元数据：未知账号在这里就 NotFound，不触碰钥匙串。
+    /// 先校验元数据，再从 Keychain 现取 Secret。未知账号不触碰钥匙串。
     pub fn load_secret(&self, id: &str) -> Result<String, AccountError> {
         if self.repo.get(id)?.is_none() {
             return Err(AccountError::NotFound(id.to_string()));
         }
+        self.stored_secret(id)
+    }
+
+    fn stored_secret(&self, id: &str) -> Result<String, AccountError> {
         self.keychain
             .load(id)?
             .ok_or_else(|| AccountError::MissingSecret(id.to_string()))
     }
 
-    /// 取账号及其七牛凭证。Secret 每次从 Keychain 现取：不落盘、不进日志
-    /// （会话内缓存见 AppServices；本层保持无状态）
+    pub(crate) fn invalidate_identity(&self, id: &str) {
+        let mut cached = self.session_provider.borrow_mut();
+        if cached.as_ref().is_some_and(|(account, _)| account.id == id) {
+            *cached = None;
+        }
+        self.regions.borrow_mut().remove(id);
+    }
+
+    pub(crate) fn bucket_regions(&self, id: &str) -> BucketRegions {
+        self.regions
+            .borrow_mut()
+            .entry(id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    pub(crate) fn session_provider(
+        &self,
+        id: &str,
+    ) -> Result<(Account, BuiltProvider), AccountError> {
+        self.session_provider_with(id, |account, regions| {
+            Self::provider_with_secret(account, &self.stored_secret(id)?, regions)
+        })
+    }
+
+    pub(crate) fn session_provider_with(
+        &self,
+        id: &str,
+        build: impl FnOnce(&Account, BucketRegions) -> Result<BuiltProvider, AccountError>,
+    ) -> Result<(Account, BuiltProvider), AccountError> {
+        let account = self.repo.get(id)?.ok_or_else(|| {
+            self.invalidate_identity(id);
+            AccountError::NotFound(id.to_string())
+        })?;
+        let mut cached = self.session_provider.borrow_mut();
+        if let Some((previous, provider)) = cached.as_ref()
+            && previous.id == account.id
+        {
+            if previous.provider == account.provider
+                && previous.access_key == account.access_key
+                && previous.created_at_millis == account.created_at_millis
+            {
+                return Ok((account, provider.clone()));
+            }
+            self.regions.borrow_mut().remove(id);
+        }
+        // 当前身份已改变。即使新凭据读取失败，也不保留上次的连接和凭据。
+        *cached = None;
+        let provider = build(&account, self.bucket_regions(id))?;
+        *cached = Some((account.clone(), provider.clone()));
+        Ok((account, provider))
+    }
+
+    /// 取账号及其七牛凭证。Secret 每次从 Keychain 现取，不落盘、不进日志。
     pub fn qiniu_credential(&self, id: &str) -> Result<(Account, QiniuCredential), AccountError> {
         let secret = self.load_secret(id)?;
         self.qiniu_credential_with_secret(id, secret)
@@ -302,7 +369,7 @@ impl AccountService {
         self.build_provider_with_secret(id, secret)
     }
 
-    /// 用调用方提供的 Secret 构造 Provider（供 AppServices 会话缓存复用）
+    /// 用调用方提供的 Secret 构造独立 Provider。
     pub fn build_provider_with_secret(
         &self,
         id: &str,
@@ -312,31 +379,37 @@ impl AccountService {
             .repo
             .get(id)?
             .ok_or_else(|| AccountError::NotFound(id.to_string()))?;
+        let provider = Self::provider_with_secret(&account, &secret_key, BucketRegions::default())?;
+        Ok((account, provider))
+    }
+
+    fn provider_with_secret(
+        account: &Account,
+        secret_key: &str,
+        regions: BucketRegions,
+    ) -> Result<BuiltProvider, AccountError> {
         match account.provider {
             ProviderKind::Qiniu => {
-                let credential = QiniuCredential::new(&account.access_key, &secret_key)
+                let credential = QiniuCredential::new(&account.access_key, secret_key)
                     .map_err(|e| AccountError::InvalidInput(e.to_string()))?;
-                Ok((
-                    account,
-                    BuiltProvider::Qiniu(Box::new(QiniuProvider::new(credential))),
-                ))
+                Ok(BuiltProvider::Qiniu(Arc::new(QiniuProvider::new(
+                    credential,
+                ))))
             }
             ProviderKind::Aliyun => {
-                let credential = AliyunCredential::new(&account.access_key, &secret_key)
+                let credential = AliyunCredential::new(&account.access_key, secret_key)
                     .map_err(|e| AccountError::InvalidInput(e.to_string()))?;
-                Ok((
-                    account,
-                    BuiltProvider::Aliyun(AliyunProvider::new(credential)),
-                ))
+                Ok(BuiltProvider::Aliyun(Arc::new(AliyunProvider::new(
+                    credential,
+                ))))
             }
             ProviderKind::Tencent => {
                 // COS 侧的 AK 叫 SecretId，语义与其余两家的 access_key 一致
-                let credential = TencentCredential::new(&account.access_key, &secret_key)
+                let credential = TencentCredential::new(&account.access_key, secret_key)
                     .map_err(|e| AccountError::InvalidInput(e.to_string()))?;
-                Ok((
-                    account,
-                    BuiltProvider::Tencent(TencentProvider::new(credential)),
-                ))
+                Ok(BuiltProvider::Tencent(Arc::new(
+                    TencentProvider::new(credential).with_bucket_regions(regions),
+                )))
             }
         }
     }

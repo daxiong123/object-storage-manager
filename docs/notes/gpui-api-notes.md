@@ -34,6 +34,18 @@
   （`InteractiveElement`、`FocusHandle`、`AnyElement`、主题、`CommandState` 等）；
   引用行号前按新版源码重新核对。
 
+### 图片预览的原生缩放
+
+- GPUI 0.3.0 的 macOS 平台视图已接收 AppKit 的 `magnifyWithEvent:`。
+  `InteractiveElement::on_pinch` 收到窗口坐标和增量 `delta`，每帧按当前比例乘 `1 + delta`。
+  来源见 `gpui_platform_macos/src/{window,events}.rs` 和 `gpui/src/elements/div.rs`。
+- 平移使用 `on_scroll` 与 `ScrollDelta::pixel_delta`。图片预览的几何用
+  `canvas` prepaint 回调中的实际舞台尺寸，再由 `AnyElement::prepaint_as_root` 布置图片。
+  因此窗口缩窄时适应比例仍以可见画布为准。
+- AppKit 上报 Shift + = 时会将符号规范为 `+` 并清空 Shift 标志。
+  图片预览需要显式绑定 `+`，同时接受 `=` 及 `shift-=`。
+  该绑定只在图片预览上下文中生效。
+
 ## gpui-pre 0.3.4（历史记录）
 
 ### 类型与转换
@@ -94,7 +106,13 @@ gpui 平台 API 取代。教训：**凡是起嵌套 runloop 的东西（模态�
 上下文菜单跟踪）都不能在事件处理器/更新作用域内同步调用**，要么走 gpui 提供的
 异步 API，要么把调用挪进 `cx.spawn` 任务轮询（无借用作用域）。
 
-### 关闭窗口：macOS 15 close 动画陷阱（重要）
+### 单窗口保留与系统退出（gpui 0.3.0）
+
+- 在 `window.on_window_should_close` 返回 `false`，再用 `window.defer` 处理红色关闭按钮，和 ⌘W 一起对当前 NSWindow 调用 `orderOut:`。保留唯一的 WorkspaceView，不能随后调用 `remove_window`。Dock 和通知复用 `window.activate_window()`。
+- 用 `focus: false`、独立 HOME 和内存数据库实测，三次 `performClose:` 后 `isVisible` 均为假，重新打开后为真。NSWindow 指针始终相同，GPUI 窗口数恒为 1。旧版有关销毁窗口的结论不能套用到这个场景。
+- GPUI 0.3.0 的 `GPUIApplicationDelegate` 仅实现 `applicationWillTerminate:`，无法在这里阻止 Dock 退出。启动时先检查类和 selector，追加缺失的 `applicationShouldTerminate:`。在 arm64 上返回 `NSUInteger`，原始请求返回 0，由异步任务提示和落盘，成功后只对下一次 `app.quit()` 返回 1。升级 GPUI 后必须重新检查，不能替换框架已有实现。
+
+### 历史记录 · macOS 15 销毁窗口时的 close 动画陷阱
 
 **症状**：`Window::remove_window()` → `MacWindow::drop` → gpui 内部 close 任务执行
 `[super close]` 之后，NSWindow 在屏幕上**永远不消失**（进程存活、gpui 注册表已清理、
@@ -105,7 +123,7 @@ CGWindowList OnScreenOnly 仍列出 layer=0 alpha=1.0 的窗口）。
 窗口卡在可见状态。这不是 gpui 特有的 bug 路径，而是「close 动画 × 立即 teardown」
 的组合，任何 NSWindow 子类都可能踩到。
 
-**修复**（两行，见 `crates/ui/src/workspace/quit.rs` `handle_close_window`）：
+**旧实现仅用于销毁窗口**。当时的规避代码如下。
 
 ```rust
 // NSWindowAnimationBehaviorNone = 1，禁用 close 动画，[super close] 退化为纯 orderOut
@@ -115,7 +133,7 @@ window.remove_window();
 
 实测要点（对比实验保留在 git 历史与本文末尾的实验记录）：
 - 只 `remove_window()`（= close-only）→ 永远可见；
-- 只 `orderOut`（任意时机）→ 窗口消失，但 gpui 注册表未清理，窗口对象泄漏；
+- 只 `orderOut` 时窗口仍在 GPUI 注册表中，适用于保留并复用窗口。
 - **setAnimationBehavior(None) + remove_window() → 窗口消失 + 注册表干净 + 进程存活**。
 
 注意：`setAnimationBehavior` 必须在 close 之前设置（handler 里 remove_window 之前即可），
@@ -139,7 +157,7 @@ window.remove_window();
 经验教训：
 - **对已 dealloc 的 NSWindow 发消息 = 段错误**（不是 NSException）。gpui 的 drop 会
   autorelease；延迟消息必须先 `msg_send![win, retain]`，用完 `release` 平衡。
-- **渲染器存活时 orderOut 完全无效**（窗口服务器层面就不消失，非闪现后复活）。
+- 旧实验含随后销毁窗口的步骤。当前应用保持窗口及渲染器存活。
 - close 动画被杀死 → 窗口卡死可见，是 macOS 15 特有行为（14 及以下未验证）。
 - 排查此类问题用 CGWindowList（`CGWindowListCopyWindowInfo` + `.optionOnScreenOnly`，
   swift 一段脚本即可，无需屏幕录制权限）+ eprintln trace + `exec-launch` 重定向。
@@ -147,7 +165,9 @@ window.remove_window();
 - gpui-pre 0.3.4 已接入 AccessKit macOS 无障碍支持；是否足以覆盖本项目 UI 自动化需另行实测。
 - CGEvent `postToPid` 可在无前台权限时向指定进程注入键盘事件（菜单/快捷键自动化测试用）。
 
-### 确认对话框：必须走 `Window::prompt`（NSAlert sheet + oneshot）
+### 确认对话框与异步返回
+
+应用内的退出、保存冲突和下载确认使用 `workspace/prompt.rs` 的 `prompt_sheet`，通过 oneshot 返回原按钮索引。对话框的 `focus_trap` 由 `gpui_component::Root` 配合处理 Tab / ⇧Tab。移除确认层不会自动还原焦点。打开时保存原 FocusHandle，关闭时先归还焦点，再发送选择结果，保证连续弹窗、传输面板和列表都能继续接收按键。存在未上传草稿时回车不会默认放弃。系统提示若使用 `Window::prompt`，仍需遵守下述异步约束。
 
 `Window::prompt(level, message, detail, answers, cx) -> oneshot::Receiver<usize>`
 （window.rs:4141）。macOS 实现（platform/mac/window.rs:1121）用
@@ -350,8 +370,7 @@ let win: *mut Object = msg_send![view, window]; // NSView.window → NSWindow
 - **`gpui::uniform_list`（gpui 本体）实现了 `InteractiveElement`**
   （`elements/uniform_list.rs:714`）→ 可以 `.on_mouse_down(..)` / `.on_click(..)`，
   也就意味着**空白点击这类「挂在滚动容器自己身上」的处理器仍然可用**。
-  这是它胜出的决定性原因（见 agents.md 的 B6 规约：处理器必须落在滚动容器上，
-  挂到祖先容器历史上失败过）。
+  [B6 空白点击](../subsystems/objects.md#b6-空白点击)依赖滚动容器自身接收事件。挂到祖先容器会漏掉点击。
 - **`v_virtual_list` / `VirtualList`（gpui-base，经 gpui-component 再导出）
   只实现了 `Styled`**（`gpui-base/src/virtual_list.rs:230`），没有
   `InteractiveElement` → **挂不上任何鼠标事件**。若选它，B6 的清空处理器只能挂到
@@ -443,7 +462,7 @@ let win: *mut Object = msg_send![view, window]; // NSView.window → NSWindow
   `text_size` 分支**之后**生效。→ 给 Button 的 icon 写 `.size_4()` / `.size_3()` 是**死代码**。
 - **`Icon` 不写尺寸时取继承的字号**（`window.text_style().font_size`）→ 图标与相邻文字
   同步随字号缩放；写了 `size_4()` 一类固定值就脱离字号缩放（140% 档位下会比正文还小）。
-  按 `agents.md` §5，图标优先继承行字号或用 `tokens::text()` 取值。
+  按[字体与图标](../subsystems/visuals.md#字体与图标)的约定，图标优先继承行字号或用 `tokens::text()` 取值。
 - **`Theme::apply_config` 会压 alpha**：`list_active` / `table_active` ≤ 0.2，
   `selection` ≤ 0.3（库 `theme/schema.rs` 末尾）。→ 选中底色**不要**用
   `list_active` / `table_active`（源色太淡，压完肉眼不可见），用 `selection`
@@ -461,8 +480,13 @@ let win: *mut Object = msg_send![view, window]; // NSView.window → NSWindow
 
 ## 离屏预览 + 截图验收（已实测可用）
 
-gpui 不建 AX 树，UI 内部交互没法脚本化；但**单个视图的视觉**可以脚本化验收，
-不必人肉看、也不必抢用户焦点：
+当前 `gpui` 和 `gpui_platform` 0.3.0 的 `test-support` 可以分别验证行为和像素。
+
+- `#[gpui::test]` 的 `VisualTestContext` 可模拟滚动、捏合、焦点与按键。按钮在松开时响应，发送完整的 `KeyDownEvent` 和 `KeyUpEvent`。单纯 `simulate_keystrokes` 适合绑定到按下的 Action。
+- 在主线程用 `gpui_platform::current_platform(true).text_system()`、`Arc::new(gpui_kit_assets::Assets)` 和 `gpui_platform::current_headless_renderer` 构造 `gpui::HeadlessAppContext::with_platform`。初始化组件和主题，使用实际 `Root` 与 WorkspaceView，设置隔离的 HOME 与内存数据库。`app.open_window` 后执行 `run_until_parked`，推进动画时钟并绘制，再用 `app.capture_screenshot(handle.into())` 读回 Metal 纹理。该路径无需桌面截图权限，不验证系统通知或真实窗口事件。
+- 长正文列表需要把可伸缩高度分配给 `gpui::list`，限制卡片高度并让底部操作区 `flex_shrink_0`。仅使用 `ListSizingBehavior::Infer` 配合上限时，长列表可能让卡片在页脚后留下空白。
+
+也可用已有示例单独检查控件。
 
 ```bash
 # 1) 例子程序把视图放进一个 focus:false 的窗口（crates/desktop/examples/view_preview.rs）
@@ -494,10 +518,6 @@ screencapture -x -o -l <CGWindowNumber> /tmp/view.png
 - **不要用合成鼠标/键盘去「打开」视图**（CGEvent / System Events keystroke）：
   前台是谁不由你决定，实测两次落到用户正在用的应用上（微信被激活、ChaGPT 被误判）。
   AX 菜单项在非前台时 `enabled=false`，也点不动。
-- gpui 自带 `VisualTestContext::capture_screenshot`（Metal 纹理直接读回，不需要窗口可见），
-  但它要 `Rc<dyn Platform>` 构造 `VisualTestAppContext`，而本工作区的 `gpui-platform`
-  是路径依赖、没有对外暴露 platform 构造入口，`TestPlatform` 又是 CPU-only（截图不支持）。
-  所以实际可行的是上面这条「外部窗口 + screencapture -l」。
 
 **预览必须复刻真实的父链**：本次在预览里给控件套了个定宽 `div`，于是控件被撑满，
 而真实工具栏里控件是**内容尺寸 flex 行**的子项——结果输入框（`flex_1`，flex-basis 0）

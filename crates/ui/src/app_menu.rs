@@ -1,4 +1,4 @@
-//! 顶部原生菜单栏（design.md §3.15 / Apple HIG Menus）。
+//! macOS 原生菜单栏。启动与工作区状态更新共用同一份菜单定义。
 //!
 //! 菜单是**状态的纯函数**：`build_app_menus(state)` 只按传入的 `AppMenuState`
 //! 决定文案（`隐藏边栏` / `显示边栏`、`显示传输面板` / `隐藏传输面板`）与 `.disabled(...)`。
@@ -15,20 +15,21 @@ use gpui_component::ActiveTheme as _;
 use crate::actions::{
     AddAccount, CheckForUpdates, CloseWindow, Copy, CopyObjectUrl, Cut, DeleteObject,
     DownloadObject, EditAccount, FocusPath, HideApp, HideOtherApps, MinimizeWindow, NavigateBack,
-    NavigateForward, OpenAbout, OpenCommandPalette, OpenObject, OpenSettings, OpenTransferDrawer,
-    Paste, PauseAllTransfers, PreviewObject, Quit, Redo, Refresh, RenameObject, ResumeAllTransfers,
-    RevealInFinder, SaveTextObject, SelectAll, SelectObjectAll, ShowAllApps, ToggleSidebar, Undo,
-    UploadFiles, UploadFolder, ZoomWindow,
+    NavigateForward, OpenAbout, OpenCommandPalette, OpenObject, OpenReleaseNotes, OpenSettings,
+    OpenTransferDrawer, Paste, PauseAllTransfers, PreviewObject, Quit, Redo, Refresh, RenameObject,
+    ResumeAllTransfers, RevealInFinder, SaveTextObject, SelectAll, SelectObjectAll, ShowAllApps,
+    ToggleSidebar, Undo, UploadFiles, UploadFolder, ZoomWindow,
 };
 
 /// 菜单栏依赖的全部应用状态。只放**影响菜单显示**的位（判等去重由此成立）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AppMenuState {
     pub sidebar_collapsed: bool,
-    /// 传输抽屉当前是否展开（决定「显示/隐藏传输面板」文案）。
+    /// 传输面板当前是否展开（决定「显示/隐藏传输面板」文案）。
     pub transfers_expanded: bool,
     pub has_accounts: bool,
     pub has_bucket: bool,
+    pub can_select_all_files: bool,
     pub has_selection: bool,
     /// 选中对象恰为一个文件（非目录、非多选）。
     pub single_file: bool,
@@ -49,7 +50,7 @@ pub fn sidebar_toggle_label(collapsed: bool) -> &'static str {
     }
 }
 
-/// 传输抽屉开关的菜单文案。
+/// 传输面板开关的菜单文案。
 pub fn transfer_drawer_label(expanded: bool) -> &'static str {
     if expanded {
         "隐藏传输面板"
@@ -112,10 +113,9 @@ pub fn build_app_menus(state: AppMenuState, app_name: &str) -> Vec<Menu> {
             MenuItem::action("上传文件…", UploadFiles).disabled(!state.has_bucket),
             MenuItem::action("上传文件夹…", UploadFolder).disabled(!state.has_bucket),
             MenuItem::separator(),
-            MenuItem::action("全选", SelectObjectAll).disabled(!state.has_bucket),
+            MenuItem::action("全选", SelectObjectAll).disabled(!state.can_select_all_files),
             MenuItem::action("重命名…", RenameObject).disabled(!state.single_file),
-            MenuItem::action("保存并上传", SaveTextObject)
-                .disabled(!(state.single_file && state.text_dirty)),
+            MenuItem::action("保存并上传", SaveTextObject).disabled(!state.text_dirty),
             MenuItem::separator(),
             MenuItem::action("删除…", DeleteObject).disabled(!state.has_selection),
         ]),
@@ -136,7 +136,10 @@ pub fn build_app_menus(state: AppMenuState, app_name: &str) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("关闭窗口", CloseWindow),
         ]),
-        Menu::new("帮助").items([MenuItem::action("命令面板…", OpenCommandPalette)]),
+        Menu::new("帮助").items([
+            MenuItem::action("命令面板…", OpenCommandPalette),
+            MenuItem::action("本版本更新内容", OpenReleaseNotes),
+        ]),
     ]
 }
 
@@ -148,7 +151,7 @@ pub fn set_app_menus(cx: &mut gpui::App, state: AppMenuState, app_name: &str) {
 /// 应用名：取 bundle 名（`Stratum`），测试/预览下回退到同一常量。
 pub const APP_NAME: &str = "Stratum";
 
-/// 传输抽屉/侧栏开关这类「纯 UI 状态」变化也需要重建菜单；
+/// 传输面板/侧栏开关这类「纯 UI 状态」变化也需要重建菜单；
 /// 该函数把当前状态映射成菜单并写入，调用方负责判等去重。
 pub fn apply_app_menus(cx: &mut gpui::App, state: AppMenuState) {
     let _ = cx.theme(); // 菜单不随主题重建；保留读取以便将来做主题感知的菜单项。
@@ -287,6 +290,7 @@ mod tests {
             AppMenuState {
                 has_accounts: true,
                 has_bucket: true,
+                can_select_all_files: true,
                 has_selection: true,
                 single_file: true,
                 has_file_selection: true,
@@ -296,6 +300,7 @@ mod tests {
             APP_NAME,
         );
         assert_eq!(disabled_of(&file, "对象", "下载…"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "全选"), Some(false));
         assert_eq!(disabled_of(&file, "对象", "删除…"), Some(false));
         assert_eq!(disabled_of(&file, "对象", "上传文件…"), Some(false));
         // 没有未保存编辑时「保存并上传」保持禁用。
@@ -405,7 +410,10 @@ mod tests {
             names(find(&menus, "窗口")),
             ["最小化", "缩放", "—", "关闭窗口"]
         );
-        assert_eq!(action_names(&menus, "帮助"), ["命令面板…"]);
+        assert_eq!(
+            action_names(&menus, "帮助"),
+            ["命令面板…", "本版本更新内容"]
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! 自动更新：GitHub Releases（`latest.json`）→ 后台下载 → 校验 → 用户确认 → 外部 helper 替换 `.app`。
 //!
-//! 对应规范 §35 的 Check → Download → Verify → Install → Restart：
+//! 每个阶段完成后才能进入下一步。
 //! - Check：读取 `releases/latest/download/latest.json`，与当前版本做 semver 比较；
 //! - Download：流式写入缓存（不把大 zip 读进内存），同时计算 SHA-256；
 //! - Verify：大小 / SHA-256 / `codesign --verify` / Bundle ID 与版本号；
@@ -423,22 +423,60 @@ fn updater_log_path() -> Result<PathBuf, UpdateError> {
     Ok(dir.join("updater.log"))
 }
 
+#[derive(Deserialize)]
+struct BundleInfo {
+    #[serde(rename = "CFBundleIdentifier")]
+    identifier: String,
+    #[serde(rename = "CFBundleShortVersionString")]
+    short: String,
+    #[serde(rename = "CFBundleVersion")]
+    build: Option<String>,
+    #[serde(rename = "StratumVersion")]
+    version: Option<String>,
+}
+
+impl BundleInfo {
+    fn matches_version(&self, expected: &str) -> bool {
+        // 旧版没有完整版本字段，只能按同号的稳定版识别。
+        let Some(full) = self.version.as_deref() else {
+            return !expected.contains('-')
+                && self.short == expected
+                && self.build.as_deref().is_none_or(|build| build == expected);
+        };
+        if full != expected {
+            return false;
+        }
+        // 候选版和正式版在 macOS 中共用短版本，必须同时核对构建号。
+        match expected.split_once("-rc.") {
+            Some((short, number)) => {
+                self.short == short
+                    && number.parse::<u8>().is_ok_and(|n| n > 0)
+                    && self.build.as_deref() == Some(&format!("{short}fc{number}"))
+            }
+            None => self.short == expected && self.build.as_deref() == Some(expected),
+        }
+    }
+}
+
 fn verify_app_bundle(
     new_app: &Path,
     current_app: &Path,
     expected_version: &str,
 ) -> Result<(), UpdateError> {
-    let current_id = plist_value(current_app, "CFBundleIdentifier")?;
-    let new_id = plist_value(new_app, "CFBundleIdentifier")?;
-    if new_id != current_id {
+    let current = bundle_info(current_app)?;
+    let new = bundle_info(new_app)?;
+    if new.identifier != current.identifier {
         return Err(UpdateError::BundleMismatch(format!(
-            "Bundle ID 不一致：更新包 {new_id}，当前应用 {current_id}"
+            "Bundle ID 不一致：更新包 {}，当前应用 {}",
+            new.identifier, current.identifier
         )));
     }
-    let new_version = plist_value(new_app, "CFBundleShortVersionString")?;
-    if new_version != expected_version {
+    if !new.matches_version(expected_version) {
         return Err(UpdateError::BundleMismatch(format!(
-            "应用版本不一致：更新包 {new_version}，清单 {expected_version}"
+            "应用版本不一致：更新包 {}（短版本 {}，构建号 {}），清单 {expected_version}",
+            new.version.as_deref().unwrap_or("旧版"),
+            new.short,
+            new.build.as_deref().unwrap_or("无")
         )));
     }
     let output = Command::new(CODESIGN)
@@ -455,20 +493,21 @@ fn verify_app_bundle(
     Ok(())
 }
 
-fn plist_value(app: &Path, key: &str) -> Result<String, UpdateError> {
+fn bundle_info(app: &Path) -> Result<BundleInfo, UpdateError> {
     let plist = app.join("Contents/Info.plist");
     let output = Command::new(PLUTIL)
-        .args(["-extract", key, "raw", "-o", "-"])
+        .args(["-convert", "json", "-o", "-"])
         .arg(&plist)
         .output()
-        .map_err(|e| UpdateError::BundleMismatch(format!("读取 {key} 失败：{e}")))?;
+        .map_err(|e| UpdateError::BundleMismatch(format!("读取应用信息失败：{e}")))?;
     if !output.status.success() {
         return Err(UpdateError::BundleMismatch(format!(
-            "读取 {key} 失败：{}",
+            "读取应用信息失败：{}",
             trim_output(&output)
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    serde_json::from_slice(&output.stdout)
+        .map_err(|e| UpdateError::BundleMismatch(format!("应用信息格式无效：{e}")))
 }
 
 fn ensure_install_target_ready(target: &Path) -> Result<(), UpdateError> {
@@ -719,6 +758,25 @@ mod tests {
     }
 
     #[test]
+    fn candidate_build_cannot_be_relabelled_as_stable_or_another_candidate() {
+        let mut info = BundleInfo {
+            identifier: "io.stratum.app".into(),
+            short: "1.1.0".into(),
+            build: Some("1.1.0fc1".into()),
+            version: None,
+        };
+        assert!(!info.matches_version("1.1.0"));
+        assert!(!info.matches_version("1.1.0-rc.1"));
+        for version in ["1.1.0", "1.1.0-rc.2", "1.1.1-rc.1"] {
+            info.version = Some(version.into());
+            assert!(!info.matches_version(version));
+        }
+        let rc = Version::parse("1.1.0-rc.1").unwrap();
+        assert!(Version::parse("1.0.0").unwrap() < rc);
+        assert!(rc < Version::parse("1.1.0").unwrap());
+    }
+
+    #[test]
     fn ad_hoc_bundle_passes_signature_verification() {
         let root = std::env::temp_dir().join(format!(
             "stratum-update-adhoc-{}-{}",
@@ -756,6 +814,37 @@ mod tests {
             err.to_string().contains("应用版本不一致"),
             "版本不匹配必须拒绝，实际：{err}"
         );
+        for (build, version, other) in [
+            ("1.1.0fc1", "1.1.0-rc.1", "1.1.0"),
+            ("1.1.0fc2", "1.1.0-rc.2", "1.1.0-rc.1"),
+            ("1.1.0fc2", "1.1.0-rc.2", "1.1.0"),
+            ("1.1.0fc3", "1.1.0-rc.3", "1.1.0-rc.2"),
+            ("1.1.0fc3", "1.1.0-rc.3", "1.1.0"),
+            ("1.1.0", "1.1.0", "1.1.0-rc.1"),
+        ] {
+            let metadata = plist.replace(
+                "<string>0.6.0</string>",
+                &format!(
+                    "<string>1.1.0</string>
+<key>CFBundleVersion</key><string>{build}</string>
+<key>StratumVersion</key><string>{version}</string>"
+                ),
+            );
+            fs::write(app.join("Contents/Info.plist"), metadata).unwrap();
+            assert!(
+                Command::new(CODESIGN)
+                    .args(["--force", "--sign", "-"])
+                    .arg(&app)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(matches!(
+                verify_app_bundle(&app, &app, other),
+                Err(UpdateError::BundleMismatch(_))
+            ));
+            verify_app_bundle(&app, &app, version).unwrap();
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }

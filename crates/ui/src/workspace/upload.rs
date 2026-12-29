@@ -1,6 +1,7 @@
 //! 上传：文件/文件夹选择、目录递归收集、Finder 拖放。
 
 use super::*;
+use object_storage_transfer::TransferItem;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub(super) fn skip_folder_entry_name(name: &str) -> bool {
@@ -90,12 +91,13 @@ pub(super) fn walk_folder(
             walk_folder(&entry.path(), &rel, out)?;
         } else if ft.is_file() {
             // 大小在这里顺手取（后台线程），供上传上限在入队前筛选
-            let size = entry
+            let metadata = entry
                 .metadata()
-                .map_err(|e| format!("读取 {} 大小失败：{e}", entry.path().display()))?
-                .len();
+                .map_err(|e| format!("读取 {} 大小失败：{e}", entry.path().display()))?;
+            let size = metadata.len();
             out.push(FolderUploadFile {
                 source: entry.path(),
+                metadata,
                 relative_key: rel,
                 display_name: name.to_string(),
                 size,
@@ -106,22 +108,51 @@ pub(super) fn walk_folder(
 }
 
 /// 直接文件与文件夹递归共用的待上传候选。
-fn direct_file_candidate(path: PathBuf, size: u64) -> FolderUploadFile {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file")
-        .to_string();
-    FolderUploadFile {
-        source: path,
-        relative_key: name.clone(),
-        display_name: name,
-        size,
+fn collect_upload_batch(paths: Vec<PathBuf>) -> UploadBatch {
+    let mut batch = UploadBatch {
+        files: Vec::new(),
+        errors: Vec::new(),
+        rejected: Vec::new(),
+    };
+    for source in paths {
+        match std::fs::symlink_metadata(&source) {
+            Ok(metadata) if metadata.is_dir() => match collect_folder_uploads(&source) {
+                Ok(files) => batch.files.extend(files),
+                Err(error) => batch.errors.push(error),
+            },
+            Ok(metadata) if metadata.is_file() => {
+                let Some(name) = source
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned)
+                else {
+                    batch
+                        .errors
+                        .push(format!("文件名不是有效 UTF-8，已跳过 {}", source.display()));
+                    continue;
+                };
+                batch.files.push(FolderUploadFile {
+                    source,
+                    relative_key: name.clone(),
+                    display_name: name,
+                    size: metadata.len(),
+                    metadata,
+                });
+            }
+            Ok(_) => batch
+                .errors
+                .push(format!("已跳过符号链接或特殊文件 {}", source.display())),
+            Err(error) => batch
+                .errors
+                .push(format!("无法读取 {}：{error}", source.display())),
+        }
     }
+    batch
 }
 
 struct UploadPlan {
     source: PathBuf,
+    metadata: std::fs::Metadata,
     key: String,
     display_name: String,
 }
@@ -132,46 +163,40 @@ struct UploadBatch {
     rejected: Vec<(String, u64)>,
 }
 
-/// 列出一个目标目录的直接子对象 key（`delimiter="/"`；不递归）。
-/// 用一次分页列举代替逐文件 stem 查询，文件夹批量上传也只按目录发请求。
+/// 同一目录只有一种文件名主干时，原名和所有编号候选都以该主干开头。
+/// 多个不同主干仍合并为一次目录分页，不逐文件发请求。
+fn include_upload_stem(dirs: &mut BTreeMap<String, String>, dir: &str, name: &str) {
+    let (stem, _) = super::copy_move::split_conflict_rename(name);
+    dirs.entry(dir.to_owned())
+        .and_modify(|previous| {
+            if previous != stem {
+                previous.clear();
+            }
+        })
+        .or_insert_with(|| stem.to_owned());
+}
+
 fn list_existing_upload_children(
-    services: &AppServices,
-    account_id: &str,
-    bucket: &str,
-    region: Option<&str>,
-    dir_prefix: &str,
+    mut request: ListObjectsRequest,
+    mut list: impl FnMut(ListObjectsRequest) -> Result<object_storage_domain::ObjectPage, String>,
 ) -> Result<BTreeSet<String>, String> {
     let mut existing = BTreeSet::new();
-    let mut marker: Option<String> = None;
+    let mut markers = HashSet::new();
     loop {
-        let request = ListObjectsRequest {
-            bucket: bucket.to_string(),
-            prefix: (!dir_prefix.is_empty()).then(|| dir_prefix.to_string()),
-            delimiter: Some("/".into()),
-            marker: marker.clone(),
-            limit: OBJECTS_PAGE_LIMIT,
-            region: region.map(str::to_string),
-        };
-        let page = services
-            .list_objects(account_id, request)
-            .map_err(|error| error.to_string())?;
-        for entry in &page.entries {
+        let page = list(request.clone())?;
+        for entry in page.entries {
             if let ListingEntry::Object(object) = entry {
-                existing.insert(object.key.clone());
+                existing.insert(object.key);
             }
         }
-        if !page.has_more() {
-            break;
-        }
-        let Some(next) = page.next_marker else {
-            break;
+        let Some(next) = page.next_marker.filter(|marker| !marker.is_empty()) else {
+            return Ok(existing);
         };
-        if marker.as_deref() == Some(next.as_str()) {
-            break;
+        if !markers.insert(next.clone()) {
+            return Err("无法完整核对上传目标，分页标记重复。".into());
         }
-        marker = Some(next);
+        request.marker = Some(next);
     }
-    Ok(existing)
 }
 
 /// 上传前解析同名冲突：复用复制/移动的 `name (1).ext` 规则；先列每个目标
@@ -184,11 +209,12 @@ fn resolve_upload_plans(
     region: Option<&str>,
     files: Vec<FolderUploadFile>,
 ) -> Result<(Vec<UploadPlan>, usize), String> {
-    let mut dirs = BTreeSet::new();
+    let mut dirs = BTreeMap::new();
     let mut candidates = Vec::with_capacity(files.len());
     for file in files {
         let FolderUploadFile {
             source,
+            metadata,
             relative_key,
             size: _,
             display_name: _,
@@ -198,18 +224,40 @@ fn resolve_upload_plans(
             Some((dir, name)) => (format!("{dir}/"), name.to_string()),
             None => (String::new(), key.clone()),
         };
-        dirs.insert(dir.clone());
-        candidates.push((source, dir, name));
+        include_upload_stem(&mut dirs, &dir, &name);
+        candidates.push((source, metadata, dir, name));
     }
     let mut existing_by_dir = BTreeMap::new();
-    for dir in dirs {
-        let existing = list_existing_upload_children(services, account_id, bucket, region, &dir)?;
+    let start = std::time::Instant::now();
+    let mut pages = 0usize;
+    for (dir, stem) in dirs {
+        let prefix = format!("{dir}{stem}");
+        let request = ListObjectsRequest {
+            bucket: bucket.to_string(),
+            prefix: (!prefix.is_empty()).then_some(prefix),
+            delimiter: Some("/".into()),
+            marker: None,
+            limit: OBJECTS_PAGE_LIMIT,
+            region: region.map(str::to_string),
+        };
+        let existing = list_existing_upload_children(request, |request| {
+            pages += 1;
+            services
+                .list_objects(account_id, request)
+                .map_err(|error| error.to_string())
+        })?;
         existing_by_dir.insert(dir, existing);
     }
+    eprintln!(
+        "[transfer] event=upload_target_scan files={} directories={} pages={pages} elapsed_ms={}",
+        candidates.len(),
+        existing_by_dir.len(),
+        start.elapsed().as_millis()
+    );
     let mut assigned = HashSet::new();
     let mut plans = Vec::with_capacity(candidates.len());
     let mut renamed = 0usize;
-    for (source, dir, name) in candidates {
+    for (source, metadata, dir, name) in candidates {
         let existing = existing_by_dir.get(&dir).expect("每个 dir 都在上面列举过");
         let (target_key, did_rename) =
             super::copy_move::resolve_conflict_in_dir(&dir, &name, existing, &mut assigned);
@@ -218,6 +266,7 @@ fn resolve_upload_plans(
         }
         plans.push(UploadPlan {
             source,
+            metadata,
             display_name: display_name(&target_key).to_string(),
             key: target_key,
         });
@@ -321,24 +370,7 @@ impl WorkspaceView {
                         });
                     }
                     PanelOutcome::Picked(paths) => {
-                        let files = paths
-                            .into_iter()
-                            .map(|path| {
-                                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                                direct_file_candidate(path, size)
-                            })
-                            .collect();
-                        this.enqueue_upload_candidates(
-                            account_id,
-                            bucket,
-                            prefix,
-                            UploadBatch {
-                                files,
-                                errors: Vec::new(),
-                                rejected: Vec::new(),
-                            },
-                            cx,
-                        );
+                        this.scan_upload_paths(account_id, bucket, prefix, paths, cx);
                     }
                 }
                 cx.notify();
@@ -405,47 +437,48 @@ impl WorkspaceView {
                 }
             };
 
-            let collected = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut files = Vec::new();
-                    let mut errors = Vec::new();
-                    for root in &roots {
-                        match collect_folder_uploads(root) {
-                            Ok(entries) => files.extend(entries),
-                            Err(e) => errors.push(e),
-                        }
-                    }
-                    (files, errors)
-                })
-                .await;
-
             this.update(cx, |this, cx| {
                 this.uploading = false;
-                let (files, errors) = collected;
-                let errors = if files.is_empty() && errors.is_empty() {
-                    vec!["目录为空，没有可上传的文件".to_string()]
-                } else {
-                    errors
-                };
-                this.enqueue_upload_candidates(
-                    account_id,
-                    bucket,
-                    prefix,
-                    UploadBatch {
-                        files,
-                        errors,
-                        rejected: Vec::new(),
-                    },
-                    cx,
-                );
+                this.scan_upload_paths(account_id, bucket, prefix, roots, cx);
             })
             .ok();
         })
         .detach();
     }
 
-    /// Finder / 其它 App 拖入文件：对象浏览区是投放目标（规范 §15）。
+    /// 文件面板、文件夹与混合拖入共用一次后台扫描及一次批次提交。
+    fn scan_upload_paths(
+        &mut self,
+        account_id: String,
+        bucket: String,
+        prefix: String,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.accounts.iter().find(|a| a.id == account_id).cloned() else {
+            self.download_message = Some(DownloadMessage {
+                is_error: true,
+                text: "账号已移除，未上传".into(),
+            });
+            cx.notify();
+            return;
+        };
+        self.upload_scans += 1;
+        cx.spawn(async move |this, cx| {
+            let batch = cx
+                .background_executor()
+                .spawn(async move { collect_upload_batch(paths) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.upload_scans -= 1;
+                this.enqueue_upload_candidates(account, bucket, prefix, batch, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 对象浏览区接收 Finder 和其他应用拖入的文件。
     pub(super) fn with_file_drop(
         &self,
         el: gpui::Div,
@@ -475,7 +508,7 @@ impl WorkspaceView {
     /// 三条路径共用，避免「上传静默覆盖、复制移动改名」的不一致。
     fn enqueue_upload_candidates(
         &mut self,
-        account_id: String,
+        account: Account,
         bucket: String,
         prefix: String,
         batch: UploadBatch,
@@ -495,21 +528,16 @@ impl WorkspaceView {
                 uploadable.push(file);
             }
         }
-        if uploadable.is_empty() {
-            let text = if !rejected.is_empty() {
-                upload_cap_rejection_message(&rejected, cap_mb)
-            } else if errors.is_empty() {
-                "没有可上传的文件".into()
-            } else {
-                errors.join("；")
-            };
+        if uploadable.is_empty() && rejected.is_empty() && errors.is_empty() {
             self.download_message = Some(DownloadMessage {
                 is_error: true,
-                text,
+                text: "没有可上传的文件".into(),
             });
             cx.notify();
             return;
         }
+        let account_id = account.id.clone();
+        self.upload_scans += 1;
         let region = self
             .buckets
             .iter()
@@ -537,24 +565,71 @@ impl WorkspaceView {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.upload_scans -= 1;
+                if !this.accounts.iter().any(|a| {
+                    a.id == account.id
+                        && a.provider == account.provider
+                        && a.access_key == account.access_key
+                }) {
+                    this.download_message = Some(DownloadMessage {
+                        is_error: true,
+                        text: "账号已移除或凭据已变更，未上传".into(),
+                    });
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok((plans, renamed)) => {
                         let n = plans.len();
+                        let make_item = |source, key, name: String| {
+                            TransferItem::new(
+                                TransferKind::Upload {
+                                    account_id: account_id.clone(),
+                                    bucket: bucket.clone(),
+                                    key,
+                                    source,
+                                },
+                                name,
+                            )
+                            .for_account(&account)
+                        };
+                        let mut items = Vec::with_capacity(n + rejected.len() + errors.len());
                         for plan in plans {
-                            this.engine.enqueue_upload(
-                                &account_id,
-                                &bucket,
-                                &plan.key,
-                                plan.source,
-                                plan.display_name,
+                            items.push(
+                                make_item(plan.source, plan.key, plan.display_name)
+                                    .with_source_metadata(&plan.metadata),
                             );
                         }
-                        let mut text = format!("已加入传输队列：{n} 个文件");
+                        for (name, size) in &rejected {
+                            items.push(
+                                make_item(PathBuf::new(), format!("{prefix}{name}"), name.clone())
+                                    .skipped(format!(
+                                        "{} 超过上传上限 {cap_mb} MB",
+                                        format_size(*size)
+                                    )),
+                            );
+                        }
+                        for error in &errors {
+                            items.push(
+                                make_item(PathBuf::new(), prefix.clone(), "扫描未完成".into())
+                                    .skipped(error),
+                            );
+                        }
+                        if let Err(error) = this.engine.enqueue_batch(items) {
+                            this.transfer_error(format!("未提交上传：{error}"));
+                            cx.notify();
+                            return;
+                        }
+                        let mut text = if n == 0 {
+                            "未上传任何文件".into()
+                        } else {
+                            format!("已加入传输队列：{n} 个文件")
+                        };
                         if renamed > 0 {
                             text.push_str(&format!("（{renamed} 个因同名自动改名）"));
                         }
                         if !errors.is_empty() {
-                            text.push_str("；部分目录失败：");
+                            text.push_str("；扫描出错：");
                             text.push_str(&errors.join("；"));
                         }
                         if !rejected.is_empty() {
@@ -562,7 +637,7 @@ impl WorkspaceView {
                             text.push_str(&upload_cap_rejection_message(&rejected, cap_mb));
                         }
                         this.download_message = Some(DownloadMessage {
-                            is_error: !errors.is_empty(),
+                            is_error: !errors.is_empty() || !rejected.is_empty(),
                             text,
                         });
                     }
@@ -581,99 +656,86 @@ impl WorkspaceView {
     }
 
     pub(super) fn handle_dropped_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        if paths.is_empty() {
+        if self.exit_busy || self.any_overlay_open() || paths.is_empty() {
             return;
         }
         let Some((account_id, bucket, prefix)) = self.upload_target(cx) else {
             return;
         };
-        let mut files = Vec::new();
-        let mut dirs = Vec::new();
-        for path in paths {
-            let meta = match std::fs::symlink_metadata(path) {
-                Ok(m) => m,
-                Err(e) => {
-                    self.download_message = Some(DownloadMessage {
-                        is_error: true,
-                        text: format!("无法读取 {}：{e}", path.display()),
-                    });
-                    cx.notify();
-                    return;
-                }
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                dirs.push(path.clone());
-            } else if meta.is_file() {
-                // meta 已经取到了，大小顺手带上，不必再 stat
-                files.push((path.clone(), meta.len()));
-            }
-        }
-        if dirs.is_empty() {
-            if files.is_empty() {
-                self.download_message = Some(DownloadMessage {
-                    is_error: true,
-                    text: "没有可上传的文件（已跳过符号链接）".into(),
-                });
-                cx.notify();
-            } else {
-                let candidates = files
-                    .into_iter()
-                    .map(|(path, size)| direct_file_candidate(path, size))
-                    .collect();
-                self.enqueue_upload_candidates(
-                    account_id,
-                    bucket,
-                    prefix,
-                    UploadBatch {
-                        files: candidates,
-                        errors: Vec::new(),
-                        rejected: Vec::new(),
-                    },
-                    cx,
-                );
-            }
-            return;
-        }
+        self.scan_upload_paths(account_id, bucket, prefix, paths.to_vec(), cx);
+    }
+}
 
-        cx.spawn(async move |this, cx| {
-            let walked = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut entries = Vec::new();
-                    let mut errors = Vec::new();
-                    for dir in &dirs {
-                        match collect_folder_uploads(dir) {
-                            Ok(found) => entries.extend(found),
-                            Err(e) => errors.push(e),
-                        }
-                    }
-                    (entries, errors)
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                let (entries, errors) = walked;
-                let mut candidates: Vec<FolderUploadFile> = files
-                    .into_iter()
-                    .map(|(path, size)| direct_file_candidate(path, size))
-                    .collect();
-                candidates.extend(entries);
-                this.enqueue_upload_candidates(
-                    account_id,
-                    bucket,
-                    prefix,
-                    UploadBatch {
-                        files: candidates,
-                        errors,
-                        rejected: Vec::new(),
-                    },
-                    cx,
-                );
+#[cfg(test)]
+mod upload_target_tests {
+    use super::*;
+    use object_storage_domain::ObjectPage;
+
+    #[test]
+    fn upload_prefix_includes_numbered_conflicts_without_scanning_unrelated_keys() {
+        let mut dirs = BTreeMap::new();
+        for (name, stem) in [
+            ("报告.v2.zip", "报告.v2"),
+            (".config", ".config"),
+            ("README", "README"),
+        ] {
+            let dir = format!("{name}/");
+            include_upload_stem(&mut dirs, &dir, name);
+            assert_eq!(&dirs[&dir], stem);
+            assert!(super::super::copy_move::conflict_rename_candidate(name, 42).starts_with(stem));
+        }
+        include_upload_stem(&mut dirs, "folder/", "report.png");
+        include_upload_stem(&mut dirs, "folder/", "report.zip");
+        assert_eq!(dirs["folder/"], "report");
+        include_upload_stem(&mut dirs, "folder/", "other.jpg");
+        assert!(dirs["folder/"].is_empty());
+    }
+
+    #[test]
+    fn target_pages_are_complete_or_upload_is_refused() {
+        let mut request = ListObjectsRequest::new("test");
+        request.prefix = Some("dir/report".into());
+        let existing = list_existing_upload_children(request.clone(), |query| {
+            assert_eq!(query.prefix, request.prefix);
+            let (key, next_marker) = match query.marker.as_deref() {
+                None => ("dir/report.zip", Some("2".into())),
+                Some("2") => ("dir/report (1).zip", None),
+                _ => panic!("unexpected page"),
+            };
+            Ok(ObjectPage {
+                entries: vec![ListingEntry::Object(CloudObject {
+                    key: key.into(),
+                    size: 1,
+                    mime_type: None,
+                    etag: None,
+                    put_time_millis: 1,
+                })],
+                next_marker,
             })
-            .ok();
         })
-        .detach();
+        .unwrap();
+        let (name, renamed) = super::super::copy_move::resolve_conflict_in_dir(
+            "dir/",
+            "report.zip",
+            &existing,
+            &mut HashSet::new(),
+        );
+        assert!(renamed);
+        assert_eq!(name, "dir/report (2).zip");
+        let error = list_existing_upload_children(request, |query| {
+            Ok(ObjectPage {
+                entries: vec![],
+                next_marker: Some(
+                    if query.marker.as_deref() == Some("a") {
+                        "b"
+                    } else {
+                        "a"
+                    }
+                    .into(),
+                ),
+            })
+        })
+        .unwrap_err();
+        assert!(error.contains("分页标记重复"));
     }
 }

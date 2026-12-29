@@ -1,25 +1,26 @@
-//! 预览家族：固定 820px 宽弹层 + 316px 固定视口（design.md §3.12）。
+//! 图片、文本和异常状态共用相同的预览骨架，切换内容时视口保持稳定。
 //!
 //! - 图片预览：格式微标 + 宽×高·体积·MIME，−/100%/+ / 适应（50%–200%），透明棋盘格开关
 //!   （透明 PNG 默认开启）；Footer 左 Key、右「复制链接」+「下载」。
 //! - 文本预览与代码格式化编辑器：语言微标 + 行数·体积·UTF-8，格式化 ⇧⌥F（`align-left`，
 //!   禁用星星）/ 压缩 / 自动换行 / 复制全文；解析失败在内联诊断条展示行列与原因，
 //!   不弹窗、不丢编辑内容；固定视口高度 0px 跳动。
-//! - 超大 / 不支持 Quick Look 兜底、加载/失败态共用同一 820×316 骨架。
+//! - 超大或不支持的内容提供 Quick Look 入口。
 
-use super::upload::{upload_cap_rejection_message, upload_exceeds_cap};
 use super::*;
+
+mod picture;
+pub(super) use picture::PictureTransform;
+mod snapshot;
+pub(super) use snapshot::{cleanup_text_save_snapshots, verify_text_save_source};
+mod text;
+pub(super) use text::{ExitDrafts, TextComparison, TextPreview};
 
 /// 应用内编辑器的文本上限：超过就不把整个文件读进内存，浮层改给「系统预览」入口。
 const TEXT_PREVIEW_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-/// 预览弹层宽度（design.md §2.3：图片与文本预览 820px）。
+/// 图片与文本预览共用的弹层宽度。
 const PREVIEW_CARD_WIDTH: f32 = 820.;
-/// 预览视口固定内部宽度（820 − 左右 16px 内边距）。
-const PREVIEW_STAGE_WIDTH: f32 = PREVIEW_CARD_WIDTH - 32.;
-/// 图片舞台内部高度（316 视口 − 38 控制条）。
-const PREVIEW_STAGE_HEIGHT: f32 = 316. - 38.;
-
 /// 本地副本的归属标记（账号 + 空间 + key）。
 pub(crate) fn preview_owner(account_id: &str, bucket: &str, key: &str) -> String {
     format!("{account_id}\0{bucket}\0{key}")
@@ -259,6 +260,33 @@ pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// PNG 的透明通道可由 IHDR 颜色类型或 IDAT 前的 tRNS 元数据判断。
+fn png_exposes_alpha(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.len() < 33
+        || &bytes[8..16] != b"\0\0\0\rIHDR"
+    {
+        return false;
+    }
+    if matches!(bytes[25], 4 | 6) {
+        return true;
+    }
+    let mut remaining = &bytes[8..];
+    while let Some(header) = remaining.get(..8) {
+        let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        match &header[4..8] {
+            b"tRNS" => return true,
+            b"IDAT" | b"IEND" => return false,
+            _ => {}
+        }
+        let Some(next) = remaining.get(len.saturating_add(12)..) else {
+            return false;
+        };
+        remaining = next;
+    }
+    false
+}
+
 pub(super) fn preview_download_error_message(bucket: &str, key: &str, error: &str) -> String {
     let sanitized = sanitize_remote_error(error);
     format!(
@@ -340,14 +368,16 @@ impl WorkspaceView {
         ));
         let owner = preview_owner(&account_id, &bucket, &key);
         self.previewing = true;
+        self.preview_edit.reset_editor();
         self.preview_path = None;
         self.preview_path_owner = None;
         self.preview_text = None;
+        // 文件加载报错时仍可打开本次会话的草稿。
+        let has_draft = self.preview_edit.knows_draft(&owner);
         self.preview_oversized = false;
         self.text_editor = None;
-        self.preview_zoom = 1.0;
-        // 透明 PNG 默认开启棋盘格（其余图片默认关闭）。
-        self.preview_checker = key.to_ascii_lowercase().ends_with(".png");
+        self.preview_picture = PictureTransform::default();
+        self.preview_checker = false;
         self.preview_wrap = true;
         self.preview_copied = false;
         self.preview_diagnostic = None;
@@ -368,11 +398,11 @@ impl WorkspaceView {
                         .map_err(|e| {
                             preview_download_error_message(&bucket, &key, &e.to_string())
                         })?;
-                    let (text, oversized, dims) = if is_text_object(&key) {
+                    let (text, oversized, dims, checker) = if is_text_object(&key) {
                         let metadata = std::fs::metadata(&path)
                             .map_err(|e| format!("读取预览文件信息失败：{e}"))?;
                         if metadata.len() > TEXT_PREVIEW_MAX_BYTES {
-                            (None, true, None)
+                            (None, true, None, false)
                         } else {
                             (
                                 Some(
@@ -381,25 +411,34 @@ impl WorkspaceView {
                                 ),
                                 false,
                                 None,
+                                false,
                             )
                         }
                     } else if is_image_object(&key) {
-                        let bytes =
-                            std::fs::read(&path).map_err(|e| format!("读取图片预览失败：{e}"))?;
-                        (None, false, image_dimensions(&bytes))
+                        use std::io::Read as _;
+                        let mut bytes = Vec::new();
+                        std::fs::File::open(&path)
+                            .and_then(|file| file.take(256 * 1024).read_to_end(&mut bytes))
+                            .map_err(|e| format!("读取图片预览失败：{e}"))?;
+                        (
+                            None,
+                            false,
+                            image_dimensions(&bytes),
+                            png_exposes_alpha(&bytes),
+                        )
                     } else {
-                        (None, false, None)
+                        (None, false, None, false)
                     };
-                    Ok::<_, String>((path, text, oversized, dims))
+                    Ok::<_, String>((path, text, oversized, dims, checker))
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.preview_gen != generation {
+                if this.preview_gen != generation || !this.preview_overlay_open {
                     return;
                 }
                 this.previewing = false;
                 match result {
-                    Ok((path, text, oversized, dims)) => {
+                    Ok((path, text, oversized, dims, checker)) => {
                         if this.preview_text != text {
                             this.preview_formatted = false;
                         }
@@ -408,7 +447,13 @@ impl WorkspaceView {
                         this.preview_text = text;
                         this.preview_oversized = oversized;
                         this.preview_image_dims = dims;
+                        this.preview_checker = checker;
                         let _ = key_for_result;
+                    }
+                    Err(error) if has_draft => {
+                        this.preview_path_owner = Some(owner);
+                        this.preview_edit.error =
+                            Some(format!("已打开本地草稿，暂时无法读取云端内容。{error}"));
                     }
                     Err(error) => {
                         this.download_message = Some(DownloadMessage {
@@ -517,11 +562,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_prompt.is_some()
-            || self.palette.is_some()
-            || self.account_modal.is_some()
-            || self.settings_modal.is_some()
-        {
+        if self.pending_prompt.is_some() || self.palette.is_some() || self.account_modal.is_some() {
             return;
         }
         self.ensure_local_copy(
@@ -553,11 +594,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_prompt.is_some()
-            || self.palette.is_some()
-            || self.account_modal.is_some()
-            || self.settings_modal.is_some()
-        {
+        if self.pending_prompt.is_some() || self.palette.is_some() || self.account_modal.is_some() {
             return;
         }
         self.ensure_local_copy(
@@ -617,14 +654,23 @@ impl WorkspaceView {
         if !self.preview_overlay_open {
             return;
         }
-        let Some(text) = self.preview_text.clone() else {
+        if self.previewing {
+            return;
+        }
+        let Some(object) = self.selected_cloud_object() else {
             return;
         };
-        let language = self
-            .selected_cloud_object()
-            .map(|object| syntax_language(&object.key))
-            .unwrap_or("text");
-        self.text_editor = Some(self.build_text_editor(text, language, window, cx));
+        let language = syntax_language(&object.key);
+        let buffer = self.preview_path_owner.as_deref().and_then(|owner| {
+            self.preview_edit
+                .restore_buffer(owner, self.preview_text.as_deref())
+        });
+        if let Some((baseline, body)) = buffer {
+            self.preview_text = baseline;
+            self.text_editor = Some(self.build_text_editor(body, language, window, cx));
+        } else if let Some(text) = self.preview_text.clone() {
+            self.text_editor = Some(self.build_text_editor(text, language, window, cx));
+        }
     }
 
     /// ⇧⌥F：格式化当前文本（不直接写云端；仅改本地缓冲并标记未保存）。
@@ -721,138 +767,6 @@ impl WorkspaceView {
     }
 
     /// 缩放步进（50%–200%，步长 ±25%：100 → 125 → 150 → 175 → 200 / 75 → 50）。
-    pub(super) fn preview_step_zoom(&mut self, percent: i32, cx: &mut Context<Self>) {
-        let next = (self.preview_zoom * 100.0).round() as i32 + percent;
-        self.preview_zoom = (next.clamp(50, 200) as f32) / 100.0;
-        cx.notify();
-    }
-
-    pub(super) fn preview_fit(&mut self, cx: &mut Context<Self>) {
-        self.preview_zoom = 1.0;
-        cx.notify();
-    }
-
-    pub(super) fn save_text_edit(&mut self, cx: &mut Context<Self>) {
-        let (Some(editor), Some(path), Some(account_id), Some(bucket), Some(object)) = (
-            self.text_editor.clone(),
-            self.preview_path.clone(),
-            self.selected_account_id.clone(),
-            self.selected_bucket.clone(),
-            self.selected_cloud_object()
-                .map(|object| object.key.clone()),
-        ) else {
-            return;
-        };
-        let text = editor.read(cx).value().to_string();
-        let cap_mb = self.settings.max_upload_size_mb;
-        let size = text.len() as u64;
-        if upload_exceeds_cap(size, cap_mb) {
-            let name = display_name(&object).to_string();
-            self.download_message = Some(DownloadMessage {
-                is_error: true,
-                text: upload_cap_rejection_message(&[(name, size)], cap_mb),
-            });
-            cx.notify();
-            return;
-        }
-        if let Err(error) = std::fs::write(&path, text.as_bytes()) {
-            self.download_message = Some(DownloadMessage {
-                is_error: true,
-                text: format!("写入编辑内容失败：{error}"),
-            });
-            cx.notify();
-            return;
-        }
-        self.preview_text = Some(text.clone());
-        self.preview_diagnostic = None;
-        self.preview_formatted = false;
-        self.engine.enqueue_upload(
-            &account_id,
-            &bucket,
-            &object,
-            path,
-            display_name(&object).to_string(),
-        );
-        self.download_message = Some(DownloadMessage {
-            is_error: false,
-            text: format!("已加入覆盖上传队列：{}", display_name(&object)),
-        });
-        cx.notify();
-    }
-
-    pub(super) fn confirm_and_save_text_edit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.text_editor.is_none() {
-            return;
-        }
-        if let (Some(editor), Some(original)) =
-            (self.text_editor.as_ref(), self.preview_text.as_deref())
-            && editor.read(cx).value().as_ref() == original
-        {
-            return;
-        }
-        if self.palette.is_some() || self.account_modal.is_some() {
-            return;
-        }
-        if self.save_prompt_open || self.delete_prompt_open || self.quit_prompt_open {
-            return;
-        }
-        let name = self
-            .selected_cloud_object()
-            .map(|object| display_name(&object.key).to_string())
-            .unwrap_or_else(|| "对象".into());
-        let full_key = self
-            .selected_cloud_object()
-            .map(|object| object.key.clone())
-            .or_else(|| {
-                self.selected_bucket.as_ref().map(|bucket| {
-                    format!(
-                        "{bucket}/{}",
-                        self.current_prefix.clone().unwrap_or_default()
-                    )
-                })
-            })
-            .unwrap_or_default();
-        self.save_prompt_open = true;
-        let message = format!("覆盖“{name}”？");
-        let rx = self.prompt_sheet(
-            window,
-            cx,
-            "save-text-overwrite-prompt",
-            PromptTone::Warning,
-            Icon::new(IconName::TriangleAlert),
-            message,
-            "编辑后的内容将上传并覆盖远端对象，无法撤销。",
-            Some(PromptNote::new(PromptNoteTone::Neutral, full_key)),
-            vec![
-                PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
-                PromptButtonSpec::new("保存并上传", PromptButtonStyle::Danger),
-            ],
-            0,
-        );
-        cx.spawn(async move |this, cx| {
-            let answer = match rx.await {
-                Ok(i) => i,
-                Err(_) => {
-                    this.update(cx, |this, _| this.save_prompt_open = false)
-                        .ok();
-                    return;
-                }
-            };
-            this.update(cx, |this, cx| {
-                this.save_prompt_open = false;
-                if answer == 1 {
-                    this.save_text_edit(cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     pub(super) fn copy_object_url(&mut self, cx: &mut Context<Self>) {
         if self.palette.is_some() || self.account_modal.is_some() {
             return;
@@ -968,6 +882,13 @@ impl WorkspaceView {
     }
 
     pub(super) fn open_preview_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self
+            .selected_cloud_object()
+            .map(|object| object.key.clone())
+        else {
+            return;
+        };
+        self.select_object_for_row_action(&key);
         self.preview_overlay_open = true;
         self.preview_needs_focus = true;
         self.object_menu_open = None;
@@ -976,9 +897,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn close_preview_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview_overlay_open = false;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+        self.request_preview_leave(None, window, cx);
     }
 
     pub(super) fn handle_preview_object(
@@ -994,20 +913,46 @@ impl WorkspaceView {
         self.open_preview_overlay(window, cx);
     }
 
-    /// 预览内相邻对象切换（← / →）。
-    fn preview_step(&mut self, direction: ObjectNavDirection, cx: &mut Context<Self>) {
-        self.move_object_selection(direction, false, cx);
+    /// 图片仅在当前展示顺序的图片间切换，其他预览沿用列表中的相邻对象。
+    fn preview_keys(&self, current: &str) -> Vec<String> {
+        let mut keys = visible_object_keys(&self.entries, &self.display_order);
+        if preview_kind(current) == PreviewKind::Image {
+            keys.retain(|key| preview_kind(key) == PreviewKind::Image);
+        }
+        keys
+    }
+
+    fn preview_step(
+        &mut self,
+        direction: ObjectNavDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.selected_object_key.as_deref() else {
+            return;
+        };
+        let keys = self.preview_keys(current);
+        let Some(index) = keys.iter().position(|key| key == current) else {
+            return;
+        };
+        let next = match direction {
+            ObjectNavDirection::Prev => index.checked_sub(1),
+            ObjectNavDirection::Next => index.checked_add(1),
+        };
+        if let Some(key) = next.and_then(|index| keys.get(index)) {
+            self.request_preview_leave(Some(key.clone()), window, cx);
+        }
     }
 
     fn preview_position(&self, key: &str) -> (usize, usize) {
-        let keys = visible_object_keys(&self.entries, &self.display_order);
+        let keys = self.preview_keys(key);
         match keys.iter().position(|candidate| candidate == key) {
             Some(ix) => (ix + 1, keys.len()),
             None => (1, 1),
         }
     }
 
-    /// 预览弹层（§3.12）：820px 宽 + 316px 固定视口；图片 / 文本编辑器 / 兜底 / 状态共用骨架。
+    /// 预览、加载、失败及系统预览入口复用同一张卡片。
     pub(super) fn render_preview_overlay(
         &self,
         theme: &Theme,
@@ -1024,11 +969,7 @@ impl WorkspaceView {
             .as_ref()
             .filter(|message| message.is_error)
             .map(|message| message.text.clone());
-        let text_dirty = self
-            .text_editor
-            .as_ref()
-            .zip(self.preview_text.as_deref())
-            .is_some_and(|(editor, original)| editor.read(cx).value().as_ref() != original);
+        let text_dirty = self.preview_text_dirty(cx);
         let can_open_system =
             (kind == PreviewKind::System || self.preview_oversized) && self.preview_path.is_some();
         let (position, total) = self.preview_position(&object.key);
@@ -1038,22 +979,35 @@ impl WorkspaceView {
             format_supported && CodeFormat::from_language(language).is_some_and(|f| f.can_minify());
 
         // ---- 公共 Header：文件图标 + 文件名 + 序号/未保存状态点 + ← → + 关闭 ----
-        let status_label = if self.preview_diagnostic.is_some() {
+        let status_label = if let Some(status) = self.preview_text_status(text_dirty) {
+            let color = if self.preview_edit.error.is_some() {
+                c.danger
+            } else if self.preview_edit.changed_remotely {
+                c.warning
+            } else if self.preview_save_in_progress() {
+                c.accent
+            } else {
+                c.success
+            };
+            Some((color, status))
+        } else if self.preview_diagnostic.is_some() {
             Some((c.danger, "语法错误 · 未保存"))
         } else if self.preview_formatted && text_dirty {
             Some((c.warning, "已格式化 · 未保存"))
         } else if text_dirty {
-            Some((c.warning, "已修改"))
+            Some((c.warning, "有未保存的更改"))
         } else {
-            None
+            self.text_editor
+                .as_ref()
+                .map(|_| (c.muted_foreground, "与云端一致"))
         };
         let header = h_flex()
             .w_full()
             .items_center()
-            .gap(px(8.))
-            .px(px(16.))
-            .pt(px(14.))
-            .pb(px(10.))
+            .gap(tokens::gap_item())
+            .px(tokens::pad_sheet())
+            .pt(tokens::pad_card())
+            .pb(tokens::pad_ctrl())
             .child(
                 crate::file_type::file_type_icon(&object.key, theme.mode)
                     .flex_shrink_0()
@@ -1085,9 +1039,9 @@ impl WorkspaceView {
                     "上一个对象 ←",
                 )
                 .disabled(position <= 1)
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.preview_step(ObjectNavDirection::Prev, cx)),
-                ),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.preview_step(ObjectNavDirection::Prev, window, cx)
+                })),
             )
             .child(
                 ui::icon_button_sm(
@@ -1096,13 +1050,14 @@ impl WorkspaceView {
                     "下一个对象 →",
                 )
                 .disabled(position >= total)
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.preview_step(ObjectNavDirection::Next, cx)),
-                ),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.preview_step(ObjectNavDirection::Next, window, cx)
+                })),
             )
             .child(ui::divider_v(theme, 14.))
             .child(
                 ui::icon_button_sm("close-preview-overlay", Icon::new(IconName::Close), "关闭")
+                    .disabled(self.preview_save_in_progress())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_preview_overlay(window, cx)),
                     ),
@@ -1226,8 +1181,8 @@ impl WorkspaceView {
                 .flex_shrink_0()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
-                .px(px(12.))
+                .gap(tokens::gap_group())
+                .px(tokens::pad_ctrl())
                 .bg(c.surface_subtle)
                 .border_b_1()
                 .border_color(c.border)
@@ -1263,9 +1218,9 @@ impl WorkspaceView {
                         .w_full()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(12.))
-                        .py(px(7.))
+                        .gap(tokens::gap_item())
+                        .px(tokens::pad_ctrl())
+                        .py(tokens::pad_ctrl_sm())
                         .border_t_1()
                         .border_color(c.danger_border)
                         .bg(c.danger_soft)
@@ -1280,6 +1235,24 @@ impl WorkspaceView {
                             "第 {} 行第 {} 列：{}",
                             diag.line, diag.column, diag.message
                         ))),
+                );
+            }
+            if let Some(error) = &self.preview_edit.error {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .max_h(px(80.))
+                        .id("preview-save-feedback")
+                        .overflow_y_scroll()
+                        .flex_shrink_0()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(c.warning_border)
+                        .bg(c.warning_soft)
+                        .text_size(tokens::label())
+                        .text_color(c.warning)
+                        .child(error.clone()),
                 );
             }
             v_flex()
@@ -1382,7 +1355,9 @@ impl WorkspaceView {
                 )
                 .child(
                     ui::btn_primary(cx, "preview-overlay-save-text", "保存并上传")
-                        .disabled(!text_dirty)
+                        .disabled(
+                            !text_dirty || self.preview_save_in_progress() || self.save_prompt_open,
+                        )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.confirm_and_save_text_edit(window, cx)
                         })),
@@ -1427,11 +1402,24 @@ impl WorkspaceView {
 
         let mask = overlay::mask(theme)
             .occlude()
-            .key_context("Overlay ObjectPreview")
-            .track_focus(&self.overlay_focus)
+            .key_context(if kind == PreviewKind::Image {
+                "Overlay ObjectPreview ImagePreview"
+            } else {
+                "Overlay ObjectPreview"
+            })
+            .tab_group()
+            .focus_trap("object-preview", &self.overlay_focus)
             .on_action(cx.listener(|this, _: &UnifiedDismiss, window, cx| {
                 this.close_preview_overlay(window, cx)
             }))
+            // 预览是模态浮层。保留编辑器自己的快捷键，阻止落到对象列表的导航与删除动作。
+            .on_action(|_: &DeleteObject, _, cx| cx.stop_propagation())
+            .on_action(|_: &FocusPath, _, cx| cx.stop_propagation())
+            .on_action(|_: &FocusObjectSearch, _, cx| cx.stop_propagation())
+            .on_action(|_: &SelectBucketByName, _, cx| cx.stop_propagation())
+            .on_action(|_: &AddAccount, _, cx| cx.stop_propagation())
+            .on_action(|_: &EditAccount, _, cx| cx.stop_propagation())
+            .on_action(|_: &OpenTransferDrawer, _, cx| cx.stop_propagation())
             .on_action(
                 cx.listener(|this, _: &crate::actions::FormatCode, window, cx| {
                     this.preview_format(false, window, cx)
@@ -1447,8 +1435,25 @@ impl WorkspaceView {
                     }
                 }),
             )
-            .on_action(cx.listener(Self::handle_select_object_prev))
-            .on_action(cx.listener(Self::handle_select_object_next))
+            .on_action(cx.listener(|this, _: &SelectObjectPrev, window, cx| {
+                this.preview_step(ObjectNavDirection::Prev, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectObjectNext, window, cx| {
+                this.preview_step(ObjectNavDirection::Next, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::PreviewZoomIn, _, cx| {
+                    this.preview_step_zoom(25, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::PreviewZoomOut, _, cx| {
+                    this.preview_step_zoom(-25, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::PreviewZoomFit, _, cx| this.preview_fit(cx)),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
@@ -1539,8 +1544,8 @@ impl WorkspaceView {
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .gap(px(10.))
-            .px(px(12.))
+            .gap(tokens::gap_group())
+            .px(tokens::pad_ctrl())
             .bg(c.surface_subtle)
             .border_b_1()
             .border_color(c.border)
@@ -1564,10 +1569,13 @@ impl WorkspaceView {
                     .gap(px(4.))
                     .flex_shrink_0()
                     .child(
-                        ui::icon_button_sm("preview-zoom-out", Icon::new(IconName::Minus), "缩小")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.preview_step_zoom(-25, cx)),
-                            ),
+                        ui::icon_button_sm(
+                            "preview-zoom-out",
+                            Icon::new(IconName::Minus),
+                            "缩小（−）",
+                        )
+                        .disabled(self.picture_zoom() <= 0.5)
+                        .on_click(cx.listener(|this, _, _, cx| this.preview_step_zoom(-25, cx))),
                     )
                     .child(
                         div()
@@ -1575,11 +1583,16 @@ impl WorkspaceView {
                             .text_center()
                             .text_size(tokens::label())
                             .text_color(c.muted_foreground)
-                            .child(format!("{}%", (self.preview_zoom * 100.).round() as i32)),
+                            .child(format!("{}%", (self.picture_zoom() * 100.).round() as i32)),
                     )
                     .child(
-                        ui::icon_button_sm("preview-zoom-in", Icon::new(IconName::Plus), "放大")
-                            .on_click(cx.listener(|this, _, _, cx| this.preview_step_zoom(25, cx))),
+                        ui::icon_button_sm(
+                            "preview-zoom-in",
+                            Icon::new(IconName::Plus),
+                            "放大（+）",
+                        )
+                        .disabled(self.picture_zoom() >= 2.)
+                        .on_click(cx.listener(|this, _, _, cx| this.preview_step_zoom(25, cx))),
                     )
                     .child(
                         ui::btn_ghost_sm(cx, "preview-zoom-fit", "适应")
@@ -1606,69 +1619,10 @@ impl WorkspaceView {
                     ),
             );
 
-        // 棋盘格：16px 方格交替（覆盖 788×278 视口）。
-        let checkerboard = if self.preview_checker {
-            let cols = (PREVIEW_STAGE_WIDTH / 16.0).ceil() as usize;
-            let rows = (PREVIEW_STAGE_HEIGHT / 16.0).ceil() as usize;
-            let mut cells = Vec::with_capacity(cols * rows);
-            for y in 0..rows {
-                for x in 0..cols {
-                    let dark = (x + y) % 2 == 0;
-                    cells.push(
-                        div()
-                            .size(px(16.))
-                            .flex_shrink_0()
-                            .when(dark, |cell| cell.bg(c.surface_inset))
-                            .into_any_element(),
-                    );
-                }
-            }
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_wrap()
-                .children(cells)
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-
-        // 舞台 18px 内边距（design.md .img-stage padding: 18px）；100% = 完整适应。
-        // 不给满宽舞台盒画边框，避免透明 PNG 在棋盘格上被无关大矩形框包围。
-        let base_w = PREVIEW_STAGE_WIDTH - 36.;
-        let base_h = PREVIEW_STAGE_HEIGHT - 36.;
-        let zoom = self.preview_zoom;
-        let frame = div()
-            .w(px(base_w * zoom))
-            .h(px(base_h * zoom))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                img(path)
-                    .max_w_full()
-                    .max_h_full()
-                    .object_fit(ObjectFit::Contain),
-            );
-
         v_flex()
             .size_full()
             .child(bar)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(c.code_bg)
-                    .child(checkerboard)
-                    .child(frame),
-            )
+            .child(self.render_picture_stage(theme, path, cx))
             .into_any_element()
     }
 }
@@ -1697,6 +1651,18 @@ mod tests {
     }
 
     #[test]
+    fn checkerboard_defaults_to_png_with_alpha_channel_or_transparency_chunk() {
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(!png_exposes_alpha(&header));
+        header[25] = 6;
+        assert!(png_exposes_alpha(&header));
+        header[25] = 3;
+        header.extend_from_slice(&[0, 0, 0, 1, b't', b'R', b'N', b'S', 0, 0, 0, 0, 0]);
+        assert!(png_exposes_alpha(&header));
+    }
+
+    #[test]
     fn image_badge_and_language_badges() {
         assert_eq!(image_badge_label("a/b/photo.JPEG"), "JPG");
         assert_eq!(image_badge_label("x.png"), "PNG");
@@ -1711,5 +1677,190 @@ mod tests {
         assert!(is_text_object("logo.svg"));
         assert_eq!(syntax_language("logo.svg"), "xml");
         assert_eq!(CodeFormat::from_language("xml"), Some(CodeFormat::Xml));
+    }
+}
+
+#[cfg(test)]
+mod preview_interactions {
+    use super::*;
+
+    fn entry(key: &str) -> ListingEntry {
+        ListingEntry::Object(CloudObject {
+            key: key.into(),
+            size: 100,
+            mime_type: None,
+            etag: None,
+            put_time_millis: 0,
+        })
+    }
+
+    #[gpui::test]
+    fn native_pinch_and_keyboard_only_zoom_the_picture(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").expect("open temporary database"));
+        let (view, cx) = cx.add_window_view(|_, cx| WorkspaceView::for_test(services, cx));
+        let center = cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.entries = vec![entry("frame.png"), entry("notes.txt")];
+                view.selected_bucket = Some("preview-test".into());
+                view.select_object_for_row_action("frame.png");
+                view.preview_path = Some(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/app-icon-light.png"),
+                );
+                view.preview_image_dims = Some((1024, 1024));
+                view.preview_overlay_open = true;
+                view.preview_needs_focus = true;
+                cx.notify();
+            });
+            _ = window.draw(cx);
+            window.viewport_size().center()
+        });
+        cx.simulate_event(gpui::PinchEvent {
+            position: center,
+            delta: 0.32,
+            phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        assert!((view.read_with(cx, |view, _| view.picture_zoom()) - 1.32).abs() < 0.001);
+
+        cx.simulate_keystrokes("0");
+        assert_eq!(view.read_with(cx, |view, _| view.picture_zoom()), 1.);
+        cx.simulate_keystrokes("+");
+        assert_eq!(view.read_with(cx, |view, _| view.picture_zoom()), 1.25);
+        cx.simulate_keystrokes("-");
+        assert_eq!(view.read_with(cx, |view, _| view.picture_zoom()), 1.);
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.selected_object_key.clone()),
+            Some("frame.png".into())
+        );
+        cx.simulate_keystrokes("space");
+        assert!(!view.read_with(cx, |view, _| view.preview_overlay_open));
+    }
+
+    #[gpui::test]
+    fn cancelling_quit_returns_to_the_dirty_editor_and_enter_never_discards_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let (view, cx) = cx.add_window_view(|_, cx| WorkspaceView::for_test(services, cx));
+        cx.run_until_parked();
+        let editor_focus = cx.update(|w, cx| {
+            view.update(cx, |view, cx| {
+                view.selected_account_id = Some("preview-account".into());
+                view.selected_bucket = Some("test".into());
+                view.entries = vec![entry("local.txt")];
+                view.select_object_for_row_action("local.txt");
+                view.preview_overlay_open = true;
+                view.preview_text = Some("original".into());
+                let editor = view.build_text_editor("pending".into(), "text", w, cx);
+                editor.update(cx, |editor, cx| editor.focus(w, cx));
+                view.text_editor = Some(editor);
+                cx.notify();
+            });
+            _ = w.draw(cx);
+            w.focused(cx).unwrap()
+        });
+        cx.simulate_keystrokes("cmd-q");
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+            let view = view.read(cx);
+            assert!(view.quit_prompt_open);
+            let prompt = view.pending_prompt.as_ref().unwrap();
+            assert_eq!(prompt.id.as_ref(), "quit-draft-prompt");
+            assert_eq!(prompt.buttons.len(), 3);
+            assert_eq!(prompt.buttons[0].label, "放弃草稿并退出");
+            assert_eq!(prompt.buttons[1].label, "取消");
+            assert_eq!(prompt.buttons[2].label, "返回编辑器");
+            assert!(view.prompt_focus.is_focused(w));
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(view.read_with(cx, |v, cx| v.quit_prompt_open
+            && v.has_unsaved_preview_drafts(cx)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+            let view = view.read(cx);
+            assert!(!view.quit_prompt_open);
+            assert!(view.preview_overlay_open && view.preview_text_dirty(cx));
+            assert!(editor_focus.is_focused(w));
+        });
+    }
+
+    #[gpui::test]
+    fn unsaved_preview_close_supports_cancel_keep_and_discard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").expect("open temporary database"));
+        let (view, cx) = cx.add_window_view(|_, cx| WorkspaceView::for_test(services, cx));
+        let configure =
+            |view: &mut WorkspaceView, window: &mut Window, cx: &mut Context<WorkspaceView>| {
+                view.accounts = vec![Account {
+                    id: "preview-account".into(),
+                    name: "Test".into(),
+                    provider: ProviderKind::Aliyun,
+                    access_key: "test".into(),
+                    created_at_millis: 0,
+                }];
+                view.selected_account_id = Some("preview-account".into());
+                view.selected_bucket = Some("preview-test".into());
+                view.entries = vec![entry("notes.txt")];
+                view.select_object_for_row_action("notes.txt");
+                view.preview_overlay_open = true;
+                view.preview_text = Some("base".into());
+                view.text_editor =
+                    Some(view.build_text_editor("local draft".into(), "text", window, cx));
+                view.close_preview_overlay(window, cx);
+            };
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                configure(view, window, cx);
+                assert_eq!(view.pending_prompt.as_ref().unwrap().buttons.len(), 3);
+                view.cancel_prompt(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, cx| view.preview_text_dirty(cx)));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.close_preview_overlay(window, cx);
+                view.resolve_prompt(2, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.preview_overlay_open);
+            assert!(view.has_preview_draft("notes.txt"));
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.preview_overlay_open = true;
+                view.preview_path_owner = Some(preview_owner(
+                    "preview-account",
+                    "preview-test",
+                    "notes.txt",
+                ));
+                view.preview_text = Some("base".into());
+                view.ensure_preview_text_editor(window, cx);
+                assert_eq!(
+                    view.text_editor.as_ref().unwrap().read(cx).value().as_ref(),
+                    "local draft"
+                );
+                view.close_preview_overlay(window, cx);
+                view.resolve_prompt(0, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |view, cx| view.has_unsaved_preview_drafts(cx)));
     }
 }

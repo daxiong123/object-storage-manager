@@ -190,15 +190,16 @@ impl WorkspaceView {
         }
         self.selected_bucket = Some(name.to_string());
         self.current_prefix = None;
-        // 跳桶 = 重上下文切换：清导航历史、关闭过滤条
+        // 跳桶清除导航历史和已提交搜索。
         self.nav_back.clear();
         self.nav_forward.clear();
-        self.search_input = None;
+        self.reset_prefix_search();
         self.reload_objects(cx);
     }
 
     /// 清空对象区（切换账号/桶时）。
     pub(super) fn clear_bucket_selection(&mut self) {
+        self.upload_sync.reset();
         self.entries.clear();
         self.objects_state = AsyncState::Idle;
         self.loading_more = false;
@@ -210,7 +211,7 @@ impl WorkspaceView {
         self.nav_back.clear();
         self.nav_forward.clear();
         self.clear_object_selection();
-        self.search_input = None;
+        self.reset_prefix_search();
         self.download_message = None;
     }
 

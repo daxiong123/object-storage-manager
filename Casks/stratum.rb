@@ -1,11 +1,11 @@
 cask "stratum" do
-  version "1.0.0"
-  sha256 "705404652cf22d144d526420c094a14e4cb3758da6f5df9cef006aca96f774eb"
+  version "1.1.0"
+  sha256 "4275f46f1e18eff315f26695750a9d79fdcb2b1825e46f8e58aa21924104e8ee"
 
-  url "https://github.com/daxiong123/object-storage-manager/releases/download/v#{version}/Stratum-v#{version}-macos-arm64.zip"
+  url "https://github.com/daxiong123/Stratum/releases/download/v#{version}/Stratum-v#{version}-macos-arm64.zip"
   name "Stratum"
   desc "Native macOS object storage workbench for Qiniu Kodo, Aliyun OSS and Tencent COS"
-  homepage "https://github.com/daxiong123/object-storage-manager"
+  homepage "https://github.com/daxiong123/Stratum"
 
   depends_on arch: :arm64
   depends_on macos: :sonoma

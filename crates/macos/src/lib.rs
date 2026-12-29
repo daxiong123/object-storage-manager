@@ -4,15 +4,17 @@
 //!
 //! 依赖方向：Security.framework（Rust binding：security-framework 3）、AppKit
 //! （objc 0.2）、Network.framework（NWPathMonitor，C API）等系统框架。
-//! 原则：GPUI 负责主 UI（含文件对话框 `cx.prompt_for_new_path`，自建 NSPanel
-//! 会在事件处理器内重入 gpui 借用而闪退，见 docs/notes/gpui-api-notes.md），
-//! macOS Framework 负责系统级能力（agents.md §3/§5）。
+//! 文件对话框使用 GPUI 的异步接口。事件处理器同步打开 NSPanel
+//! 会重入 GPUI 的借用并导致崩溃。其他系统能力通过 macOS 框架提供。
 
 pub mod about;
+pub mod appearance;
 pub mod clipboard;
 pub mod keychain;
+pub mod notifications;
 pub mod quicklook;
 pub mod system_events;
+pub mod termination;
 
 pub use about::{set_application_icon, show_about_panel};
 pub use clipboard::{clear_if_equals as clear_clipboard_if_equals, copy_text as copy_to_clipboard};
@@ -71,6 +73,55 @@ pub fn open_with_default_app(path: &std::path::Path) -> Result<(), String> {
                 "macOS 没有可打开文件的应用：{}",
                 path.to_string_lossy()
             ))
+        }
+    }
+}
+
+/// 让 Finder 进入已核验的下载目录。目录可能是云端创建的应用包，
+/// 禁止交给 openURL 或默认应用打开，避免将定位操作变成启动应用。
+pub fn open_directory_in_finder(path: &std::path::Path) -> Result<(), String> {
+    use objc::runtime::{BOOL, Object, YES};
+    use objc::{class, msg_send, sel, sel_impl};
+    use std::ffi::CString;
+    if !path.is_absolute() {
+        return Err("下载目录必须使用绝对路径".into());
+    }
+    let name = path.to_str().ok_or("下载目录不是有效的 UTF-8 路径")?;
+    let name = CString::new(name).map_err(|_| "下载目录包含 NUL 字节")?;
+    // SAFETY: NSString 在当前 autorelease pool 内保持有效。根据 AppKit NSWorkspace.h，
+    // 第一个参数为 nil 时打开第二个参数指定的目录，不会运行或选中其中的文件。
+    unsafe {
+        let directory: *mut Object = msg_send![class!(NSString),stringWithUTF8String:name.as_ptr()];
+        if directory.is_null() {
+            return Err("无法创建 Finder 目录路径".into());
+        }
+        let workspace: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if workspace.is_null() {
+            return Err("获取 NSWorkspace 失败".into());
+        }
+        let no_selection = std::ptr::null_mut::<Object>();
+        let opened: BOOL =
+            msg_send![workspace, selectFile:no_selection inFileViewerRootedAtPath:directory];
+        if opened != YES {
+            return Err(format!("Finder 无法打开下载目录：{}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod finder_tests {
+    use super::*;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+
+    #[test]
+    fn finder_rejects_invalid_download_directories_before_calling_appkit() {
+        for path in [
+            Path::new("relative.app"),
+            Path::new("/x\0y"),
+            Path::new(OsStr::from_bytes(b"/x\xff")),
+        ] {
+            assert!(open_directory_in_finder(path).is_err());
         }
     }
 }

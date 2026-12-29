@@ -1,4 +1,4 @@
-//! 项目级通用控件（`design.md` §3 的可执行形态）。
+//! 工作区与弹层共用的控件。
 //!
 //! 视图只认这些具名形状与 `theme::app_colors` / `tokens` 的语义值：
 //! - 按钮：`btn_primary` / `btn_secondary` / `btn_ghost` / `btn_danger` / `btn_danger_ghost`
@@ -12,16 +12,14 @@
 //! 统一形状而不是各视图各写一遍，是为了让改一处触感（阴影/圆角/字号）能覆盖全应用。
 //! 禁止在视图里再手写同样的颜色/高度组合。
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::{
-    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _,
-    SharedString, Stateful, Styled as _, WindowControlArea, div, px, transparent_black,
+    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, MouseButton,
+    ParentElement as _, SharedString, Stateful, Styled as _, WindowControlArea, div, px,
+    transparent_black,
 };
 use gpui_component::{
-    ActiveTheme as _, InteractiveElementExt as _, Sizable as _, Size, Theme, button::Button,
-    button::ButtonCustomVariant, button::ButtonVariants as _, h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, Size, Theme, button::Button, button::ButtonCustomVariant,
+    button::ButtonVariants as _, h_flex, v_flex,
 };
 
 use crate::theme;
@@ -47,7 +45,7 @@ fn button_label_sm(label: &SharedString) -> Div {
     label_div(label.clone(), 12., FontWeight::MEDIUM)
 }
 
-/// 标准 Primary 按钮（中性石墨 / 象牙白 + 顶边微光，一个区域最多一个）。
+/// 标准 Primary 按钮（系统强调色，一个区域最多一个）。
 pub(crate) fn btn_primary(
     cx: &App,
     id: impl Into<ElementId>,
@@ -59,7 +57,7 @@ pub(crate) fn btn_primary(
         .primary()
         .with_size(Size::Small)
         .h(px(BTN_H_NORMAL))
-        .px(px(11.))
+        .px(tokens::pad_ctrl())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -77,7 +75,7 @@ fn secondary_button(
 ) -> Button {
     let theme = cx.theme();
     let c = theme::app_colors(theme.mode);
-    // 图标墨色平衡（design.md 图标体系）：Secondary 默认图标走温和的 muted_foreground，
+    // Secondary 按钮的图标默认使用 muted_foreground，
     // hover/pressed 升至 foreground——与紧邻的 Ghost 图标按钮同一套默认对比度，
     // 不再出现「新建目录」纯黑图标比「下载 / 更多」灰图标显得更粗重的错觉。
     let variant = ButtonCustomVariant::new(cx)
@@ -87,7 +85,7 @@ fn secondary_button(
         .hover(c.ctrl_hover)
         .active(c.ctrl_active);
     // 文字与图标分开走色：图标走 variant 的 muted_foreground → hover foreground，
-    // 文字显式保持 foreground（design.md §3.1：文字 = `--fg`，只有图标 = `--fg-2`）。
+    // 文字始终使用 foreground。
     let label_el = if compact {
         div()
             .text_color(c.foreground)
@@ -116,7 +114,7 @@ pub(crate) fn btn_secondary(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    secondary_button(cx, id, label.into(), BTN_H_NORMAL, 11., false)
+    secondary_button(cx, id, label.into(), BTN_H_NORMAL, tokens::SPACE_3, false)
 }
 
 /// 紧凑 Secondary 按钮（24px 高）。
@@ -125,7 +123,7 @@ pub(crate) fn btn_secondary_sm(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    secondary_button(cx, id, label.into(), BTN_H_SM, 8., true)
+    secondary_button(cx, id, label.into(), BTN_H_SM, tokens::SPACE_2, true)
 }
 
 fn ghost_button(
@@ -165,7 +163,7 @@ pub(crate) fn btn_ghost(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    ghost_button(cx, id, label.into(), BTN_H_NORMAL, 11., false)
+    ghost_button(cx, id, label.into(), BTN_H_NORMAL, tokens::SPACE_3, false)
 }
 
 /// 紧凑 Ghost 按钮（24px 高）。
@@ -174,7 +172,7 @@ pub(crate) fn btn_ghost_sm(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
 ) -> Button {
-    ghost_button(cx, id, label.into(), BTN_H_SM, 8., true)
+    ghost_button(cx, id, label.into(), BTN_H_SM, tokens::SPACE_2, true)
 }
 
 /// Danger 按钮：成熟深红 + 纯白文字（深浅两套都白字）。
@@ -189,7 +187,7 @@ pub(crate) fn btn_danger(
         .danger()
         .with_size(Size::Small)
         .h(px(BTN_H_NORMAL))
-        .px(px(11.))
+        .px(tokens::pad_ctrl())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -215,7 +213,7 @@ pub(crate) fn btn_danger_ghost(
         .custom(variant)
         .with_size(Size::Small)
         .h(px(BTN_H_NORMAL))
-        .px(px(11.))
+        .px(tokens::pad_ctrl())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -240,7 +238,7 @@ pub(crate) fn btn_text_link(
         .custom(variant)
         .with_size(Size::Small)
         .h(px(22.))
-        .px(px(4.))
+        .px(tokens::pad_menu())
         .rounded(tokens::radius())
         .flex_shrink_0()
         .accessibility_label(label.clone())
@@ -310,7 +308,7 @@ pub(crate) fn status_dot(color: Hsla) -> Div {
 pub(crate) fn status_dot_label(theme: &Theme, color: Hsla, text: impl Into<SharedString>) -> Div {
     h_flex()
         .items_center()
-        .gap(px(6.))
+        .gap(tokens::gap_compact())
         .child(status_dot(color))
         .child(
             div()
@@ -326,8 +324,8 @@ pub(crate) fn lang_tag(theme: &Theme, label: impl Into<SharedString>) -> Div {
     let c = theme::app_colors(theme.mode);
     div()
         .flex_shrink_0()
-        .px(px(6.))
-        .py(px(1.))
+        .px(tokens::gap_compact())
+        .py(tokens::pad_slot())
         .rounded(tokens::radius_chip())
         .bg(c.surface_inset)
         .border_1()
@@ -339,13 +337,13 @@ pub(crate) fn lang_tag(theme: &Theme, label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-/// 计数胶囊（侧栏底栏传输计数）：min 16×16、圆角 8、`surface_inset` + 描边。
+/// 计数胶囊（标题栏传输未读问题）：min 16×16、圆角 8、`surface_inset` + 描边。
 pub(crate) fn count_pill(theme: &Theme, count: usize) -> Div {
     let c = theme::app_colors(theme.mode);
     div()
         .min_w(px(16.))
         .h(px(16.))
-        .px(px(5.))
+        .px(tokens::pad_menu())
         .flex()
         .items_center()
         .justify_center()
@@ -366,10 +364,10 @@ pub(crate) fn modal_header(theme: &Theme, title: impl Into<SharedString>, close:
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(12.))
-        .px(px(18.))
-        .pt(px(16.))
-        .pb(px(10.))
+        .gap(tokens::gap_group())
+        .px(tokens::pad_sheet())
+        .pt(tokens::pad_card())
+        .pb(tokens::pad_ctrl())
         // 头部没有独立底色（透明），但显式给顶圆角：将来若加背景也不会
         // 压出弹层卡片的 10px 圆角（与 `modal_footer` 同一纪律）。
         .rounded_tl(tokens::radius_lg())
@@ -386,25 +384,25 @@ pub(crate) fn modal_header(theme: &Theme, title: impl Into<SharedString>, close:
         .child(close)
 }
 
-/// 弹层主体：左右 18px 内边距，纵向 gap 14px（design.md §3.6）。
+/// 弹层主体的左右内边距为 20px，纵向间距为 12px。
 pub(crate) fn modal_body() -> gpui::Div {
     v_flex()
         .w_full()
-        .px(px(18.))
-        .pt(px(4.))
-        .pb(px(18.))
-        .gap(px(14.))
+        .px(tokens::pad_sheet())
+        .pt(tokens::pad_menu())
+        .pb(tokens::pad_sheet())
+        .gap(tokens::gap_group())
 }
 
-/// 弹层页脚：`surface_subtle` 底 + 顶发丝线 + 左右 18px / 上下 11px。
+/// 弹层页脚：`surface_subtle` 底 + 顶发丝线 + 左右 20px / 上下 12px。
 pub(crate) fn modal_footer(theme: &Theme) -> Div {
     let c = theme::app_colors(theme.mode);
     h_flex()
         .w_full()
         .items_center()
-        .gap(px(10.))
-        .px(px(18.))
-        .py(px(11.))
+        .gap(tokens::gap_group())
+        .px(tokens::pad_sheet())
+        .py(tokens::pad_ctrl())
         .bg(c.surface_subtle)
         .border_t_1()
         .border_color(c.border)
@@ -439,36 +437,26 @@ pub(crate) fn divider_v(theme: &Theme, height: f32) -> Div {
         .w(px(1.))
         .h(px(height))
         .flex_shrink_0()
-        .mx(px(3.))
+        .mx(tokens::gap_tight())
         .bg(theme::app_colors(theme.mode).border)
 }
 
 /// 给顶部 chrome / 内容区顶栏的空白区加「窗口拖拽 + 双击缩放」。
 ///
-/// 交互控件在其 `on_mouse_down` 里 `stop_propagation()` 之后不会触发这里的
-/// `should_move`（`default_prevented()` 也为真），所以可点区与拖拽区互不打架。
 pub(crate) fn window_drag_area(id: &'static str, el: Div) -> Stateful<Div> {
-    let should_move = Rc::new(Cell::new(false));
-    let down = Rc::clone(&should_move);
-    let up = Rc::clone(&should_move);
-    let mv = Rc::clone(&should_move);
     el.id(id)
         .window_control_area(WindowControlArea::Drag)
-        .on_double_click(|_, window, _| window.titlebar_double_click())
-        .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
-            if !window.default_prevented() {
-                down.set(true);
-            }
-        })
-        .on_mouse_up(gpui::MouseButton::Left, move |_, _, _| up.set(false))
-        .on_mouse_move(move |event: &gpui::MouseMoveEvent, window, cx| {
-            if event.pressed_button != Some(gpui::MouseButton::Left) {
-                mv.set(false);
+        .on_mouse_down(MouseButton::Left, |event, window, cx| {
+            if window.default_prevented() {
                 return;
             }
-            if mv.get() {
-                mv.set(false);
-                cx.stop_active_drag(window);
+            gpui_component::GlobalState::suppress_text_selection(cx);
+            cx.stop_active_drag(window);
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                // AppKit 要求传入原始 mouseDown。GPUI 从当前事件取值，此处直接移交；
+                // Window Server 接管移动后可能吞掉 mouseUp，所以双击也在按下时判断。
                 window.start_window_move();
             }
         })

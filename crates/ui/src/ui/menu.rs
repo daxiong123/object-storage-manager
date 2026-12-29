@@ -1,16 +1,15 @@
-//! 锚定菜单（下拉 / 右键菜单 / 面包屑折叠菜单）的共用形状（design.md §3.5）。
+//! 下拉菜单、右键菜单和面包屑菜单共用的弹出面与菜单项。
 //!
 //! 统一：`popover` 底、圆角 9px、内距 4px、`shadow_pop`；条目高 27px、圆角 6px、
-//! 图标 14px + 13px 文案（Regular 400）+ 右侧 11px 快捷键；危险项 `danger` + `danger_soft`；
+//! 图标 14px + 13px 文案（Regular 400）+ 右侧 11px 快捷键；破坏性操作单独置底并在执行前确认；
 //! 禁用项 `faint_foreground` 且不可点。
 //!
 //! **单一高亮**（Apple HIG）：条目不挂自己的 `:hover` 底色，鼠标悬停与 `↑ / ↓` 都写
 //! `WorkspaceView::menu_highlight`，任何时刻至多一行高亮。
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, Pixels,
-    Stateful, Styled as _, div, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use gpui_component::{Theme, h_flex};
 
@@ -36,9 +35,9 @@ pub(crate) fn popup_with_width(theme: &Theme, width: Pixels) -> Div {
 /// 菜单组标题（11px faint）。
 pub(crate) fn header(theme: &Theme, text: impl Into<gpui::SharedString>) -> Div {
     div()
-        .px(px(8.))
-        .pt(px(4.))
-        .pb(px(5.))
+        .px(tokens::pad_ctrl_sm())
+        .pt(tokens::gap_compact())
+        .pb(tokens::pad_menu())
         .text_size(tokens::caption())
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::app_colors(theme.mode).faint_foreground)
@@ -144,6 +143,9 @@ pub(crate) fn item_with_weight(
     let label: gpui::SharedString = label.into();
     let mut row = h_flex()
         .id(id)
+        .role(gpui::Role::MenuItem)
+        .aria_label(label.clone())
+        .aria_selected(interactive && highlighted)
         .h(px(27.))
         .px(px(8.))
         .gap(px(8.))
@@ -152,7 +154,7 @@ pub(crate) fn item_with_weight(
         .text_size(tokens::body())
         .text_color(color);
     if highlighted && interactive {
-        row = row.bg(c.sidebar_selection);
+        row = row.aria_active_descendant().bg(c.sidebar_selection);
     }
     row = match icon {
         Some((icon, icon_color)) => row.child(menu_icon(theme, icon, icon_color)),
@@ -174,65 +176,6 @@ pub(crate) fn item_with_weight(
                 .ml_auto()
                 .text_size(tokens::caption())
                 .text_color(c.faint_foreground)
-                .child(shortcut),
-        );
-    }
-    row
-}
-
-/// 危险菜单条目：`danger` 文案/图标，hover / 键盘高亮 `danger_soft`；置底前置分隔线。
-///
-/// `highlighted` 由 `↑ / ↓` 驱动（见 `WorkspaceView::menu_highlight`）。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn danger_item_highlighted(
-    theme: &Theme,
-    id: impl Into<ElementId>,
-    icon: Option<gpui_component::Icon>,
-    label: impl Into<gpui::SharedString>,
-    shortcut: Option<&'static str>,
-    interactive: bool,
-    highlighted: bool,
-) -> Stateful<Div> {
-    let c = theme::app_colors(theme.mode);
-    let color = if interactive {
-        c.danger
-    } else {
-        c.faint_foreground
-    };
-    let label: gpui::SharedString = label.into();
-    let mut row = h_flex()
-        .id(id)
-        .h(px(27.))
-        .px(px(8.))
-        .gap(px(8.))
-        .items_center()
-        .rounded(tokens::radius())
-        .text_size(tokens::body())
-        .text_color(color)
-        .when(highlighted && interactive, |row| row.bg(c.danger_soft));
-    row = match icon {
-        Some(icon) => row.child(menu_icon(theme, icon, color)),
-        None => row.child(icon_slot_spacer()),
-    };
-    row = row.child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .font_weight(FontWeight::NORMAL)
-            .child(label),
-    );
-    if let Some(shortcut) = shortcut {
-        row = row.child(
-            div()
-                .flex_shrink_0()
-                .ml_auto()
-                .text_size(tokens::caption())
-                .text_color(if interactive {
-                    c.danger.opacity(0.75)
-                } else {
-                    c.faint_foreground
-                })
                 .child(shortcut),
         );
     }

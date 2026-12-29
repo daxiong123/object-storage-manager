@@ -1,4 +1,4 @@
-//! 按文件类型区分的行图标（Lucide 图标集，仅此一家——agents.md §7 禁止混用）。
+//! 根据对象扩展名选择 Lucide 图标。
 //!
 //! 素材在 `assets/icons/*.svg`（Lucide 官方源码，stroke=currentColor，
 //! 与 gpui-component 自带图标同规格），构建期嵌入并由 `Icon::data` 直接渲染。
@@ -110,12 +110,8 @@ pub(crate) fn file_icon_kind(key: &str) -> FileIconKind {
     }
 }
 
-/// 行图标渲染：按 Object Key 的扩展名选 Lucide SVG，**按类型着色**
-/// （`theme::file_type_icon_color`，Blob0 参照：类型即信息）。
-/// 目录行不经过这里（目录恒用 `IconName::Folder` + `file_folder_color`）。
-///
-/// 2026-10 契约翻转：此前全类型一个琥珀色（照 oss-browser2 的单色约定），
-/// 在彩色图标参照下扫读效率不够；现在同色系分组一眼可辨，未知类型回中性灰。
+/// 文件用字形区分类型，统一使用文件前景色。
+/// 目录行单独绘制，使用 `IconName::Folder` 和 `file_folder_color`。
 pub(crate) fn file_type_icon(key: &str, mode: gpui_component::ThemeMode) -> Icon {
     let kind = file_icon_kind(key);
     kind.icon()

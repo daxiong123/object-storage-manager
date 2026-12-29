@@ -1,7 +1,7 @@
 # macOS 平台限定规范
 
-> 本文档是项目最高优先级的产品与技术规范，所有开发 Agent（Codex / Claude Code / Z-Code / Cindy）必须遵守。
-> 操作层摘要见仓库根目录 `agents.md`；两者冲突时以本文档为准。
+> 产品范围、平台能力、技术与数据安全以本规范为准。操作摘要见[项目契约](../../agents.md)。
+> 界面设计以 Apple HIG 的 macOS 指导为首要依据，适用顺序和例外处理见[设计总纲](../../design.md#设计依据与优先级)。目标行为与当前版本的差异在对应分册中标明。
 
 ---
 
@@ -137,7 +137,7 @@ gpui-component
 
 * Rust Native
 * GPU Accelerated
-* Zed 同源设计方向
+* GPUI 与 Zed 共享技术基础
 * 非 WebView
 * 非 Chromium
 * 高度可定制
@@ -235,132 +235,21 @@ AppKit
 
 # 7. 窗口体验
 
-主窗口必须具有真正的 macOS 桌面应用体验。
+遵循 [macOS 窗口惯例](https://developer.apple.com/design/human-interface-guidelines/windows)。保留原生红黄绿窗口按钮、窗口拖动、调整大小和系统全屏行为。切换活动窗口时，焦点与选择的视觉状态应能区分。
 
-参考：
-
-* ChatGPT macOS
-* Zed
-* Linear
-* Raycast
-* Finder
-* Xcode
-
-重点实现：
-
-```text
-macOS Traffic Lights
-```
-
-即：
-
-```text
-● ● ●
-```
-
-红黄绿窗口按钮。
-
-整个顶部区域应该形成：
-
-```text
-Titlebar
-+
-Navigation
-+
-Toolbar
-```
-
-统一视觉区域。
-
-避免传统：
-
-```text
-窗口标题
-────────
-Toolbar
-────────
-Content
-```
-
-的老式 AppKit 视觉。
+Stratum 只有一个主工作区。设置使用独立的辅助窗口，不创建第二个工作区或重复订阅传输事件。窗口关闭与应用退出分别遵循 §24。
 
 ---
 
 # 8. Titlebar
 
-尽量采用：
-
-```text
-Unified Titlebar
-```
-
-主界面顶部可以设计成：
-
-```text
-[traffic lights]
-
-◀  ▶
-
-production / images / pets
-
-                    Search
-
-             Upload   ...
-```
-
-与主内容自然融合。
-
-视觉参考：
-
-```text
-Zed
-ChatGPT Desktop
-```
+标题栏、导航和工具栏形成统一的顶部区域。路径、前进后退、版本更新与传输入口属于窗口导航区，对象操作和前缀搜索靠近文件列表。可交互控件与窗口拖动区域分开，窄窗口优先保留当前位置和关键操作。详见[路径导航](../design/screens.md#38-路径导航)。
 
 ---
 
 # 9. Sidebar 体验
 
-左侧 Sidebar 必须高度符合 macOS 工具软件习惯。
-
-支持：
-
-```text
-Collapse
-Expand
-Resize
-```
-
-建议：
-
-```text
-min: 180px
-default: 220px
-max: 360px
-```
-
-折叠后：
-
-```text
-44px 左右 Icon Rail
-```
-
-支持：
-
-```text
-Cmd + Option + S
-```
-
-或其他统一 Action 控制。
-
-Sidebar Resize 时必须：
-
-```text
-实时响应
-60 FPS
-```
-
-不要等待鼠标松开才更新。
+按 [macOS 侧栏惯例](https://developer.apple.com/design/human-interface-guidelines/sidebars)支持展开、折叠和拖动调宽。折叠按钮、显示菜单和 ⌘⌥S 共用同一 Action。拖动时实时更新，目标 60 FPS。宽度与折叠栏尺寸查[尺寸与布局](../design/foundations.md#23-尺寸与布局)，账号与空间状态查[侧栏](../design/screens.md#39-侧栏)。
 
 ---
 
@@ -462,37 +351,11 @@ Cmd + Shift + P
 
 # 12. Space 快速预览
 
-支持：
+按 Space 打开当前文件。常见图片和文本由应用内预览处理，不支持的类型交给 Quick Look。同一窗口内的视口稳定性和各状态见 [预览与编辑 §3.12](../design/screens.md#312-预览与编辑)。
 
-```text
-Space
-```
-
-快速预览 Object。
-
-体验参考：
-
-```text
-Finder Quick Look
-```
-
-可以有两种实现方式。
-
-第一优先：
-
-```text
-应用内 Preview
-```
-
-如果格式应用内无法处理：
-
-调用：
-
-```text
-Quick Look / macOS system preview
-```
-
-不要为了支持所有格式自己实现整个 Preview Engine。
+- 图片以适应画布为 100%，双指捏合以指针为中心，在 50% 到 200% 间连续缩放。放大后双指滚动或拖动平移，双击切换适应与放大。支持 `+`、`−`、`0`。按当前显示顺序切换时重置缩放和平移。
+- 关闭或切走有修改的文本时，可继续编辑、放弃更改或保留会话草稿。草稿按账号、空间、对象隔离。只有明确确认的上传任务可在暂停退出时保存私有快照，普通草稿不跨进程。
+- 覆盖确认前显示云端变化和差异。确认后绑定不可变正文，执行时再次核对，变化则回到草稿。同对象的文本保存与其他上传互斥。各服务商缺少一致的原子条件覆盖能力，必须告知外部并发写入风险。
 
 ---
 
@@ -538,40 +401,9 @@ Office Renderer
 
 # 14. Open With
 
-右键菜单提供：
+单个文件可用 ⌘O 通过 NSWorkspace 交给默认应用。远端对象先取得可验证的本地临时副本，退出或清理缓存时处理。副本身份与复用条件见[预览与缓存](../subsystems/preview.md#分流与缓存)。
 
-```text
-Open With
-```
-
-调用 macOS：
-
-```text
-NSWorkspace
-```
-
-例如：
-
-```text
-Open With
-  Preview
-  Xcode
-  Visual Studio Code
-  TextEdit
-  ...
-```
-
-对于远端 Object：
-
-可以：
-
-```text
-下载到 Temporary Directory
-→
-打开
-```
-
-退出或缓存清理时处理临时文件。
+「打开方式」子菜单属于后续目标。提供时只对可打开的单文件显示，列出系统支持的应用，遵循 §41。
 
 ---
 
@@ -697,8 +529,11 @@ NSSavePanel
 
 或选择 Download Folder。
 
-下载的实现载体同样是 gpui 平台 API（`cx.prompt_for_new_path`，异步 oneshot 回传），
-取消 = `Ok(None)` 正常分支；禁止事件处理器内同步 `runModal`（重入闪退，同上）。
+使用异步 `cx.prompt_for_new_path` 或 `cx.prompt_for_paths`。用户取消属于正常分支，事件处理器内不能调用同步 `runModal`。
+
+- 可从工具栏或右键下载单个目录。先分页扫描，再确认目标目录、数量、大小与重名处理。保留层级和零字节文件，跳过目录占位符。扫描取消、分页异常、路径不安全或超限时，停止整批并说明原因。
+- 默认保留旧文件并为新文件加编号。单文件另存为时才可单独确认替换，提交前复查文件身份。下载先写临时文件，校验完整并获得提交权后才发布。重试重新确定安全名称，不继承替换授权。
+- 成功行定位 Finder 使用实际保存名和文件身份，批量任务可打开原目录。文件已移走或被替换时明确提示，禁止自动重下。
 
 ---
 
@@ -845,63 +680,9 @@ N 秒后从 Clipboard 自动清除
 
 # 22. macOS Menu Bar
 
-必须设计真正的 macOS Menu：
+使用原生菜单栏，包含应用、文件、编辑、显示、对象、传输、窗口和帮助。遵循 [Apple 菜单栏指南](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar)。保持各菜单命令位置稳定，当前不可用的命令置灰，显示对应快捷键。右键菜单的取舍见 §41。
 
-```text
-App
-File
-Edit
-View
-Object
-Transfer
-Window
-Help
-```
-
-例如：
-
-```text
-File
-
-Upload Files...
-Upload Folder...
-New Folder
-New Bucket
-```
-
----
-
-```text
-View
-
-Toggle Sidebar
-Command Palette
-Refresh
-```
-
----
-
-```text
-Object
-
-Open
-Preview
-Download
-Copy URL
-Rename
-Delete
-```
-
-Action 必须和：
-
-```text
-Context Menu
-Toolbar
-Shortcut
-Command Palette
-```
-
-共用。
+菜单、快捷键、命令面板、工具栏和右键操作共用 Action 与适用条件。编辑菜单尊重文本输入的原生响应链。应用菜单保留「设置…」和 ⌘,，独立窗口行为见[设置](../design/screens.md#313-设置)。
 
 ---
 
@@ -931,61 +712,17 @@ Command Palette
 
 # 24. Application 生命周期
 
-正确处理：
+主窗口收到 ⌘W 或点击红色关闭按钮时隐藏自身，保留任务、监视器和本次运行的草稿。Dock 重开和点击通知均唤回该窗口。⌘Q、应用菜单和 macOS 系统退出请求进入同一保护流程。
 
-```text
-Cmd + W
-```
+有未完成传输时将「放弃任务并退出」与「取消」「暂停并退出」分开。Esc 取消，无未保存草稿时回车默认暂停并退出。必须单独确认放弃草稿，不能从放弃任务推断授权。实现与示例见[退出保护](../design/screens.md#关闭退出与重启)。正在恢复、准备或提交的操作必须进入可安全停止的状态后再退出。队列保存失败保留工作现场并说明原因。
 
-和：
+暂停退出保存未完成任务、每项中断时的进度和批次计数。中断进度仅作展示，重新传输应提示从头开始，不能把已发送的请求体字节当作服务端已保存的位置。手动暂停项重启后维持暂停，旧格式恢复不补发通知。恢复前检查账号归属与上传来源，队列接收成功后才能删除旧记录。
 
-```text
-Cmd + Q
-```
+## 24.1 传输面板
 
-区别。
+右上角为唯一常驻入口。通过菜单或 ⌘K 可操作同一临时弹出层（Popover）。浮层不挤压对象列表，焦点留在当前浮层，Esc 先收起子菜单。点击外部只关闭浮层，收起还原原焦点。任务事件不得抢焦点。
 
-⌘W：
-
-```text
-关闭 Window
-```
-
-不等同于：
-
-```text
-退出 Application
-```
-
-⌘Q：
-
-如果存在 Transfer：
-
-弹出：
-
-```text
-3 transfers are still running.
-```
-
-选项：
-
-```text
-Quit and Pause Transfers
-
-Cancel
-
-Quit Immediately
-```
-
-推荐：
-
-默认：
-
-```text
-Pause + Persist
-```
-
-而不是粗暴取消。
+一次提交对应一个批次。单项平铺，多项可以独立展开。「需处理」只展示异常，行进入可见区域才标记已读。只允许重试有明确可恢复标记的失败。取消重试恢复原问题，清除成功项保留异常。允许单独或批量清除已结束批次的记录，不删除文件、不影响未结束批次及其补传。普通上传源变化时需先确认，再用当前源重做防覆盖检查。旧会话只展示最近 24 小时内至多 20 批只读摘要，不保存路径、文件名、原始错误或可重试材料。删除账号一并清理。
 
 ---
 
@@ -1342,149 +1079,37 @@ Entitlements
 
 # 35. 自动更新
 
-由于是桌面工具：
+打包后的 Stratum 从 GitHub Release 检查版本、下载并校验大小、SHA-256、签名结构、Bundle ID 和版本号。校验通过后由用户选择安装时间。重启前再次核对安装包、队列与草稿，保护失败则中止，提供原因及重试入口。
 
-建议后续支持：
-
-```text
-Auto Update
-```
-
-体验类似：
-
-```text
-Zed
-Raycast
-```
-
-更新流程：
-
-```text
-Check
-Download
-Verify
-Install
-Restart
-```
-
-必须验证：
-
-```text
-Signature
-Checksum
-```
-
-禁止直接下载不验证的 Binary。
-
-第一版可以不实现。
-
-但项目架构要保留：
-
-```text
-Updater
-```
-
-边界。
+「查看更新」呈现目标版本、可滚动的对应标签 GitHub Release 正文和固定操作栏。离线副本只用于同版，正文缺失时说明原因并保留原链接。完整日志跳转到目标版本，安装后一次性提示跳转到已装版本。「帮助」与「设置 → 通用」支持重看本版。CloudStorage 0.6.0 跨应用迁移另行引导。
 
 ---
 
 # 36. 系统通知
 
-使用：
+使用 UserNotifications.framework。偏好默认为关闭，明确启用才申请授权。拒绝后提供系统设置入口，应用恢复前台时刷新。通知偏好与系统授权分开展示。
 
-```text
-UserNotifications.framework
-```
+同一批次按实际传输时间的并集计时。排队、扫描、暂停、离线、休眠与退出期间不计。至少运行 30 秒，且结算时在后台、最小化或关窗，才按偏好提交一次结果。可选「仅异常」「完成和异常」。全取消、只有成功和取消混合、无实际传输、预览缓存和更新包均不推送。通知失败保留真实任务结果，不追发。
 
-或者合适的 Rust Binding。
-
-只在：
-
-```text
-长时间 Transfer 完成
-
-长时间 Transfer 失败
-
-Migration 完成
-```
-
-等情况通知。
-
-不要：
-
-```text
-每上传一个文件通知一次
-```
+系统文案只含上传或下载方向和分类数量。点击唤回窗口并定位对应批次，异常优先。编辑中或确认未结束时暂缓，失效时明确提示。不切换账号，不代用户提交或重试。
 
 ---
 
 # 37. Appearance
 
-严格支持：
-
-```text
-System
-Light
-Dark
-```
-
-默认：
-
-```text
-System
-```
-
-监听 macOS Appearance 变化。
-
-例如用户：
-
-```text
-日落后系统自动切 Dark
-```
-
-应用应自动跟随。
+默认跟随 macOS 外观变化，也允许指定浅色或深色。设计目标是在两种外观下都响应增强对比度、降低透明度和减少动态效果。系统材质按实际系统版本呈现，参见[层级与动效](../design/foundations.md#24-层级与动效)。
 
 ---
 
 # 38. Accent
 
-应用可以有自己的：
-
-```text
-Accent Color
-```
-
-但不要完全依赖 macOS 系统蓝。
-
-整体还是：
-
-```text
-ChatGPT / Zed
-```
-
-低饱和设计。
+优先使用系统语义色。用户指定强调色时，支持强调色的控件和选择状态尊重该选择。系统为多色时可用应用强调色。文件内容与服务商标识保留必要区分。自绘颜色参考与适配目标见[色彩](../design/foundations.md#21-色彩)。
 
 ---
 
 # 39. Retina
 
-所有：
-
-```text
-Icon
-Image
-Text
-Canvas
-Divider
-```
-
-必须正确适配 Retina。
-
-不能假设：
-
-```text
-1 logical px = 1 physical px
-```
+macOS 设计尺寸以逻辑点（pt）表达。图标、图片、文字、画布和分隔线按窗口所在屏幕的缩放因子渲染。跨显示器移动时保持逻辑尺寸和清晰度，不假定一个逻辑点等于一个物理像素。
 
 ---
 
@@ -1521,84 +1146,15 @@ Preview
 
 # 41. Context Menu
 
-使用 macOS 风格。
+右键操作以当前选择为目标。右键未选文件先选中该文件，右键已选集合内的文件保留多选。按相关性分组，删除置底并遵循 §43。目录下载仍需满足 §17 的扫描与确认要求。
 
-菜单顺序参考 Finder。
-
-文件：
-
-```text
-Open
-
-Preview
-
-Download
-
-────────
-
-Copy URL
-Copy Key
-
-────────
-
-Rename
-Move
-Copy
-
-────────
-
-Get Info
-
-────────
-
-Delete
-```
-
-危险操作：
-
-```text
-Delete
-```
-
-放底部。
+仅显示对当前内容可用的命令。主菜单保留不可用命令并置灰。单文件、多选和目录的菜单范围见[菜单](../design/controls.md#35-菜单)。
 
 ---
 
 # 42. Rename
 
-支持：
-
-```text
-Return
-```
-
-进入 Inline Rename。
-
-类似 Finder。
-
-不要每次弹 Dialog。
-
-例如：
-
-选中：
-
-```text
-dog.jpg
-```
-
-按：
-
-```text
-Return
-```
-
-变成：
-
-```text
-[dog.jpg]
-```
-
-编辑状态。
+单文件按 Return [在名称列改名](../design/screens.md#行内重命名)。改名、复制和移动创建目标时禁止覆盖同名对象，创建成功后才允许删除源。仅替换最后一段，保留原有名称校验、冲突拦截与错误提示。不得将云端重命名承诺为原子操作。
 
 ---
 
@@ -1672,38 +1228,9 @@ Click
 
 ---
 
-# 46. Finder 风格但不是 Finder UI
+# 46. macOS 交互惯例
 
-交互层面可以学习 Finder：
-
-```text
-Selection
-
-Rename
-
-Space Preview
-
-Drag Drop
-
-Context Menu
-
-Keyboard
-```
-
-但视觉不能抄 Finder。
-
-视觉仍然：
-
-```text
-ChatGPT
-Zed
-Z-Code
-Linear
-```
-
-也就是说：
-
-> Finder 的桌面交互习惯 + Zed/ChatGPT 的现代视觉。
+遵循[设计依据与优先级](../../design.md#设计依据与优先级)。在 HIG 允许选择的范围内，选择、重命名、Space 预览、拖放、右键和键盘操作参考 Finder。云端操作要明确对象范围、不可撤销的后果和失败后保留的内容。
 
 ---
 
@@ -1752,39 +1279,13 @@ System Monospaced Font
 
 默认仍使用系统 UI 字体与 macOS 等宽字体；不捆绑第三方字体。界面字号缩放必须通过 UI token 统一生效，避免在视图里新增裸 `text_size(px(...))`。
 
-默认下载目录仅作为默认目标体验：单/批量下载交互一致——设置了有效默认目录时先弹应用内确认 sheet（单文件：「使用默认目录/另存为…/取消」，另存为面板以默认目录为初始目录；批量：「使用默认目录/另选目录/取消」，另选受 GPUI 0.2.2 `prompt_for_paths` 无初始目录参数限制）；未设置默认目录时直接打开面板。均不自动回写设置。
+默认下载目录仅作为默认目标体验：单/批量下载交互一致——设置了有效默认目录时先弹应用内确认 sheet（单文件：「使用默认目录/另存为…/取消」，另存为面板以默认目录为初始目录；批量：「使用默认目录/另选目录/取消」，另选受 GPUI `prompt_for_paths` 无初始目录参数限制）；未设置默认目录时直接打开面板。均不自动回写设置。
 
 ---
 
 # 48. Symbol
 
-优先考虑：
-
-```text
-SF Symbols
-```
-
-用于真正 macOS Native 的系统级 Icon。
-
-如果 GPUI 当前集成 SF Symbols 不方便：
-
-UI Icon 保持：
-
-```text
-Lucide
-```
-
-统一即可。
-
-不要：
-
-```text
-Lucide + Material + Heroicons
-```
-
-混合。
-
-系统菜单可以使用 SF Symbol。
+原生控件、菜单等系统场景优先采用系统提供的图标和 SF Symbols。GPUI 自绘界面继续统一使用 Lucide，不并用 Material 或 Heroicons。同一操作跨入口保持语义和视觉重量一致，提供无障碍名称。详见[图标](../design/foundations.md#25-图标)。
 
 ---
 
@@ -2380,24 +1881,9 @@ Professional
 
 # 67. 最终 UX 标准
 
-产品应该让用户感觉：
+让熟悉 Mac 的人可以直接用键盘、鼠标、触控板或辅助功能管理云端文件。以 Apple HIG 的 macOS 指导、系统偏好与实际任务完成情况验收，第三方产品只提供灵感。
 
-```text
-如果 Zed / ChatGPT 团队设计一个 OSS Browser，
-大概就应该是这个样子。
-```
-
-不是：
-
-```text
-OSSBrowser 换了一个皮肤
-```
-
-更不是：
-
-```text
-把 Web 云控制台塞进桌面客户端
-```
+按[界面验收清单](../code-standards.md#macos-界面验收)验证导航、传输、预览、设置和风险操作。保留凭据隔离、不可逆操作确认、草稿保护与队列恢复。
 
 ---
 

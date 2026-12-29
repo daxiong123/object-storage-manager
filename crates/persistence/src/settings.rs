@@ -1,6 +1,6 @@
 //! 应用设置（settings.json，`~/Library/Application Support/Stratum/`）。
 //!
-//! 红线：永不存 Secret（agents.md §6）——本文件只有 UI 偏好与数值配置。
+//! 这里只持久化界面偏好与数值配置，禁止保存 Secret。
 //! 读写是整体快照（serde_json pretty），设置项极少（个位数），无并发写
 //! 竞争面：UI 单点（SettingsModal 保存按钮）。
 
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PersistenceError, default_data_dir};
 
-/// 签名链接默认有效期（秒）。规范 §21：Signed URL。
+/// 签名链接的默认有效期（秒）。
 pub const SIGNED_URL_TTL_DEFAULT: u64 = 3600;
 /// 签名链接写入剪贴板后自动清除（秒）。0 = 不自动清除。
 pub const CLIPBOARD_CLEAR_DEFAULT: u64 = 60;
@@ -32,6 +32,28 @@ pub enum AppearanceMode {
     System,
     Light,
     Dark,
+}
+
+/// 传输通知偏好：默认关闭（新装与升级都缺省关闭，只有明确开启才申请系统授权）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferNotifications {
+    #[default]
+    Off,
+    Problems,
+    All,
+}
+
+/// 可精确定位的设置校验错误。字段标识和提示文案分别传递。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsField {
+    SignedUrlTtl,
+    ClipboardClear,
+    UiFontScale,
+    CodeFontSize,
+    TransferConcurrency,
+    MaxUploadSize,
+    DefaultDownloadDir,
 }
 
 fn default_transfer_concurrency() -> u32 {
@@ -80,6 +102,12 @@ pub struct Settings {
     /// 上传文件大小上限（MB）。0 = 不限制；上限见 `MAX_UPLOAD_SIZE_MB_CEILING`。
     #[serde(default = "default_max_upload_size_mb")]
     pub max_upload_size_mb: u64,
+    /// 传输通知偏好：关闭 / 仅异常 / 完成和异常。默认关闭。
+    #[serde(default)]
+    pub transfer_notifications: TransferNotifications,
+    /// 传输面板内一次性「离开窗口后提醒我」引导是否已处理/忽略。
+    #[serde(default)]
+    pub notification_offer_dismissed: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +123,8 @@ impl Default for Settings {
             transfer_concurrency: TRANSFER_CONCURRENCY_DEFAULT,
             default_download_dir: None,
             max_upload_size_mb: MAX_UPLOAD_SIZE_MB_DEFAULT,
+            transfer_notifications: TransferNotifications::Off,
+            notification_offer_dismissed: false,
         }
     }
 }
@@ -127,7 +157,7 @@ impl Settings {
         // （默认下载目录被删不应让应用起不来，使用处自会报错）。
         settings
             .validate_ranges()
-            .map_err(|message| PersistenceError::SettingsParse { path, message })?;
+            .map_err(|(_, message)| PersistenceError::SettingsParse { path, message })?;
         Ok(settings)
     }
 
@@ -159,34 +189,59 @@ impl Settings {
 
     /// 校验：TTL 必须 > 0；清除秒数 >= 0（0 = 关闭）。
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_fields().map_err(|(_, message)| message)
+    }
+
+    /// 提交时返回失败字段以及对应错误，最后才检查下载目录是否存在。
+    pub fn validate_fields(&self) -> Result<(), (SettingsField, String)> {
         self.validate_ranges()?;
         self.validate_download_dir()
+            .map_err(|message| (SettingsField::DefaultDownloadDir, message))
     }
 
     /// 只含纯数值范围（读盘时也用，不碰文件系统）。
-    fn validate_ranges(&self) -> Result<(), String> {
+    fn validate_ranges(&self) -> Result<(), (SettingsField, String)> {
         if self.signed_url_ttl_secs == 0 {
-            return Err("签名链接有效期必须大于 0 秒".into());
+            return Err((
+                SettingsField::SignedUrlTtl,
+                "签名链接有效期必须大于 0 秒".into(),
+            ));
         }
         if self.signed_url_ttl_secs > 7 * 24 * 3600 {
-            return Err("签名链接有效期不能超过 7 天".into());
+            return Err((
+                SettingsField::SignedUrlTtl,
+                "签名链接有效期不能超过 7 天".into(),
+            ));
         }
         if self.clipboard_clear_secs > 24 * 3600 {
-            return Err("剪贴板自动清除不能超过 24 小时".into());
+            return Err((
+                SettingsField::ClipboardClear,
+                "剪贴板自动清除不能超过 24 小时".into(),
+            ));
         }
         if !(0.85..=1.40).contains(&self.ui_font_scale) {
-            return Err("界面字号缩放必须在 0.85 到 1.40 之间".into());
+            return Err((
+                SettingsField::UiFontScale,
+                "界面字号缩放必须在 0.85 到 1.40 之间".into(),
+            ));
         }
         if !(10..=24).contains(&self.code_font_size) {
-            return Err("代码字体字号必须在 10 到 24 之间".into());
+            return Err((
+                SettingsField::CodeFontSize,
+                "代码字体字号必须在 10 到 24 之间".into(),
+            ));
         }
         if !(1..=8).contains(&self.transfer_concurrency) {
-            return Err("传输并发数必须在 1 到 8 之间".into());
+            return Err((
+                SettingsField::TransferConcurrency,
+                "传输并发数必须在 1 到 8 之间".into(),
+            ));
         }
         // 0 = 不限制，天然通过；上界严格小于 5 GB（见常量注释）
         if self.max_upload_size_mb > MAX_UPLOAD_SIZE_MB_CEILING {
-            return Err(format!(
-                "上传大小上限不能超过 {MAX_UPLOAD_SIZE_MB_CEILING} MB（必须小于 5 GB）"
+            return Err((
+                SettingsField::MaxUploadSize,
+                format!("上传大小上限不能超过 {MAX_UPLOAD_SIZE_MB_CEILING} MB（必须小于 5 GB）"),
             ));
         }
         Ok(())
@@ -248,6 +303,8 @@ mod tests {
             transfer_concurrency: 4,
             default_download_dir: Some(dir.clone()),
             max_upload_size_mb: 2048,
+            transfer_notifications: TransferNotifications::Problems,
+            notification_offer_dismissed: true,
         };
         settings.save_at(path.clone()).unwrap();
         let loaded = Settings::load_at(path).unwrap();
@@ -261,6 +318,56 @@ mod tests {
         assert_eq!(loaded.transfer_concurrency, 4);
         assert_eq!(loaded.default_download_dir.as_deref(), Some(dir.as_path()));
         assert_eq!(loaded.max_upload_size_mb, 2048);
+        assert_eq!(
+            loaded.transfer_notifications,
+            TransferNotifications::Problems
+        );
+        assert!(loaded.notification_offer_dismissed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn transfer_notifications_default_is_off() {
+        assert_eq!(TransferNotifications::default(), TransferNotifications::Off);
+        assert_eq!(
+            Settings::default().transfer_notifications,
+            TransferNotifications::Off
+        );
+        assert!(!Settings::default().notification_offer_dismissed);
+    }
+
+    #[test]
+    fn transfer_notification_modes_and_dismissed_offer_persist() {
+        let dir = std::env::temp_dir().join(format!(
+            "cloudstorage-settings-notify-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (mode, serialized) in [
+            (TransferNotifications::Off, "off"),
+            (TransferNotifications::Problems, "problems"),
+            (TransferNotifications::All, "all"),
+        ] {
+            let settings = Settings {
+                transfer_notifications: mode,
+                notification_offer_dismissed: true,
+                ..Settings::default()
+            };
+            settings.save_at(path.clone()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!("\"transfer_notifications\": \"{serialized}\"")),
+                "三态必须按 snake_case 落盘，实际：{text}"
+            );
+            let loaded = Settings::load_at(path.clone()).unwrap();
+            assert_eq!(loaded.transfer_notifications, mode);
+            assert!(loaded.notification_offer_dismissed);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -300,6 +407,8 @@ mod tests {
         assert_eq!(loaded.transfer_concurrency, TRANSFER_CONCURRENCY_DEFAULT);
         assert_eq!(loaded.default_download_dir, None);
         assert_eq!(loaded.max_upload_size_mb, MAX_UPLOAD_SIZE_MB_DEFAULT);
+        assert_eq!(loaded.transfer_notifications, TransferNotifications::Off);
+        assert!(!loaded.notification_offer_dismissed);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

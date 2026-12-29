@@ -1,21 +1,7 @@
-//! 应用主题（Refined macOS Native · 2026-12 v2，`design.md` §2.1）。
-//!
-//! 中性石墨主轴 + 克制 macOS 蓝：
-//! - **主操作（Primary CTA）** 是高对比单色（浅 `#1C1C1F` / 深 `#EDEDF0`），不是蓝；
-//! - **accent（`#186FE8` / `#4D90F0`）** 只用于勾选、进度条、焦点环、链接、外观选中环与活动圆点；
-//! - **侧栏/导航/命令面板选中** 是中性 `sidebar_selection`（不再有实心蓝条）；
-//! - **对象列表选中** 是 `selection` 淡蓝染色；hover 是中性 `hover`；
-//! - **状态色**（danger/warning/success）是唯一允许外来色相的一族；深浅两套 Danger 按钮文字都是白色；
-//! - **文件图标** 收敛为「一蓝一灰」：目录是文件夹蓝，所有文件统一低饱和石板灰（字形区分类型）。
-//!
-//! `ThemeConfig`（gpui-component）只有固定字段集，所以：
-//! - 能映射到库字段的语义色写进 `ThemeConfigColors`（库组件 Button/Input/Kbd 等自动跟随）；
-//! - 库没有的语义位（`surface_subtle` / `surface_inset` / `code_bg` / `accent_soft` / `danger_soft`
-//!   等）统一经 `theme::app_colors(mode)` 下发 —— 这是**唯一**允许写色值的地方，视图禁止硬编码。
-//!
-//! 实现说明：`ThemeRegistry` 的默认主题没有公开写入口，因此直接构造 `ThemeConfig`，
-//! 经 `Theme::apply_config` 写入全局 `Theme` 的 `light_theme` / `dark_theme`。
+//! 主操作、焦点和选区跟随系统强调色。状态文字和按钮填充按所在表面分别取色。
+//! 窗口与菜单使用实色，增强对比度及减少透明度独立于浅深外观。
 
+use object_storage_macos::appearance::{DisplayObserver, DisplayPreferences};
 use std::sync::{LazyLock, RwLock};
 
 use gpui::{App, BoxShadow, Hsla, Rgba, SharedString, px, rgb};
@@ -66,11 +52,11 @@ fn preferences() -> &'static RwLock<ThemePreferences> {
     &PREFERENCES
 }
 
-/// 设计规范 ```design.md``` §2.1 的全部语义色（亮/暗双模同构）。
+/// 两种外观共用的语义色。
 ///
 /// 这是视图层唯一合法取色入口：`let c = crate::theme::app_colors(theme.mode);`
-/// 字段与规范表一一对应（`topbar`/`toolbar`/`surface_subtle`/`surface_inset`/`code_bg` 等
-/// 是 gpui-component 的 `ThemeConfig` 没有的位，故走这里）。
+/// `topbar`、`toolbar`、`surface_subtle`、`surface_inset`、`code_bg` 等
+/// 是 `ThemeConfig` 缺少的应用级颜色。
 #[derive(Debug, Clone, Copy)]
 pub struct AppColors {
     pub is_dark: bool,
@@ -113,6 +99,7 @@ pub struct AppColors {
     pub focus_ring: Hsla,
     // ---- Status ----
     pub danger: Hsla,
+    pub danger_fill: Hsla,
     pub danger_hover: Hsla,
     pub danger_active: Hsla,
     pub danger_foreground: Hsla,
@@ -165,37 +152,38 @@ fn light_colors() -> AppColors {
         border_strong: hex(0x000000).opacity(0.13),
         input_border: hex(0x000000).opacity(0.14),
         foreground: hex(0x18181B),
-        muted_foreground: hex(0x636369),
-        faint_foreground: hex(0x96969E),
-        primary: hex(0x1C1C1F),
-        primary_hover: hex(0x2C2C30),
-        primary_active: hex(0x101012),
+        muted_foreground: hex(0x54555D),
+        faint_foreground: hex(0x65666E),
+        primary: hex(0x0063CC),
+        primary_hover: hex(0x005ABA),
+        primary_active: hex(0x0051A7),
         primary_foreground: hex(0xFFFFFF),
         ctrl_bg: hex(0xFFFFFF),
         ctrl_hover: hex(0xF7F7F9),
         ctrl_active: hex(0xEFEFF2),
         thumb_bg: hex(0xFFFFFF),
-        accent: hex(0x186FE8),
-        accent_soft: hex(0x186FE8).opacity(0.11),
+        accent: hex(0x0063CC),
+        accent_soft: hex(0x0063CC).opacity(0.12),
         hover: hex(0x000000).opacity(0.045),
         active: hex(0x000000).opacity(0.075),
-        sidebar_selection: hex(0x000000).opacity(0.068),
-        selection: hex(0x186FE8).opacity(0.09),
-        selection_strong: hex(0x186FE8).opacity(0.135),
-        focus_ring: hex(0x186FE8).opacity(0.28),
-        danger: hex(0xCF3438),
-        danger_hover: hex(0xB8292D),
-        danger_active: hex(0xA12327),
+        sidebar_selection: hex(0x0063CC).opacity(0.14),
+        selection: hex(0x0063CC).opacity(0.13),
+        selection_strong: hex(0x0063CC).opacity(0.18),
+        focus_ring: hex(0x0063CC).opacity(0.37),
+        danger: hex(0xBB252E),
+        danger_fill: hex(0xBD2936),
+        danger_hover: hex(0xA71D2C),
+        danger_active: hex(0x921725),
         danger_foreground: hex(0xFFFFFF),
         danger_soft: hex(0xCF3438).opacity(0.08),
         danger_border: hex(0xCF3438).opacity(0.24),
-        warning: hex(0xB06F05),
+        warning: hex(0x8C5200),
         warning_hover: hex(0x995F04),
         warning_active: hex(0x825002),
         warning_foreground: hex(0xFFFFFF),
         warning_soft: hex(0xB06F05).opacity(0.09),
         warning_border: hex(0xB06F05).opacity(0.24),
-        success: hex(0x1D8A4B),
+        success: hex(0x136E3D),
         success_hover: hex(0x17753F),
         success_active: hex(0x126237),
         success_foreground: hex(0xFFFFFF),
@@ -209,7 +197,7 @@ fn light_colors() -> AppColors {
         syn_key: hex(0x274F9E),
         syn_str: hex(0x236E3B),
         syn_num: hex(0xA15206),
-        syn_com: hex(0x8E8E96),
+        syn_com: hex(0x65666E),
         drag_border: hex(0x8A8A8A),
     }
 }
@@ -230,37 +218,38 @@ fn dark_colors() -> AppColors {
         border_strong: hex(0xFFFFFF).opacity(0.12),
         input_border: hex(0xFFFFFF).opacity(0.12),
         foreground: hex(0xECECEF),
-        muted_foreground: hex(0x8F8F96),
-        faint_foreground: hex(0x5E5E66),
-        primary: hex(0xEDEDF0),
-        primary_hover: hex(0xFFFFFF),
-        primary_active: hex(0xDCDCE0),
-        primary_foreground: hex(0x141416),
+        muted_foreground: hex(0xC3C3C9),
+        faint_foreground: hex(0xA9ABB4),
+        primary: hex(0x0063CC),
+        primary_hover: hex(0x005ABA),
+        primary_active: hex(0x0051A7),
+        primary_foreground: hex(0xFFFFFF),
         ctrl_bg: hex(0x242428),
         ctrl_hover: hex(0x2C2C31),
         ctrl_active: hex(0x34343A),
         thumb_bg: hex(0x2C2C31),
-        accent: hex(0x4D90F0),
-        accent_soft: hex(0x4D90F0).opacity(0.15),
+        accent: hex(0x83BBFF),
+        accent_soft: hex(0x83BBFF).opacity(0.12),
         hover: hex(0xFFFFFF).opacity(0.055),
         active: hex(0xFFFFFF).opacity(0.09),
-        sidebar_selection: hex(0xFFFFFF).opacity(0.085),
-        selection: hex(0x4D90F0).opacity(0.16),
-        selection_strong: hex(0x4D90F0).opacity(0.22),
-        focus_ring: hex(0x4D90F0).opacity(0.34),
-        danger: hex(0xD9484C),
-        danger_hover: hex(0xE5585C),
-        danger_active: hex(0xC43A3E),
+        sidebar_selection: hex(0x83BBFF).opacity(0.14),
+        selection: hex(0x83BBFF).opacity(0.13),
+        selection_strong: hex(0x83BBFF).opacity(0.18),
+        focus_ring: hex(0x83BBFF).opacity(0.37),
+        danger: hex(0xFF8989),
+        danger_fill: hex(0xBD2936),
+        danger_hover: hex(0xA71D2C),
+        danger_active: hex(0x921725),
         danger_foreground: hex(0xFFFFFF),
         danger_soft: hex(0xD9484C).opacity(0.13),
         danger_border: hex(0xD9484C).opacity(0.30),
-        warning: hex(0xD4962A),
+        warning: hex(0xFFC368),
         warning_hover: hex(0xE0A63C),
         warning_active: hex(0xB8801F),
         warning_foreground: hex(0x141416),
         warning_soft: hex(0xD4962A).opacity(0.13),
         warning_border: hex(0xD4962A).opacity(0.28),
-        success: hex(0x34B368),
+        success: hex(0x67E39A),
         success_hover: hex(0x44C277),
         success_active: hex(0x2A9B58),
         success_foreground: hex(0x141416),
@@ -274,13 +263,132 @@ fn dark_colors() -> AppColors {
         syn_key: hex(0x8AB4F8),
         syn_str: hex(0x8CC99C),
         syn_num: hex(0xE0A36B),
-        syn_com: hex(0x6C6C74),
+        syn_com: hex(0xA9ABB4),
         drag_border: hex(0x8A8A8A),
     }
 }
 
-/// 按当前主题模式取完整语义色板（视图层统一入口）。
+// 只在收到偏好变更时计算两套完整色板。GPUI 的主线程在绘制过程中只读快照。
+thread_local! {
+    static DISPLAY_PALETTES: std::cell::Cell<Option<[AppColors; 2]>> = const { std::cell::Cell::new(None) };
+}
+
+struct DisplaySubscription {
+    _observer: DisplayObserver,
+    _task: gpui::Task<()>,
+}
+
+impl gpui::Global for DisplaySubscription {}
+
+fn relative_luminance(color: Hsla) -> f32 {
+    let rgba: Rgba = color.into();
+    let linear = |x: f32| {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
+}
+
+fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// 保留强调色色相，调整明度。留出颜色量化和邻近表面的余量。
+fn contrasted(mut ink: Hsla, surface: Hsla, minimum: f32) -> Hsla {
+    let step = if relative_luminance(surface) > 0.5 {
+        -0.01
+    } else {
+        0.01
+    };
+    while contrast_ratio(ink, surface) < minimum {
+        let next = (ink.l + step).clamp(0., 1.);
+        if next == ink.l {
+            break;
+        }
+        ink.l = next;
+    }
+    ink
+}
+
+fn display_palette(mut c: AppColors, prefs: DisplayPreferences) -> AppColors {
+    let [r, g, b] = prefs.accent;
+    let accent = Hsla::from(Rgba { r, g, b, a: 1. });
+    let minimum = if prefs.increase_contrast { 7.1 } else { 4.65 };
+    c.primary = contrasted(accent, c.primary_foreground, minimum);
+    c.primary_hover = c.primary.blend(hex(0).opacity(0.09));
+    c.primary_active = c.primary.blend(hex(0).opacity(0.18));
+    c.accent = contrasted(accent, c.popover, minimum);
+    c.accent_soft = c.accent.opacity(0.12);
+    // 选中的分组标签和链接悬停时使用带强调色的底，反差要在合成后核算。
+    let base = if c.is_dark { c.popover } else { c.sidebar };
+    c.accent = contrasted(c.accent, base.blend(c.accent_soft), minimum);
+    c.selection = c.accent.opacity(0.13);
+    c.selection_strong = c.accent.opacity(0.18);
+    c.sidebar_selection = c.accent.opacity(0.14);
+    c.focus_ring = c.accent.opacity(0.37);
+    if prefs.increase_contrast {
+        c.muted_foreground = c.foreground;
+        c.faint_foreground = c.foreground;
+        c.border = c.foreground.opacity(0.5);
+        c.border_strong = c.foreground.opacity(0.8);
+        c.input_border = c.foreground;
+        c.focus_ring = c.accent;
+        c.danger = contrasted(c.danger, c.popover, minimum);
+        c.success = contrasted(c.success, c.popover, minimum);
+        c.warning = contrasted(c.warning, c.popover, minimum);
+    }
+    if prefs.reduce_transparency || prefs.increase_contrast {
+        // 内容和侧栏本身为实色。在已知的底色上合成高亮，窗口遮罩保留上下文。
+        c.selection = c.background.blend(c.selection);
+        c.selection_strong = c.background.blend(c.selection_strong);
+        c.sidebar_selection = c.sidebar.blend(c.sidebar_selection);
+        c.accent_soft = c.background.blend(c.accent_soft);
+        c.border = c.background.blend(c.border);
+        c.border_strong = c.background.blend(c.border_strong);
+        c.input_border = c.background.blend(c.input_border);
+    }
+    c
+}
+
+fn refresh_display_preferences() {
+    match DisplayPreferences::read() {
+        Ok(prefs) => DISPLAY_PALETTES.set(Some([
+            display_palette(light_colors(), prefs),
+            display_palette(dark_colors(), prefs),
+        ])),
+        Err(error) => eprintln!("[外观] 读取系统显示偏好失败，保留现有配色：{error}"),
+    }
+}
+
+fn observe_display_preferences(cx: &mut App) {
+    let (tx, mut rx) = tokio::sync::watch::channel(());
+    let observer = DisplayObserver::new(move || {
+        tx.send_replace(());
+    });
+    let task = cx.spawn(async move |cx| {
+        while rx.changed().await.is_ok() {
+            cx.update(|cx| {
+                refresh_display_preferences();
+                install_themes(cx);
+            });
+        }
+    });
+    cx.set_global(DisplaySubscription {
+        _observer: observer,
+        _task: task,
+    });
+    refresh_display_preferences();
+}
+
+/// 预览与离屏测试不依赖 AppKit 的主线程。
 pub fn app_colors(mode: ThemeMode) -> AppColors {
+    if let Some(palettes) = DISPLAY_PALETTES.get() {
+        return palettes[usize::from(mode.is_dark())];
+    }
     if mode.is_dark() {
         dark_colors()
     } else {
@@ -364,7 +472,7 @@ fn theme_config_from(mode: ThemeMode, name: &'static str, prefs: &ThemePreferenc
     colors.scrollbar_thumb = Some(h(c.border_strong));
     colors.scrollbar_thumb_hover = Some(h(c.muted_foreground));
     colors.caret = Some(h(c.accent_foreground_or_self()));
-    // primary CTA：中性石墨 / 象牙白，不是蓝。
+    // 默认操作的背景色与文字单独校验对比度。
     colors.primary = Some(h(c.primary));
     colors.primary_hover = Some(h(c.primary_hover));
     colors.primary_active = Some(h(c.primary_active));
@@ -376,7 +484,7 @@ fn theme_config_from(mode: ThemeMode, name: &'static str, prefs: &ThemePreferenc
     colors.progress_bar = Some(h(c.accent));
     // interactive / selection
     // 库的 `accent` 是「hover / 选中背景」（MenuItem / 命令面板选中 / Ghost hover），
-    // 映射到侧栏/导航选中中性底（`sidebar_selection`）；蓝色 accent 在
+    // 映射到侧栏选中底色（`sidebar_selection`）；强调色在
     // `app_colors().accent` / `ring` / `link`。
     colors.accent = Some(h(c.sidebar_selection));
     colors.accent_foreground = Some(h(c.foreground));
@@ -400,12 +508,12 @@ fn theme_config_from(mode: ThemeMode, name: &'static str, prefs: &ThemePreferenc
     colors.button_secondary_hover = Some(h(c.ctrl_hover));
     colors.button_secondary_active = Some(h(c.ctrl_active));
     colors.button_secondary_foreground = Some(h(c.foreground));
-    // status：唯一允许外来色相的一族。
+    // 状态与按钮背景使用不同颜色角色。
     colors.danger = Some(h(c.danger));
     colors.danger_hover = Some(h(c.danger_hover));
     colors.danger_active = Some(h(c.danger_active));
     colors.danger_foreground = Some(h(c.danger_foreground));
-    colors.button_danger = Some(h(c.danger));
+    colors.button_danger = Some(h(c.danger_fill));
     colors.button_danger_hover = Some(h(c.danger_hover));
     colors.button_danger_active = Some(h(c.danger_active));
     colors.button_danger_foreground = Some(h(c.danger_foreground));
@@ -429,9 +537,9 @@ fn theme_config_from(mode: ThemeMode, name: &'static str, prefs: &ThemePreferenc
     colors.info_hover = Some(h(c.accent));
     colors.info_active = Some(h(c.accent));
     colors.info_foreground = Some(h(c.primary_foreground));
-    colors.button_info = Some(h(c.accent));
-    colors.button_info_hover = Some(h(c.accent));
-    colors.button_info_active = Some(h(c.accent));
+    colors.button_info = Some(h(c.primary));
+    colors.button_info_hover = Some(h(c.primary_hover));
+    colors.button_info_active = Some(h(c.primary_active));
     colors.button_info_foreground = Some(h(c.primary_foreground));
     cfg
 }
@@ -447,7 +555,7 @@ pub fn file_icon_color(mode: ThemeMode) -> Hsla {
     app_colors(mode).file_muted
 }
 
-/// 弱化前景（设计稿 `faint_foreground`）：分组标题、占位符、箭头。
+/// 分组标题、占位符和箭头使用弱化前景。
 pub(crate) fn faint_foreground(theme: &Theme) -> Hsla {
     app_colors(theme.mode).faint_foreground
 }
@@ -481,7 +589,7 @@ pub fn provider_badge_letter(kind: ProviderKind) -> &'static str {
     }
 }
 
-// ---- 触感阴影与微光（design.md §2.4） ----
+// ---- 触感阴影与微光 ----
 
 fn shadow(offset_x: f32, offset_y: f32, blur: f32, spread: f32, color: Hsla) -> BoxShadow {
     BoxShadow::new(px(offset_x), px(offset_y), color)
@@ -578,7 +686,7 @@ pub fn image_outline(mode: ThemeMode) -> Hsla {
     }
 }
 
-/// 代码高亮主题：对齐 `design.md` §2.1 语法 token（syn_key/str/num/com）。
+/// 代码高亮分别使用键、字符串、数字和注释的语义色。
 fn highlight_theme_style(mode: ThemeMode) -> HighlightThemeStyle {
     let c = app_colors(mode);
     let h = hex_string;
@@ -632,6 +740,13 @@ fn sync_dock_icon(mode: ThemeMode) {
 
 /// 把应用主题写入全局 Theme。
 pub fn init(cx: &mut App) {
+    if !cx.is_test() {
+        observe_display_preferences(cx);
+    }
+    install_themes(cx);
+}
+
+fn install_themes(cx: &mut App) {
     use std::rc::Rc;
 
     let prefs = preferences()
@@ -683,11 +798,17 @@ pub fn apply_settings(settings: &Settings, window: Option<&mut gpui::Window>, cx
         *guard = prefs.clone();
     }
 
-    let system_mode = window
-        .as_ref()
-        .map(|window| ThemeMode::from(window.appearance()))
-        .unwrap_or_else(|| ThemeMode::from(cx.window_appearance()));
-    let mode = effective_theme_mode(prefs.appearance_mode, system_mode);
+    // 原生控件的外观随应用偏好一起改变。切回「跟随系统」时，要清掉 AppKit
+    // 的覆盖，再读 App 的有效外观。Window::appearance() 由异步回调更新，可能还是切换前的值。
+    cx.set_window_appearance(match prefs.appearance_mode {
+        AppearanceMode::System => None,
+        AppearanceMode::Light => Some(gpui::WindowAppearance::Light),
+        AppearanceMode::Dark => Some(gpui::WindowAppearance::Dark),
+    });
+    let mode = effective_theme_mode(
+        prefs.appearance_mode,
+        ThemeMode::from(cx.window_appearance()),
+    );
     let configs = theme_configs_for_preferences(&prefs);
     {
         use std::rc::Rc;
@@ -759,17 +880,90 @@ mod tests {
     }
 
     #[test]
-    fn primary_cta_is_monochrome_and_blue_is_only_accent() {
-        let l = light_colors();
-        let d = dark_colors();
-        assert!(is_gray(l.primary), "浅色主 CTA 必须是中性石墨");
-        assert!(is_gray(d.primary), "深色主 CTA 必须是象牙白");
-        // 蓝色只存在于 accent 族
-        assert_eq!(hex_string(l.accent), "#186FE8FF");
-        assert_eq!(hex_string(d.accent), "#4D90F0FF");
-        // 侧栏选中是中性色，不是实心蓝
-        assert!(is_gray(l.sidebar_selection));
-        assert!(is_gray(d.sidebar_selection));
+    fn system_tints_and_status_text_stay_readable_in_either_appearance() {
+        for (_, base) in all_modes() {
+            for accent in [
+                [0.0, 0.48, 1.0],
+                [0.8, 0.5, 1.0],
+                [1.0, 0.24, 0.6],
+                [1.0, 0.84, 0.0],
+                [0.0, 0.8, 0.32],
+                [0.6; 3],
+                [0.0; 3],
+                [1.0; 3],
+            ] {
+                for increase_contrast in [true, false] {
+                    for reduce_transparency in [true, false] {
+                        let c = display_palette(
+                            base,
+                            DisplayPreferences {
+                                accent,
+                                increase_contrast,
+                                reduce_transparency,
+                            },
+                        );
+                        for text in [
+                            c.accent,
+                            c.muted_foreground,
+                            c.faint_foreground,
+                            c.success,
+                            c.warning,
+                            c.danger,
+                        ] {
+                            assert!(
+                                contrast_ratio(text, c.popover) >= 4.5,
+                                "文字对比度过低 {text:?}"
+                            );
+                        }
+                        let selected_tab = c.sidebar.blend(c.accent_soft);
+                        assert!(
+                            contrast_ratio(c.accent, selected_tab) >= 4.5,
+                            "设置选中标签反差不足 {accent:?} {selected_tab:?}"
+                        );
+                        for fill in [
+                            c.primary,
+                            c.primary_hover,
+                            c.primary_active,
+                            c.danger_fill,
+                            c.danger_hover,
+                            c.danger_active,
+                        ] {
+                            assert!(
+                                contrast_ratio(c.primary_foreground, fill) >= 4.5,
+                                "按钮对比度过低 {fill:?}"
+                            );
+                        }
+                        if increase_contrast {
+                            assert_eq!(c.foreground, c.muted_foreground);
+                            assert_eq!(c.focus_ring.a, 1.);
+                        }
+                        if reduce_transparency {
+                            assert_eq!(c.selection.a, 1.);
+                            assert_eq!(c.sidebar_selection.a, 1.);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn system_accent_changes_primary_action_and_selection_together() {
+        for (_, base) in all_modes() {
+            let c = display_palette(
+                base,
+                DisplayPreferences {
+                    accent: [0.28, 0.76, 0.46],
+                    increase_contrast: false,
+                    reduce_transparency: false,
+                },
+            );
+            assert_ne!(base.primary, c.primary);
+            assert_eq!(c.primary.h, c.accent.h);
+            assert_eq!(c.selection.h, c.accent.h);
+            assert_eq!(c.sidebar_selection.h, c.accent.h);
+            assert_eq!(base.foreground, c.foreground);
+        }
     }
 
     #[test]
@@ -889,7 +1083,6 @@ mod tests {
                 .map(|s| s.as_ref())
                 .expect("primary 必须设置");
             assert_eq!(primary.len(), 9, "8 位 hex + #：{primary}");
-            // design.md §2.3：radius() = 6、radius_menu() = 9、radius_lg() = 10（全整数）。
             assert_eq!(theme.radius, Some(6));
             assert_eq!(theme.radius_lg, Some(10));
             assert_eq!(theme.shadow, Some(false));
