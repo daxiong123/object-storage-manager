@@ -21,6 +21,16 @@ fn object_time_column() -> gpui::Div {
         .justify_end()
 }
 
+/// 底栏是单行固定高度状态条：将多行错误或排查清单折叠为首行单行摘要，
+/// 完整多行正文保留在 Tooltip 与无障碍标签中，避免文本上下溢出底栏边界。
+pub(super) fn status_bar_summary(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
 impl WorkspaceView {
     /// 表格上方的操作工具栏（对象区自己的 chrome）。
     ///
@@ -1131,7 +1141,7 @@ impl WorkspaceView {
         }
         // 中段（弹性槽）：反馈消息优先，否则显示选中数量 + 清除入口。
         // 占满剩余宽度，右段才始终贴右、不随消息出现而平移。
-        let mut middle = div().flex_1().min_w_0().truncate();
+        let mut middle = div().flex_1().min_w_0().overflow_hidden();
         match (
             &self.upload_sync.error,
             &self.download_message,
@@ -1177,27 +1187,52 @@ impl WorkspaceView {
                 } else {
                     c.success
                 };
+                let summary = status_bar_summary(&message.text);
                 let detail = message.text.clone();
-                middle = middle.child(
-                    h_flex()
-                        .id("object-operation-result")
-                        .min_w_0()
-                        .items_center()
-                        .gap(tokens::gap_compact())
-                        .role(gpui::Role::Status)
-                        .aria_label(detail.clone())
-                        .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
-                        })
-                        .child(ui::status_dot(tone))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(tone)
-                                .child(message.text.clone()),
-                        ),
-                );
+                let mut row = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(tokens::gap_item())
+                    .child(
+                        h_flex()
+                            .id("object-operation-result")
+                            .debug_selector(|| "object-operation-result".into())
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .items_center()
+                            .gap(tokens::gap_compact())
+                            .role(gpui::Role::Status)
+                            .aria_label(detail.clone())
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(detail.clone())
+                                    .build(window, cx)
+                            })
+                            .child(ui::status_dot(tone))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .truncate()
+                                    .text_color(tone)
+                                    .child(summary),
+                            ),
+                    );
+                if message.is_error {
+                    row = row.child(
+                        ui::btn_text_link(cx, "dismiss-object-message", "关闭")
+                            .debug_selector(|| "dismiss-object-message".into())
+                            .accessibility_label("关闭状态栏错误提示")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.download_message = None;
+                                cx.notify();
+                            })),
+                    );
+                }
+                middle = middle.child(row);
             }
             (_, None, Some(summary)) => {
                 middle = middle.child(
@@ -1455,5 +1490,64 @@ mod tests {
         );
         cx.simulate_keystrokes("escape");
         assert!(view.read_with(cx, |view, _| view.toolbar_menu.is_none()));
+    }
+
+    #[test]
+    fn status_bar_summary_collapses_multiline_error_to_single_first_line() {
+        let message = preview_download_error_message(
+            "demo-bucket",
+            "docs/rc3-note.txt",
+            "API 错误 (HTTP 404): download_object[iovip.qbox.me]: no such domain",
+        );
+        let summary = status_bar_summary(&message);
+        assert!(!summary.contains('\n') && !summary.contains('\r'));
+        assert!(summary.starts_with("无法预览：API 错误 (HTTP 404)"));
+        assert!(!summary.contains("请检查"));
+        assert_eq!(
+            status_bar_summary("\n  第一行   多空格 \n第二行"),
+            "第一行 多空格"
+        );
+    }
+
+    #[gpui::test]
+    fn multiline_status_bar_error_stays_inside_status_bar_and_can_be_dismissed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = seed_workspace(cx);
+        let error = preview_download_error_message(
+            "demo-bucket",
+            "rc3-note.txt",
+            "API 错误 (HTTP 404): download_object[iovip.qbox.me]: no such domain；已尝试下载域名：iovip.qbox.me",
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.download_message = Some(DownloadMessage {
+                    is_error: true,
+                    text: error,
+                });
+                cx.notify();
+            });
+            _ = window.draw(cx);
+        });
+        let bar = cx.debug_bounds("objects-status").expect("状态栏应已渲染");
+        let msg = cx
+            .debug_bounds("object-operation-result")
+            .expect("状态栏错误消息应已渲染");
+        let dismiss = cx
+            .debug_bounds("dismiss-object-message")
+            .expect("错误提示应提供关闭入口");
+        assert!(
+            msg.top() >= bar.top() && msg.bottom() <= bar.bottom(),
+            "多行错误摘要不得上下溢出底栏：bar={bar:?}, msg={msg:?}"
+        );
+        assert!(
+            dismiss.top() >= bar.top() && dismiss.bottom() <= bar.bottom(),
+            "关闭按钮应留在底栏内：bar={bar:?}, dismiss={dismiss:?}"
+        );
+        cx.simulate_click(dismiss.center(), gpui::Modifiers::default());
+        assert!(
+            view.read_with(cx, |view, _| view.download_message.is_none()),
+            "点击关闭后应清空状态栏错误提示"
+        );
     }
 }
