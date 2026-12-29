@@ -291,6 +291,8 @@ pub struct WorkspaceView {
     renaming_busy: bool,
     /// 行内重命名的校验与提交错误。
     rename_error: Option<String>,
+    /// 行内重命名期间监听工作区重新获焦，用于处理窗口切回同帧直接点到其他控件的取消。
+    rename_focus_sub: Option<gpui::Subscription>,
     /// 工具栏的**前缀搜索**框（参照实现叫「文件前缀搜索」）。
     ///
     /// 懒创建：`WorkspaceView::new` 拿不到 `Window`，所以在首次渲染时建（同
@@ -827,6 +829,7 @@ impl WorkspaceView {
             renaming: None,
             renaming_busy: false,
             rename_error: None,
+            rename_focus_sub: None,
             search_input: None,
             search_prefix: None,
             path_input: None,

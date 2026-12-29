@@ -213,15 +213,42 @@ impl WorkspaceView {
                         cx.notify();
                     }
                     InputEvent::Blur => {
-                        // 用户点到另一个控件时只取消编辑，不夺走新控件的焦点。
-                        this.discard_rename();
-                        cx.notify();
+                        // 切到外部应用或其他窗口（当前窗口失焦）时保留行内重命名输入，切回窗口后自动恢复焦点；
+                        // 仅在本窗口内切到其他控件（窗口仍激活或焦点已移出本输入框）时取消编辑，不夺走新控件焦点。
+                        if window.is_window_active()
+                            || !input.read(cx).focus_handle(cx).is_focused(window)
+                        {
+                            this.discard_rename();
+                            cx.notify();
+                        }
                     }
                     InputEvent::Focus => {}
                 }
             },
         )
         .detach();
+        let watched_editor = editor.clone();
+        self.rename_focus_sub =
+            Some(
+                cx.on_focus_in(&self.focus_handle, window, move |this, window, cx| {
+                    // 窗口从后台被切回、且同一帧直接点到本窗口其他控件时，GPUI 不会向旧输入框补发 Blur；
+                    // 此时窗口已激活但重命名框不再持焦，补做一次取消并保留新控件焦点。
+                    if this.renaming_busy {
+                        return;
+                    }
+                    let same_editor = this
+                        .renaming
+                        .as_ref()
+                        .is_some_and(|(_, active)| *active == watched_editor);
+                    if same_editor
+                        && window.is_window_active()
+                        && !watched_editor.read(cx).focus_handle(cx).is_focused(window)
+                    {
+                        this.discard_rename();
+                        cx.notify();
+                    }
+                }),
+            );
         self.renaming = Some((key, editor.clone()));
         self.rename_error = None;
         self.download_message = None;
@@ -391,6 +418,7 @@ impl WorkspaceView {
     pub(super) fn discard_rename(&mut self) {
         self.renaming = None;
         self.rename_error = None;
+        self.rename_focus_sub = None;
     }
 
     /// Esc（context "Renaming" 的 dismiss）。文件夹 / 复制移动浮层也用这个 context，
@@ -818,6 +846,100 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.copy_move.is_some(), "组合态回车不得关闭复制/移动弹层");
             assert!(!v.copy_move_busy, "组合态回车不得发起复制/移动");
+        });
+    }
+
+    #[gpui::test]
+    fn inline_rename_survives_window_deactivation_and_cancels_on_in_window_blur(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::init(cx);
+        });
+        let services = Arc::new(AppServices::open_at(":memory:").unwrap());
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| WorkspaceView::for_test(services, cx));
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(1024.), px(680.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.selected_account_id = Some("test".into());
+                v.selected_bucket = Some("bucket".into());
+                v.current_prefix = Some("images/".into());
+                v.entries = vec![object("images/图片.jpg"), object("images/b.jpg")];
+                v.objects_state = AsyncState::Idle;
+                v.select_object_for_row_action("images/图片.jpg");
+                v.restore_workspace_focus(window, cx);
+                cx.notify();
+            });
+            _ = window.draw(cx);
+        });
+
+        // 进入行内重命名并修改为尚未提交的新名字。
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            let editor = view.read(cx).renaming.as_ref().unwrap().1.clone();
+            editor.update(cx, |state, cx| state.set_value("草稿名.jpg", window, cx));
+            _ = window.draw(cx);
+        });
+
+        // 1. 切到外部应用（窗口失焦）：不得取消行内重命名，已输入文本保留。
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            assert!(!window.is_window_active());
+            let v = view.read(cx);
+            let (_, editor) = v.renaming.as_ref().expect("窗口失焦时应保留行内重命名");
+            assert_eq!(editor.read(cx).value().as_ref(), "草稿名.jpg");
+        });
+
+        // 2. 切回当前窗口：行内重命名继续保持，且焦点回到原输入框。
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            assert!(window.is_window_active());
+            let v = view.read(cx);
+            let (_, editor) = v.renaming.as_ref().expect("切回窗口后应继续保持行内重命名");
+            assert_eq!(editor.read(cx).value().as_ref(), "草稿名.jpg");
+            assert!(
+                editor.read(cx).focus_handle(cx).is_focused(window),
+                "切回窗口后焦点应自动回到重命名输入框"
+            );
+        });
+
+        // 3. 窗口后台切回且同一帧直接点到本窗口其他控件（搜索框）：取消重命名并保留搜索框焦点。
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            assert!(!window.is_window_active());
+            assert!(view.read(cx).renaming.is_some());
+            let search = view.read(cx).search_input.clone().unwrap();
+            window.activate_window();
+            search.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            assert!(window.is_window_active());
+            let v = view.read(cx);
+            assert!(
+                v.renaming.is_none(),
+                "切回窗口同帧点到本窗口其他控件应取消重命名"
+            );
+            let search = v.search_input.as_ref().unwrap();
+            assert!(
+                search.read(cx).focus_handle(cx).is_focused(window),
+                "取消重命名后应保留新控件焦点"
+            );
         });
     }
 }
