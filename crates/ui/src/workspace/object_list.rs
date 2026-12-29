@@ -616,7 +616,13 @@ impl WorkspaceView {
         .pt(tokens::pad_menu())
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                // 从外部应用点回非激活窗口空白区（first_mouse）只激活窗口，不误清行内重命名。
+                if event.first_mouse && this.renaming.is_some() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.selected_object_keys.is_empty() && this.selected_object_key.is_none() {
                     return;
                 }
@@ -872,8 +878,12 @@ impl WorkspaceView {
                     .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
+                            if event.first_mouse && this.renaming.is_some() {
+                                window.prevent_default();
+                                return;
+                            }
                             this.handle_object_row_click(
                                 ClickedEntry::CommonPrefix(prefix_sel.clone()),
                                 event.modifiers,
@@ -979,9 +989,13 @@ impl WorkspaceView {
                     .when(!checked, |row| row.hover(|row| row.bg(theme.list_hover)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             // 命中行 = 不再是空白点击（见列表容器的清空处理器）
                             cx.stop_propagation();
+                            if event.first_mouse && this.renaming.is_some() {
+                                window.prevent_default();
+                                return;
+                            }
                             this.handle_object_row_click(
                                 ClickedEntry::Object(key.clone()),
                                 event.modifiers,

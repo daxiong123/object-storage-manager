@@ -213,11 +213,14 @@ impl WorkspaceView {
                         cx.notify();
                     }
                     InputEvent::Blur => {
-                        // 切到外部应用或其他窗口（当前窗口失焦）时保留行内重命名输入，切回窗口后自动恢复焦点；
-                        // 仅在本窗口内切到其他控件（窗口仍激活或焦点已移出本输入框）时取消编辑，不夺走新控件焦点。
-                        if window.is_window_active()
-                            || !input.read(cx).focus_handle(cx).is_focused(window)
-                        {
+                        // 切到外部应用或其他窗口（窗口失焦）时，GPUI 仍把 window.focus 留在当前输入框上；
+                        // 仅当焦点确实离开本输入框（切到本窗口其他控件或显式 blur）时才取消编辑，不夺走新控件焦点。
+                        // 不以 window.is_window_active() 作为取消判据，避免 macOS 切回窗口时 Blur 与激活状态竞态误清输入。
+                        if !input.read(cx).focus_handle(cx).is_focused(window) {
+                            eprintln!(
+                                "[rename] cancelled reason=blur active={}",
+                                window.is_window_active()
+                            );
                             this.discard_rename();
                             cx.notify();
                         }
@@ -244,6 +247,7 @@ impl WorkspaceView {
                         && window.is_window_active()
                         && !watched_editor.read(cx).focus_handle(cx).is_focused(window)
                     {
+                        eprintln!("[rename] cancelled reason=focus_in_other");
                         this.discard_rename();
                         cx.notify();
                     }
@@ -913,6 +917,35 @@ mod tests {
             assert!(
                 editor.read(cx).focus_handle(cx).is_focused(window),
                 "切回窗口后焦点应自动回到重命名输入框"
+            );
+        });
+
+        // 2b. 从后台直接点击窗口非输入区（first_mouse = true）激活窗口：不得取消重命名或夺走焦点。
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            assert!(!window.is_window_active());
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(640.), px(420.)),
+            modifiers: gpui::Modifiers::default(),
+            click_count: 1,
+            first_mouse: true,
+        });
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+            let v = view.read(cx);
+            let (_, editor) = v
+                .renaming
+                .as_ref()
+                .expect("first_mouse 点击窗口非输入区只激活窗口，不应取消行内重命名");
+            assert_eq!(editor.read(cx).value().as_ref(), "草稿名.jpg");
+            assert!(
+                editor.read(cx).focus_handle(cx).is_focused(window),
+                "first_mouse 点击非输入区后焦点应留在重命名输入框"
             );
         });
 

@@ -538,9 +538,14 @@ impl Render for WorkspaceView {
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if this.open_menu().is_some() {
                         this.close_all_menus(window, cx);
+                    }
+                    // 从外部应用点回本窗口非输入区（first_mouse）时只激活窗口，
+                    // 阻止事件继续冒泡到根节点 track_focus 抢走正在进行的行内重命名焦点。
+                    if event.first_mouse && this.renaming.is_some() {
+                        window.prevent_default();
                     }
                 }),
             )
