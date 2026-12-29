@@ -7,11 +7,11 @@
 | | |
 |---|---|
 | 平台 | macOS 14 (Sonoma) 及以上，Apple Silicon (arm64) |
-| 版本 | 稳定版 1.0.0 · 本地候选版 1.1.0-rc.3 |
+| 版本 | 1.1.0 |
 | 支持的服务商 | 七牛 Kodo、阿里云 OSS、腾讯云 COS |
 | 技术栈 | Rust 2024（stable ≥ 1.100） · GPUI 0.3.0 (`gpui` + `gpui_platform`) · gpui-component 1.1.0 · gpui-kit-assets 1.1.0 · Tokio · reqwest + rustls · SQLite |
 
-> 1.1.0 已冻结功能，正在进行[本地 RC 验收](docs/qa/1.1.0-rc.3.md)。下文描述当前工作树，新增功能见[候选版更新说明](crates/app/src/release-v1.1.0-rc.3.md)。GitHub Releases 和 Homebrew 仍提供 1.0.0。
+> 1.1.0 新增后台传输通知和文件夹下载，上传成功后自动更新当前列表。详见[更新说明](crates/app/src/release-v1.1.0.md)。
 
 ## 安装
 
@@ -30,7 +30,7 @@ brew upgrade --cask daxiong123/tap/stratum
 
 ### 手动下载
 
-从 [GitHub Releases](https://github.com/daxiong123/object-storage-manager/releases) 下载 `Stratum-v<版本>-macos-arm64.zip`，解压后把 `Stratum.app` 拖进「应用程序」。
+从 [GitHub Releases](https://github.com/daxiong123/Stratum/releases) 下载 `Stratum-v<版本>-macos-arm64.zip`，解压后把 `Stratum.app` 拖进「应用程序」。
 
 ### 首次启动被 Gatekeeper 拦下
 
@@ -179,7 +179,7 @@ Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
 - 系统通知需从 `Stratum.app` 运行且已获授权。直接 `cargo run` 时，系统通知与应用内安装不可用
 - 保存文本会核对云端内容，其他客户端仍可能在复核后至写入前修改对象。版本控制也会影响[阿里云 OSS](https://help.aliyun.com/zh/oss/developer-reference/putobject/) 和[腾讯云 COS](https://cloud.tencent.com/document/product/436/7749) 的禁止覆盖请求头。多人同时操作同一文件时，建议先保留副本
 - `crates/preview` 与 `crates/common` 目前是占位 crate，尚无实现
-- 七牛：**断点续传明确不做**；上传域名已按 Bucket 解析；拖出到 Finder 未做
+- 七牛：**断点续传明确不做**；上传域名已按 Bucket 解析；下载、预览和复制外链需要空间绑定可用的 HTTPS 下载域名；拖出到 Finder 未做
 - 腾讯云 COS：**分块上传明确不做**，单个对象超过 5 GB（简单上传上限）会直接报错；暂不支持 STS 临时凭证
 - 仓库暂无 CI 工作流，验证在本地执行（见「本地开发」）
 

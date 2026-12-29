@@ -13,10 +13,17 @@ use std::{
     time::Duration,
 };
 
-const REPOSITORY: &str = "daxiong123/object-storage-manager";
+const REPOSITORY: &str = "daxiong123/Stratum";
 const MAX_BYTES: usize = 1024 * 1024;
-const BUNDLED: &str = include_str!("release-v1.0.0.md");
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+
+fn bundled_notes(version: &str) -> Option<&'static str> {
+    match version {
+        "1.0.0" => Some(include_str!("release-v1.0.0.md")),
+        "1.1.0" => Some(include_str!("release-v1.1.0.md")),
+        _ => None,
+    }
+}
 
 /// 仅供本地验收的构建没有公开 Release，不能将它的正文复用到正式版。
 pub fn local_candidate_notes(version: &str) -> Option<&'static str> {
@@ -215,9 +222,9 @@ fn resolve(
         Ok(None) => {}
         Err(e) => reason.push_str(&format!("；同版缓存不可用：{e}")),
     }
-    if version == "1.0.0" {
+    if let Some(body) = bundled_notes(version) {
         return Ok(ReleaseNotes {
-            body: BUNDLED.to_owned(),
+            body: body.to_owned(),
             offline_reason: Some(reason),
         });
     }
@@ -335,7 +342,7 @@ mod tests {
     fn release_url_is_pinned_to_semver_and_repository() {
         assert_eq!(
             url("1.2.3-rc.1+build.8").unwrap(),
-            "https://github.com/daxiong123/object-storage-manager/releases/tag/v1.2.3-rc.1+build.8"
+            "https://github.com/daxiong123/Stratum/releases/tag/v1.2.3-rc.1+build.8"
         );
         for invalid in [
             "",
@@ -406,6 +413,21 @@ mod tests {
         assert!(bundled.body.starts_with("## Stratum v1.0.0\n"));
         assert!(bundled.body.contains("CloudStorage.app (0.6.0)"));
         assert_eq!(bundled.offline_reason.as_deref(), Some("断网"));
+    }
+
+    #[test]
+    fn stable_notes_prefer_online_then_same_version_cache_then_bundle() {
+        let root = Scratch::new();
+        let offline = || resolve(&root.0, "1.1.0", Err("断网".into())).unwrap();
+        let bundled = offline();
+        assert!(bundled.body.starts_with("## Stratum v1.1.0\n"));
+        assert!(!bundled.body.contains("1.1.0-rc."));
+        assert_eq!(bundled.offline_reason.as_deref(), Some("断网"));
+        let live = parse("1.1.0", &release("1.1.0", "在线更新说明")).unwrap();
+        let online = resolve(&root.0, "1.1.0", Ok(live)).unwrap();
+        assert_eq!(online.offline_reason, None);
+        assert_eq!(online.body, "在线更新说明");
+        assert_eq!(offline().body, online.body);
     }
 
     fn request(status: &str, headers: &str, body: Vec<u8>) -> Result<Release, String> {

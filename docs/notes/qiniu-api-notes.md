@@ -44,7 +44,7 @@ Host: host[:port]\n
 | 区域查询 | UC `GET https://uc.qiniuapi.com/v4/query?ak=&bucket=`（**公开接口，无 Authorization**） | 无 | `{hosts:[{region,ttl,up:{domains[]},io,rs,rsf,...}]}`（旧名 `regions[]`） |
 | 表单上传 | `POST https://{up host}/`（host 来自 /v4/query `up.domains[0]`，进程内按 ttl 缓存；查询失败回退 `upload.qiniup.com`） | **上传凭证**（非 V2 请求签名） | `{hash,key}` |
 | 删除对象 | RS `POST https://rs.qbox.me/delete/<urlsafe_base64(bucket:key)>` | V2，无 body | 空 JSON `{}` |
-| 下载域名 | UC `GET https://uc.qiniuapi.com/v2/domains?tbl=<bucket>` | V2 | 空间绑定域名字符串数组（不回退 `io.domains`；优先自定义域名，下载先试 HTTPS，仅传输/TLS 失败回退 HTTP） |
+| 下载域名 | UC `GET https://uc.qiniuapi.com/v2/domains?tbl=<bucket>` | V2 | 空间绑定域名字符串数组（不回退 `io.domains`；仅用 HTTPS，优先自定义域名，连接失败可尝试下一绑定域名，不会降级明文；HTTP 仅用于本地测试） |
 
 ### 区域查询（/v4/query，官方 Rust SDK `BucketRegionsQueryer` 同构）
 

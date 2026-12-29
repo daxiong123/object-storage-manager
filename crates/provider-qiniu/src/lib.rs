@@ -78,8 +78,8 @@ pub struct QiniuProvider {
     rsf_base: reqwest::Url,
     rs_base: reqwest::Url,
     up_base: reqwest::Url,
-    /// 下载域名协议（生产恒为 https；测试指向本地 mock 时切 http）
-    download_use_https: bool,
+    #[cfg(test)]
+    local_http_download: bool,
     /// 按桶共享进行中的 UC 查询和有效期内的上传端点。
     /// 只缓存 up 域名（本 App 用到的区域能力只有上传；下载走空间绑定域名，
     /// 删除/列举走全局 RS/RSF，均可路由）。
@@ -139,12 +139,7 @@ impl QiniuProvider {
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
-        let download_http = reqwest::Client::builder()
-            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            // 不设总超时（下载可能持续数十分钟），响应体读停滞才超时。
-            .read_timeout(Duration::from_secs(60))
-            .use_rustls_tls()
+        let download_http = Self::download_client_builder()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
         let upload_http = reqwest::Client::builder()
@@ -163,7 +158,8 @@ impl QiniuProvider {
             rsf_base,
             rs_base,
             up_base,
-            download_use_https: true,
+            #[cfg(test)]
+            local_http_download: false,
             region_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -186,18 +182,33 @@ impl QiniuProvider {
             .map_err(|e| StorageError::InvalidInput(format!("URL 拼接失败: {e}")))
     }
 
-    /// 测试专用：下载域名走 http（本地 mock 无 TLS）
+    fn download_client_builder() -> reqwest::ClientBuilder {
+        // 签名在查询串中，禁止重定向降级或通过 Referer 转发签名。
+        reqwest::Client::builder()
+            .https_only(true)
+            .referer(false)
+            .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60))
+            .use_rustls_tls()
+    }
+
     #[cfg(test)]
-    fn set_download_use_https(&mut self, use_https: bool) {
-        self.download_use_https = use_https;
+    fn use_local_download_server(&mut self) {
+        self.local_http_download = true;
+        self.download_http = Self::download_client_builder()
+            .https_only(false)
+            .no_proxy()
+            .build()
+            .unwrap();
     }
 
     fn download_scheme(&self) -> &'static str {
-        if self.download_use_https {
-            "https://"
-        } else {
-            "http://"
+        #[cfg(test)]
+        if self.local_http_download {
+            return "http://";
         }
+        "https://"
     }
 
     /// 查询空间绑定的下载域名。UC `GET /v2/domains?tbl=<bucket>`，V2 签名，
@@ -236,13 +247,20 @@ impl QiniuProvider {
     /// 当空间同时绑定自定义域名和七牛临时测试域名时，优先排自定义域名。
     async fn bucket_download_domains(&self, bucket: &str) -> Result<Vec<String>, StorageError> {
         let mut domains = Vec::new();
+        let mut rejected = 0;
         for raw in self.bucket_domains(bucket).await? {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() && !domains.iter().any(|existing| existing == trimmed) {
-                domains.push(trimmed.to_owned());
+            let Some(host) = download_domain_host(&raw) else {
+                rejected += 1;
+                continue;
+            };
+            if !domains.contains(&host) {
+                domains.push(host);
             }
         }
-        domains.sort_by_key(|domain| is_qiniu_http_test_domain(domain));
+        if rejected > 0 {
+            eprintln!("[qiniu] event=download_domain_rejected count={rejected}");
+        }
+        domains.sort_by_key(|domain| is_qiniu_test_domain(domain));
         Ok(domains)
     }
 
@@ -375,46 +393,17 @@ impl QiniuProvider {
             return Err(StorageError::InvalidInput("ttl_secs 必须大于 0".into()));
         }
         let domains = self.bucket_download_domains(bucket).await?;
-        let Some(domain) = domains.first().filter(|d| !d.is_empty()) else {
-            return Err(StorageError::InvalidResponse(format!(
-                "signed_get_url: 空间 {bucket} 未绑定可用下载域名（请在七牛控制台绑定 CDN/测试域名）"
-            )));
-        };
-        let (scheme, host) = self.preferred_download_scheme_and_host(domain);
-        self.signed_download_url_for_scheme_and_host(scheme, host, key, ttl_secs)
+        let domain = domains.first().ok_or_else(no_download_domain)?;
+        self.signed_download_url_for_domain(domain, key, ttl_secs)
     }
 
-    fn preferred_download_scheme_and_host<'a>(&self, domain: &'a str) -> (&'static str, &'a str) {
-        if let Some((scheme, host)) = split_explicit_scheme(domain) {
-            return (scheme, host);
-        }
-        if !self.download_use_https || is_qiniu_http_test_domain(domain) {
-            ("http://", domain)
-        } else {
-            (self.download_scheme(), domain)
-        }
-    }
-
-    /// 生产环境对未显式指定协议的绑定域名优先尝试 HTTPS；仅当 HTTPS 因 TLS/连接失败
-    /// （例如七牛纯 HTTP 测试域名或未配证书的自定义域名）时才允许回退 HTTP。
-    fn download_scheme_candidates<'a>(&self, domain: &'a str) -> Vec<(&'static str, &'a str)> {
-        if let Some((scheme, host)) = split_explicit_scheme(domain) {
-            return vec![(scheme, host)];
-        }
-        if !self.download_use_https {
-            return vec![("http://", domain)];
-        }
-        vec![("https://", domain), ("http://", domain)]
-    }
-
-    fn signed_download_url_for_scheme_and_host(
+    fn signed_download_url_for_domain(
         &self,
-        scheme: &str,
         host: &str,
         key: &str,
         ttl_secs: u64,
     ) -> Result<reqwest::Url, StorageError> {
-        let host = host.trim().trim_end_matches('/');
+        let scheme = self.download_scheme();
         let deadline = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| StorageError::InvalidInput(format!("signed_get_url: 系统时间异常: {e}")))?
@@ -430,12 +419,6 @@ impl QiniuProvider {
         let mut signed_url = url;
         signed_url.set_query(Some(&format!("e={deadline}&token={token}")));
         Ok(signed_url)
-    }
-
-    /// 同一域名下仅允许在传输层/TLS 建连失败（`Network`）时从 HTTPS 降级尝试 HTTP；
-    /// 一旦服务端已返回 HTTP 状态码（如 401/403/404/612），说明 TLS 已通，禁止明文重试。
-    fn should_fallback_to_http_scheme(error: &StorageError) -> bool {
-        matches!(error, StorageError::Network(_))
     }
 
     fn should_try_next_download_domain(error: &StorageError) -> bool {
@@ -559,24 +542,29 @@ fn with_attempted_download_hosts(error: StorageError, hosts: &[String]) -> Stora
     }
 }
 
-fn split_explicit_scheme(domain: &str) -> Option<(&'static str, &str)> {
-    let trimmed = domain.trim();
-    if let Some(rest) = trimmed.strip_prefix("https://") {
-        Some(("https://", rest))
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        Some(("http://", rest))
-    } else {
-        None
-    }
+fn no_download_domain() -> StorageError {
+    StorageError::InvalidResponse(
+        "空间未绑定可用下载域名，请在七牛控制台配置支持 HTTPS 的域名".into(),
+    )
 }
 
-/// 识别七牛默认临时测试域名（如 `*.bkt.clouddn.com` / `*-bkt.clouddn.com`）：
-/// 默认仅提供 HTTP 访问，不含有效 HTTPS 证书。
-fn is_qiniu_http_test_domain(domain: &str) -> bool {
-    let host_port = split_explicit_scheme(domain)
-        .map(|(_, rest)| rest)
-        .unwrap_or(domain.trim())
-        .trim_end_matches('/');
+/// UC 只应返回下载主机或 HTTPS 源地址。拒绝包含路径、用户信息或其他协议的条目。
+fn download_domain_host(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let host = match raw.split_once("://") {
+        Some((scheme, host)) if scheme.eq_ignore_ascii_case("https") => host,
+        Some(_) => return None,
+        None => raw,
+    };
+    let host = host.strip_suffix('/').unwrap_or(host);
+    if host.contains(['/', '\\', '@', '?', '#']) || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = reqwest::Url::parse(&format!("https://{host}")).ok()?;
+    download_url_host(&url)
+}
+
+fn is_qiniu_test_domain(host_port: &str) -> bool {
     let host = host_port
         .split(':')
         .next()
@@ -763,78 +751,38 @@ impl StorageProvider for QiniuProvider {
         }
 
         let domains = self.bucket_download_domains(bucket).await?;
-        if domains.is_empty() {
-            return Err(StorageError::InvalidResponse(format!(
-                "download_object: 空间 {bucket} 未绑定可用下载域名（请在七牛控制台绑定 CDN/测试域名）"
-            )));
-        }
-
         let mut attempted_hosts = Vec::new();
-        let mut last_error = None;
-        let mut resp = None;
-        'domains: for (domain_ix, domain) in domains.iter().enumerate() {
-            let candidates = self.download_scheme_candidates(domain);
-            for (scheme_ix, (scheme, host_part)) in candidates.iter().enumerate() {
-                let signed_url =
-                    self.signed_download_url_for_scheme_and_host(scheme, host_part, key, 3600)?;
-                let host =
-                    download_url_host(&signed_url).unwrap_or_else(|| (*host_part).to_owned());
-                let display_target = format!("{scheme}{host}");
-                attempted_hosts.push(display_target.clone());
-                let result = async {
-                    // 下载专用客户端不带总超时（大文件）
-                    let resp = self
-                        .download_http
-                        .get(signed_url)
-                        .send()
-                        .await
-                        .map_err(|e| {
-                            // 签名下载 URL（含 token）不得进错误文本
-                            StorageError::Network(format!("download_object: {}", e.without_url()))
-                        })?;
-                    self.check_status(resp, &format!("download_object[{display_target}]"))
+        for (index, domain) in domains.iter().enumerate() {
+            let signed_url = self.signed_download_url_for_domain(domain, key, 3600)?;
+            let target = format!("{}{domain}", self.download_scheme());
+            attempted_hosts.push(target.clone());
+            let result = match self.download_http.get(signed_url).send().await {
+                Ok(resp) => {
+                    self.check_status(resp, &format!("download_object[{target}]"))
                         .await
                 }
-                .await;
-                match result {
-                    Ok(ok) => {
-                        resp = Some(ok);
-                        break 'domains;
-                    }
-                    Err(error) => {
-                        let can_try_next_scheme = scheme_ix + 1 < candidates.len()
-                            && Self::should_fallback_to_http_scheme(&error);
-                        if can_try_next_scheme {
-                            eprintln!(
-                                "[qiniu] download via {display_target} failed at transport layer, trying http fallback"
-                            );
-                            last_error = Some(error);
-                            continue;
-                        }
-                        let can_try_next_domain = domain_ix + 1 < domains.len()
-                            && Self::should_try_next_download_domain(&error);
-                        if can_try_next_domain {
-                            eprintln!(
-                                "[qiniu] download via {display_target} failed, trying next domain: {error}"
-                            );
-                            last_error = Some(error);
-                            break;
-                        }
-                        return Err(with_attempted_download_hosts(error, &attempted_hosts));
-                    }
+                Err(e) => Err(StorageError::Network(format!(
+                    "无法建立安全下载连接，请检查网络及域名的 HTTPS 配置（{}）",
+                    e.without_url()
+                ))),
+            };
+            match result {
+                Ok(resp) => {
+                    return object_storage_core::StagedDownload::receive(
+                        resp, dest, plan, progress,
+                    )
+                    .await;
                 }
+                Err(error)
+                    if index + 1 < domains.len()
+                        && Self::should_try_next_download_domain(&error) =>
+                {
+                    eprintln!("[qiniu] event=download_next_domain attempt={}", index + 1);
+                }
+                Err(error) => return Err(with_attempted_download_hosts(error, &attempted_hosts)),
             }
         }
-        let resp = resp.ok_or_else(|| {
-            last_error
-                .map(|error| with_attempted_download_hosts(error, &attempted_hosts))
-                .unwrap_or_else(|| {
-                    StorageError::InvalidResponse(format!(
-                    "download_object: 空间 {bucket} 未绑定可用下载域名（请在七牛控制台绑定 CDN/测试域名）"
-                ))
-                })
-        })?;
-        object_storage_core::StagedDownload::receive(resp, dest, plan, progress).await
+        Err(no_download_domain())
     }
 
     async fn upload_open_file(
@@ -1341,7 +1289,7 @@ mod tests {
         let rsf = format!("http://{addr_b}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
 
         let dir = std::env::temp_dir().join(format!(
             "cloudstorage-dl-{}-{}",
@@ -1420,7 +1368,7 @@ mod tests {
         let rsf = format!("http://{addr_b}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
 
         let dir = std::env::temp_dir().join(format!(
             "cloudstorage-dl404-{}-{}",
@@ -1467,7 +1415,7 @@ mod tests {
         let rsf = format!("http://{good_addr}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
 
         let dir = std::env::temp_dir().join(format!(
             "cloudstorage-dl-retry-{}-{}",
@@ -1506,7 +1454,7 @@ mod tests {
         let rsf = format!("http://{addr_b}");
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let mut provider = QiniuProvider::with_endpoints(cred, &uc, &rsf).unwrap();
-        provider.set_download_use_https(false);
+        provider.use_local_download_server();
         let dest =
             std::env::temp_dir().join(format!("cloudstorage-forbidden-{}", std::process::id()));
 
@@ -1775,116 +1723,91 @@ mod tests {
     }
 
     #[test]
-    fn signed_get_url_prioritizes_custom_https_domain_and_uses_http_for_qiniu_test_domain() {
-        let (uc_mixed, _) = spawn_mock(200, r#"["demo.hn-bkt.clouddn.com","cdn.example.com"]"#);
-        let provider = test_provider(uc_mixed);
-        let url = tokio()
-            .block_on(provider.signed_get_url("b1", "a.txt", 3600))
-            .unwrap();
-        assert!(
-            url.starts_with("https://cdn.example.com/a.txt?e="),
-            "应优先选自定义 HTTPS 域名，实际: {url}"
-        );
-
-        let (uc_test_only, _) = spawn_mock(200, r#"["demo.bkt.clouddn.com"]"#);
-        let provider = test_provider(uc_test_only);
-        let url = tokio()
-            .block_on(provider.signed_get_url("b1", "a.txt", 3600))
-            .unwrap();
-        assert!(
-            url.starts_with("http://demo.bkt.clouddn.com/a.txt?e="),
-            "仅剩七牛临时测试域名时应生成 HTTP 外链，实际: {url}"
-        );
+    fn signed_get_url_prioritizes_custom_https_domain_and_never_downgrades() {
+        for (body, prefix) in [
+            (
+                r#"["http://plain.example.com","demo.hn-bkt.clouddn.com","https://cdn.example.com/"]"#,
+                "https://cdn.example.com/",
+            ),
+            (
+                r#"["demo.bkt.clouddn.com"]"#,
+                "https://demo.bkt.clouddn.com/",
+            ),
+        ] {
+            let provider = test_provider(spawn_mock(200, body).0);
+            let url = tokio()
+                .block_on(provider.signed_get_url("b1", "a.txt", 3600))
+                .unwrap();
+            assert!(url.starts_with(prefix));
+        }
     }
 
     #[test]
-    fn download_falls_back_from_https_to_http_on_tls_transport_failure() {
-        // 生产默认 download_use_https = true：模拟纯 HTTP 下载域名，先连 HTTPS 失败后回退 HTTP。
-        // 一次性 mock 接受两次连接：首次为 TLS ClientHello（读到非 HTTP 关闭连接），
-        // 第二次为真正的 HTTP GET 并返回 200 正文。
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
+    fn rejects_unsafe_domain_for_both_signed_links_and_downloads() {
+        const UNSAFE: &str = r#"["http://plain.example.com","https://user@cdn.example.com","test.com/path","test.com?token=secret","ftp://invalid"]"#;
+        let provider = test_provider(spawn_mock(200, UNSAFE).0);
+        let err = tokio()
+            .block_on(provider.signed_get_url("b1", "a.txt", 3600))
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTPS"));
+        let provider = test_provider(spawn_mock(200, UNSAFE).0);
+        let dest = std::env::temp_dir().join(format!("stratum-no-http-{}", std::process::id()));
+        let err = tokio()
+            .block_on(provider.download_object_to_file("b1", "a.txt", &dest, None))
+            .unwrap_err();
+        assert!(err.to_string().contains("HTTPS"));
+        assert!(!err.to_string().contains("secret"));
+        assert!(!dest.exists());
+        let err = tokio()
+            .block_on(provider.download_http.get("http://127.0.0.1:9/").send())
+            .unwrap_err();
+        assert!(err.is_builder());
+    }
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let dl_addr = listener.local_addr().unwrap();
-        let captured_http = Arc::new(std::sync::Mutex::new(None::<String>));
-        let cap_clone = Arc::clone(&captured_http);
-        std::thread::spawn(move || {
-            for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    break;
-                };
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                // TLS ClientHello 首字节为 0x16：直接关闭模拟无 HTTPS 证书/端口不支持 TLS。
-                if n > 0 && buf[0] == 0x16 {
-                    drop(stream);
-                    continue;
-                }
-                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                *cap_clone.lock().unwrap() = Some(text);
-                let body = "http-fallback-ok";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-                break;
-            }
+    #[test]
+    fn tls_failure_tries_next_https_domain_without_plaintext_retry() {
+        let listeners = [
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+        ];
+        let addresses = listeners.each_ref().map(|l| l.local_addr().unwrap());
+        let servers = listeners.each_ref().map(|l| {
+            let listener = l.try_clone().unwrap();
+            thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut first = [0; 1];
+                stream.read_exact(&mut first).unwrap();
+                assert_eq!(first[0], 0x16, "应首先发起 TLS 握手");
+            })
         });
-
-        let domains_body: &str =
-            Box::leak(format!("[\"127.0.0.1:{}\"]", dl_addr.port()).into_boxed_str());
-        let (uc_addr, _) = spawn_mock(200, domains_body);
-        let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
-        // 注意：刻意不调 set_download_use_https(false)，验证生产默认 https 优先 + http 回退。
-        let provider = QiniuProvider::with_endpoints(
-            cred,
-            &format!("http://{uc_addr}"),
-            &format!("http://{uc_addr}"),
-        )
-        .unwrap();
-
-        let dir = std::env::temp_dir().join(format!(
-            "cloudstorage-http-fallback-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dest = dir.join("note.txt");
-
-        let total = tokio()
-            .block_on(provider.download_object_to_file("b1", "note.txt", &dest, None))
-            .unwrap();
-        assert_eq!(total, 16);
-        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "http-fallback-ok");
-        let req = captured_http
-            .lock()
+        let domains = format!(r#"["{}","{}"]"#, addresses[0], addresses[1]);
+        let provider = test_provider(spawn_mock(200, domains.leak()).0);
+        let dest = std::env::temp_dir().join(format!("stratum-tls-only-{}", std::process::id()));
+        let err = tokio().block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                provider.download_object_to_file("b1", "private.txt", &dest, None),
+            )
+            .await
             .unwrap()
-            .take()
-            .expect("回退 HTTP 后应收到 GET 请求");
-        assert!(req.starts_with("GET /note.txt?e="), "实际: {req}");
-        assert!(req.contains("&token=test-ak:"), "实际: {req}");
-
-        // 校验协议降级边界：只有 Network（TLS/建连）错误才允许同域名降级 HTTP。
-        assert!(QiniuProvider::should_fallback_to_http_scheme(
-            &StorageError::Network("tls failed".into())
-        ));
-        assert!(!QiniuProvider::should_fallback_to_http_scheme(
-            &StorageError::Api {
-                status: 403,
-                message: "forbidden".into(),
-            }
-        ));
-        assert!(!QiniuProvider::should_fallback_to_http_scheme(
-            &StorageError::Auth("401".into())
-        ));
-
-        std::fs::remove_dir_all(dir).unwrap();
+            .unwrap_err()
+        });
+        let message = err.to_string();
+        for ((listener, server), addr) in listeners.into_iter().zip(servers).zip(addresses) {
+            assert!(message.contains(&format!("https://{addr}")));
+            server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+        assert!(!message.contains("http://"));
+        assert!(!message.contains("private.txt"));
+        assert!(!message.contains("token="));
+        assert!(!dest.exists());
     }
 }
