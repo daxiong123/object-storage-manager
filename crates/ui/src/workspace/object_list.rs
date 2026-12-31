@@ -231,6 +231,13 @@ impl WorkspaceView {
                     .gap(tokens::gap_micro())
                     .child(self.render_object_search(cx))
                     .child(
+                        ui::icon_button("advanced-search", ui::funnel_icon(), "高级搜索…")
+                            .disabled(self.selected_bucket.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_advanced_search(window, cx)
+                            })),
+                    )
+                    .child(
                         ui::icon_button("toolbar-refresh", Icon::new(IconName::RefreshCw), "刷新")
                             .disabled(self.objects_state == AsyncState::Loading)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -389,6 +396,9 @@ impl WorkspaceView {
                 // 工具栏是对象区的常驻 chrome，不该随加载态出现/消失。
                 // 导航已经在标题栏里，这里不再叠一条地址栏。
                 .child(self.render_object_toolbar(theme, cx))
+                .when(self.advanced_search.is_some(), |content| {
+                    content.child(self.render_advanced_search_status(theme, cx))
+                })
                 .when_some(self.search_prefix.clone(), |content, prefix| {
                     let c = crate::theme::app_colors(theme.mode);
                     let label = format!("前缀搜索：{prefix}");
@@ -516,6 +526,10 @@ impl WorkspaceView {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                        this.object_list_active = true;
+                        cx.notify();
+                    }))
                     .child(self.render_object_list(theme, cx)),
             )
             .child(self.render_object_status_bar(theme, cx));
@@ -553,7 +567,14 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        self.clear_prefix_search(window, cx);
+        if self.cancel_favorite_title(window, cx) {
+            return;
+        }
+        if self.advanced_search_overlay_open() {
+            self.close_advanced_search(window, cx);
+        } else {
+            self.clear_prefix_search(window, cx);
+        }
     }
 
     /// 对象列表本体：虚拟列表（`uniform_list`）+ 行级操作列。
@@ -574,6 +595,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.entries.is_empty() && self.objects_state == AsyncState::Idle {
+            if let Some(search) = &self.advanced_search {
+                let (title, hint) = search.empty_message();
+                return Self::object_list_placeholder(theme, IconName::Search, title, hint);
+            }
             if self.search_prefix.is_some() {
                 return if self.next_marker.is_some() {
                     Self::object_list_placeholder(
@@ -667,6 +692,7 @@ impl WorkspaceView {
             .child(Icon::new(icon).size(tokens::icon_sm()))
             .child(
                 div()
+                    .debug_selector(move || title.into())
                     .text_size(tokens::heading())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
@@ -803,6 +829,10 @@ impl WorkspaceView {
         }
         let icon =
             crate::file_type::file_type_icon(&object.key, theme.mode).size(tokens::text(16.));
+        let display = match self.search_result_path(&object.key) {
+            Some(path) => ui::middle_truncate_path(path, 52),
+            None => display_name(&object.key).to_owned(),
+        };
         h_flex()
             .flex_1()
             .min_w_0()
@@ -812,7 +842,12 @@ impl WorkspaceView {
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(display_name(&object.key).to_string()),
+                    .map(|el| {
+                        #[cfg(test)]
+                        let el = super::test_ui::observe(el, &display);
+                        el
+                    })
+                    .child(display),
             )
             .when(self.has_preview_draft(&object.key), |row| {
                 row.child(
@@ -876,6 +911,7 @@ impl WorkspaceView {
                 let prefix_nav = prefix.clone();
                 h_flex()
                     .id(("object-row", ix))
+                    .debug_selector(move || format!("object-entry-{ix}"))
                     .relative()
                     .w_full()
                     .h(tokens::row_height())
@@ -979,14 +1015,20 @@ impl WorkspaceView {
                     .highlight(&object.key)
                     .filter(|_| !checked && !cx.reduce_motion());
                 let tint = crate::theme::app_colors(theme.mode).accent_soft;
+                let display_key = object.key.clone();
                 let key = object.key.clone();
                 let check_key = object.key.clone();
                 let right_key = object.key.clone();
                 let dbl_key = object.key.clone();
                 let size = format_size(object.size);
-                let time = format_time(object.put_time_millis);
+                let time = if object.put_time_millis == 0 {
+                    "未提供".into()
+                } else {
+                    format_time(object.put_time_millis)
+                };
                 let row = h_flex()
                     .id(("object-row", ix))
+                    .debug_selector(move || format!("object-entry-{ix}"))
                     .relative()
                     .w_full()
                     .h(tokens::row_height())
@@ -995,6 +1037,13 @@ impl WorkspaceView {
                     .rounded(tokens::radius())
                     .text_size(tokens::body())
                     .line_height(tokens::row_line_height())
+                    .when(self.advanced_search.is_some(), |row| {
+                        row.aria_label(display_key.clone())
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(display_key.clone())
+                                    .build(window, cx)
+                            })
+                    })
                     .when(checked, |row| row.bg(theme.selection))
                     .when(!checked, |row| row.hover(|row| row.bg(theme.list_hover)))
                     .on_mouse_down(
@@ -1220,6 +1269,22 @@ impl WorkspaceView {
                                     .child(summary),
                             ),
                     );
+                if self.failed_location.is_some() {
+                    row = row.child(ui::btn_ghost(cx, "retry-location", "重试定位").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.retry_remote_location(false, window, cx)
+                        }),
+                    ));
+                    if self.failed_object_location() {
+                        row = row.child(
+                            ui::btn_ghost(cx, "open-location-parent", "打开所在目录").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.retry_remote_location(true, window, cx)
+                                }),
+                            ),
+                        );
+                    }
+                }
                 if message.is_error {
                     row = row.child(
                         ui::btn_text_link(cx, "dismiss-object-message", "关闭")
@@ -1228,6 +1293,7 @@ impl WorkspaceView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.download_message = None;
+                                this.failed_location = None;
                                 cx.notify();
                             })),
                     );
@@ -1549,5 +1615,49 @@ mod tests {
             view.read_with(cx, |view, _| view.download_message.is_none()),
             "点击关闭后应清空状态栏错误提示"
         );
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn advanced_result_truncation_retains_full_action_key(cx: &mut gpui::TestAppContext) {
+    use super::{advanced_search::write_fixture::SearchCloud, test_ui as h};
+    let (workspace, cx) = h::setup(cx, 1.);
+    let keys =
+        ["alpha", "beta"].map(|group| format!("{group}/{}/封面.png", "中文目录/".repeat(14)));
+    let cloud = SearchCloud::new(&[]);
+    cx.update(|_, cx| {
+        workspace.update(cx, |v, cx| {
+            cloud.setup(v, &[&keys[0], &keys[1]], cx);
+            v.clear_object_selection();
+            cx.notify();
+        })
+    });
+    h::draw(cx);
+    for (index, id) in ["object-entry-0", "object-entry-1"].into_iter().enumerate() {
+        let group = keys[index].split('/').next().unwrap();
+        let labels = h::labels();
+        let label = &labels
+            .iter()
+            .find(|l| l.text.starts_with(group))
+            .unwrap()
+            .text;
+        assert!(label.chars().count() <= 52 && label.contains('…') && label.ends_with("封面.png"));
+        h::click(cx, id);
+        workspace.read_with(cx, |v, _| {
+            assert_eq!(v.action_target_keys(), [keys[index].clone()])
+        });
+    }
+    cx.update(|_, cx| {
+        workspace.update(cx, |v, cx| {
+            v.advanced_search = None;
+            cx.notify();
+        })
+    });
+    h::draw(cx);
+    let names = h::labels();
+    assert!(names.iter().all(|l| l.text == "封面.png") && names.len() >= 2);
+    for id in ["object-entry-0", "object-entry-1"] {
+        h::assert_visible(cx, id);
     }
 }

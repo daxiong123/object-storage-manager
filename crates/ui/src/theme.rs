@@ -2,7 +2,7 @@
 //! 窗口与菜单使用实色，增强对比度及减少透明度独立于浅深外观。
 
 use object_storage_macos::appearance::{DisplayObserver, DisplayPreferences};
-use std::sync::{LazyLock, RwLock};
+use std::cell::RefCell;
 
 use gpui::{App, BoxShadow, Hsla, Rgba, SharedString, px, rgb};
 use gpui_component::{Theme, ThemeConfig, ThemeMode, highlighter::HighlightThemeStyle};
@@ -45,11 +45,8 @@ impl ThemePreferences {
     }
 }
 
-static PREFERENCES: LazyLock<RwLock<ThemePreferences>> =
-    LazyLock::new(|| RwLock::new(ThemePreferences::default()));
-
-fn preferences() -> &'static RwLock<ThemePreferences> {
-    &PREFERENCES
+thread_local! {
+    static PREFERENCES: RefCell<ThemePreferences> = RefCell::new(ThemePreferences::default());
 }
 
 /// 两种外观共用的语义色。
@@ -749,10 +746,7 @@ pub fn init(cx: &mut App) {
 fn install_themes(cx: &mut App) {
     use std::rc::Rc;
 
-    let prefs = preferences()
-        .read()
-        .unwrap_or_else(|poisoned| panic!("主题偏好锁已毒化: {poisoned}"))
-        .clone();
+    let prefs = PREFERENCES.with_borrow(Clone::clone);
     let configs = theme_configs_for_preferences(&prefs);
     let appearance = cx.window_appearance();
     let mode = effective_theme_mode(prefs.appearance_mode, ThemeMode::from(appearance));
@@ -772,12 +766,7 @@ fn install_themes(cx: &mut App) {
 
 /// 窗口外观变化时同步主题（外观默认跟随 System；设置为 Light/Dark 时忽略系统外观事件）。
 pub fn observe_appearance(window: &mut gpui::Window, cx: &mut App) {
-    if preferences()
-        .read()
-        .unwrap_or_else(|poisoned| panic!("主题偏好锁已毒化: {poisoned}"))
-        .appearance_mode
-        != AppearanceMode::System
-    {
+    if PREFERENCES.with_borrow(|prefs| prefs.appearance_mode) != AppearanceMode::System {
         return;
     }
     let appearance = window.appearance();
@@ -791,13 +780,7 @@ pub fn observe_appearance(window: &mut gpui::Window, cx: &mut App) {
 pub fn apply_settings(settings: &Settings, window: Option<&mut gpui::Window>, cx: &mut App) {
     let prefs = ThemePreferences::from_settings(settings);
     tokens::set_ui_font_scale(prefs.ui_font_scale);
-    {
-        let mut guard = preferences()
-            .write()
-            .unwrap_or_else(|poisoned| panic!("主题偏好锁已毒化: {poisoned}"));
-        *guard = prefs.clone();
-    }
-
+    PREFERENCES.set(prefs.clone());
     // 原生控件的外观随应用偏好一起改变。切回「跟随系统」时，要清掉 AppKit
     // 的覆盖，再读 App 的有效外观。Window::appearance() 由异步回调更新，可能还是切换前的值。
     cx.set_window_appearance(match prefs.appearance_mode {

@@ -20,6 +20,7 @@ static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 fn bundled_notes(version: &str) -> Option<&'static str> {
     match version {
         "1.0.0" => Some(include_str!("release-v1.0.0.md")),
+        "1.2.0" => Some(include_str!("release-v1.2.0.md")),
         "1.1.0" => Some(include_str!("release-v1.1.0.md")),
         _ => None,
     }

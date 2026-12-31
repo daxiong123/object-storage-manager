@@ -7,6 +7,7 @@
 | 账号编辑、凭据失效、数据迁移、偏好没生效 | [账号与设置](accounts.md) | [AccountService](../../crates/app/src/account_service.rs) · [Settings](../../crates/persistence/src/settings.rs) |
 | 某家云签名失败、地域错误、列表缺页、读写停滞 | [存储服务商](providers.md) | [StorageProvider](../../crates/storage-core/src/lib.rs) · [BuiltProvider](../../crates/app/src/provider.rs) |
 | 空间、路径、前缀搜索、多选、排序、虚拟列表 | [对象浏览](objects.md) | [对象列举](../../crates/ui/src/workspace/objects.rs) · [选择](../../crates/ui/src/workspace/selection.rs) |
+| 域名选择、批量复制、签名到期、截图上传与缓存刷新 | [工作区与事件](workspace.md#分享与剪贴板) · [云端核验](providers.md#分享属性与缓存刷新) | [分享入口](../../crates/ui/src/workspace/sharing.rs) · [云服务](../../crates/app/src/cloud.rs) |
 | 文件夹扫描、重名、拖放、上传下载、改名、复制移动和删除 | [文件操作](file-operations.md) | [上传](../../crates/ui/src/workspace/upload.rs) · [下载](../../crates/ui/src/workspace/download.rs) |
 | 批次、重试、通知、休眠、关闭窗口与重启恢复 | [传输与生命周期](transfers.md) | [引擎](../../crates/transfer/src/lib.rs) · [面板](../../crates/ui/src/workspace/transfers.rs) |
 | 手势、预览缓存、编辑器、草稿、远端版本冲突 | [预览与编辑](preview.md) | [预览](../../crates/ui/src/workspace/preview.rs) · [文本保存](../../crates/ui/src/workspace/preview/text.rs) |

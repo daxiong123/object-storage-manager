@@ -6,6 +6,12 @@ pub(super) fn object_menu_items() -> Vec<ObjectMenuItem> {
     vec![
         ObjectMenuItem::Details,
         ObjectMenuItem::CopyUrl,
+        ObjectMenuItem::OtherLink,
+        ObjectMenuItem::CopyKey,
+        ObjectMenuItem::Markdown,
+        ObjectMenuItem::Purge,
+        ObjectMenuItem::Locate,
+        ObjectMenuItem::Favorite,
         ObjectMenuItem::Download,
         ObjectMenuItem::Rename,
         ObjectMenuItem::CopyTo,
@@ -95,8 +101,15 @@ pub(super) fn next_highlight(
             }
         }
     };
+    // 初次打开保留首尾起点的选择规则。已有高亮后，跨过隐藏项时继续沿按键方向找。
     (0..len)
-        .map(|step| (start + step) % len)
+        .map(|step| {
+            if !down && highlight.is_some() {
+                (start + len - step) % len
+            } else {
+                (start + step) % len
+            }
+        })
         .find(|ix| enabled[*ix])
 }
 
@@ -115,6 +128,9 @@ pub(super) fn upload_menu_item_label(item: UploadMenuItem) -> &'static str {
 pub(super) fn top_more_menu_items() -> Vec<TopMoreMenuItem> {
     vec![
         TopMoreMenuItem::CreateFolder,
+        TopMoreMenuItem::Favorite,
+        TopMoreMenuItem::ShareDomains,
+        TopMoreMenuItem::CdnHistory,
         TopMoreMenuItem::CopyTo,
         TopMoreMenuItem::MoveTo,
         TopMoreMenuItem::Delete,
@@ -124,7 +140,13 @@ pub(super) fn top_more_menu_items() -> Vec<TopMoreMenuItem> {
 pub(super) fn object_menu_item_label(item: ObjectMenuItem) -> &'static str {
     match item {
         ObjectMenuItem::Details => "详情",
-        ObjectMenuItem::CopyUrl => "获取地址",
+        ObjectMenuItem::CopyUrl => "复制链接",
+        ObjectMenuItem::OtherLink => "复制其他链接…",
+        ObjectMenuItem::CopyKey => "复制对象 Key",
+        ObjectMenuItem::Markdown => "复制为 Markdown",
+        ObjectMenuItem::Purge => "刷新 CDN 缓存…",
+        ObjectMenuItem::Locate => "在云端显示",
+        ObjectMenuItem::Favorite => "添加到收藏",
         ObjectMenuItem::Download => "下载…",
         ObjectMenuItem::Rename => "重命名…",
         ObjectMenuItem::CopyTo => "复制到…",
@@ -143,6 +165,9 @@ fn top_more_menu_item_shortcut(item: TopMoreMenuItem) -> Option<&'static str> {
 pub(super) fn top_more_menu_item_label(item: TopMoreMenuItem) -> &'static str {
     match item {
         TopMoreMenuItem::CreateFolder => "新建目录…",
+        TopMoreMenuItem::Favorite => "收藏当前目录",
+        TopMoreMenuItem::ShareDomains => "分享域名…",
+        TopMoreMenuItem::CdnHistory => "CDN 刷新记录",
         TopMoreMenuItem::CopyTo => "复制到…",
         TopMoreMenuItem::MoveTo => "移动到…",
         TopMoreMenuItem::Delete => "删除…",
@@ -150,11 +175,15 @@ pub(super) fn top_more_menu_item_label(item: TopMoreMenuItem) -> &'static str {
 }
 
 /// 菜单与工具栏为同一动作使用相同字形。
-/// 获取地址 = `link`、下载 = `download`、重命名 = `pencil`、移动到 = `ArrowRight`。
+/// 复制链接 = `link`、下载 = `download`、重命名 = `pencil`、移动到 = `ArrowRight`。
 pub(super) fn object_menu_item_icon(item: ObjectMenuItem) -> gpui_component::Icon {
     match item {
         ObjectMenuItem::Details => Icon::new(IconName::Info),
-        ObjectMenuItem::CopyUrl => ui::link_icon(),
+        ObjectMenuItem::CopyUrl | ObjectMenuItem::OtherLink => ui::link_icon(),
+        ObjectMenuItem::CopyKey | ObjectMenuItem::Markdown => Icon::new(IconName::Copy),
+        ObjectMenuItem::Purge => Icon::new(IconName::RefreshCw),
+        ObjectMenuItem::Locate => Icon::new(IconName::Folder),
+        ObjectMenuItem::Favorite => Icon::new(IconName::Star),
         ObjectMenuItem::Download => ui::download_icon(),
         ObjectMenuItem::Rename => ui::pencil_icon(),
         ObjectMenuItem::CopyTo => Icon::new(IconName::Copy),
@@ -184,9 +213,15 @@ pub(super) fn object_menu_enabled(targets: &[String], entries: &[ListingEntry]) 
     object_menu_items()
         .into_iter()
         .map(|item| match item {
-            ObjectMenuItem::Details | ObjectMenuItem::CopyUrl | ObjectMenuItem::Rename => {
-                files && targets.len() == 1
-            }
+            ObjectMenuItem::Favorite => folder,
+            ObjectMenuItem::CopyUrl
+            | ObjectMenuItem::OtherLink
+            | ObjectMenuItem::CopyKey
+            | ObjectMenuItem::Purge => files,
+            ObjectMenuItem::Details
+            | ObjectMenuItem::Locate
+            | ObjectMenuItem::Markdown
+            | ObjectMenuItem::Rename => files && targets.len() == 1,
             ObjectMenuItem::Download => files || folder,
             ObjectMenuItem::CopyTo | ObjectMenuItem::MoveTo | ObjectMenuItem::Delete => files,
         })
@@ -203,7 +238,14 @@ fn visible_object_menu_items(enabled: &[bool]) -> Vec<(usize, ObjectMenuItem, bo
         .map(|(ix, item)| {
             let group = match item {
                 ObjectMenuItem::Details => 0,
-                ObjectMenuItem::CopyUrl | ObjectMenuItem::Download => 1,
+                ObjectMenuItem::CopyUrl
+                | ObjectMenuItem::OtherLink
+                | ObjectMenuItem::CopyKey
+                | ObjectMenuItem::Markdown
+                | ObjectMenuItem::Purge
+                | ObjectMenuItem::Locate
+                | ObjectMenuItem::Favorite
+                | ObjectMenuItem::Download => 1,
                 ObjectMenuItem::Rename | ObjectMenuItem::CopyTo | ObjectMenuItem::MoveTo => 2,
                 ObjectMenuItem::Delete => 3,
             };
@@ -348,6 +390,19 @@ impl WorkspaceView {
         }
     }
 
+    fn top_more_enabled(&self, item: TopMoreMenuItem) -> bool {
+        self.selected_bucket.is_some()
+            && match item {
+                TopMoreMenuItem::CreateFolder => !self.creating_folder,
+                TopMoreMenuItem::Favorite
+                | TopMoreMenuItem::ShareDomains
+                | TopMoreMenuItem::CdnHistory => true,
+                TopMoreMenuItem::CopyTo | TopMoreMenuItem::MoveTo | TopMoreMenuItem::Delete => {
+                    self.selected_object_key.is_some() || !self.selected_object_keys.is_empty()
+                }
+            }
+    }
+
     /// 当前菜单各条目的可用性（顺序与渲染顺序一致）。
     fn menu_enabled(&self) -> Option<Vec<bool>> {
         match self.open_menu()? {
@@ -362,16 +417,12 @@ impl WorkspaceView {
                             .collect(),
                     )
                 }
-                _ => {
-                    // 「新建目录…」永远可用；其后的复制到 / 移动到 / 删除都依赖选中对象。
-                    let has_selection = !self.selected_object_keys_vec().is_empty();
-                    Some(
-                        top_more_menu_items()
-                            .into_iter()
-                            .map(|item| has_selection || item == TopMoreMenuItem::CreateFolder)
-                            .collect(),
-                    )
-                }
+                _ => Some(
+                    top_more_menu_items()
+                        .into_iter()
+                        .map(|item| self.top_more_enabled(item))
+                        .collect(),
+                ),
             },
             OpenMenu::Breadcrumb => Some(all_enabled(self.breadcrumb_hidden_segments().len())),
             OpenMenu::PageLimit => Some(all_enabled(PAGE_LIMIT_CHOICES.len())),
@@ -429,9 +480,7 @@ impl WorkspaceView {
                     };
                     // 无选中时「复制到 / 移动到 / 删除」全为禁用态，Enter 不动作
                     // （高亮本身已被 `next_highlight` 挡在禁用项之外）。
-                    if item != TopMoreMenuItem::CreateFolder
-                        && self.selected_object_keys_vec().is_empty()
-                    {
+                    if !self.top_more_enabled(item) {
                         return true;
                     }
                     self.handle_top_more_menu_item(item, window, cx);
@@ -566,19 +615,26 @@ impl WorkspaceView {
     }
 
     pub(super) fn open_details_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_cloud_object().is_none() {
+        if self.selected_cloud_object().is_none() || self.selected_object_keys_vec().len() != 1 {
             return;
         }
+        self.details.reset_for_open();
+        self.details.previous_focus = window.focused(cx);
         self.object_menu_open = None;
         self.preview_overlay_open = false;
         self.details_overlay_open = true;
         window.focus(&self.overlay_focus, cx);
+        self.load_selected_object_details(cx);
         cx.notify();
     }
 
     pub(super) fn close_details_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.details_overlay_open = false;
-        window.focus(&self.focus_handle, cx);
+        if let Some(focus) = self.details.previous_focus.take() {
+            window.focus(&focus, cx);
+        } else {
+            self.restore_workspace_focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -588,10 +644,21 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let target = self.object_menu_open.clone();
         self.close_all_menus(window, cx);
         match item {
             ObjectMenuItem::Details => self.open_details_overlay(window, cx),
-            ObjectMenuItem::CopyUrl => self.copy_object_url(cx),
+            ObjectMenuItem::CopyUrl => self.share_selected(ShareAction::Copy, window, cx),
+            ObjectMenuItem::OtherLink => self.share_selected(ShareAction::Other, window, cx),
+            ObjectMenuItem::CopyKey => self.share_selected(ShareAction::Key, window, cx),
+            ObjectMenuItem::Markdown => self.share_selected(ShareAction::Markdown, window, cx),
+            ObjectMenuItem::Purge => self.share_selected(ShareAction::Purge, window, cx),
+            ObjectMenuItem::Locate => self.locate_selected_remote_object(window, cx),
+            ObjectMenuItem::Favorite => {
+                if let Some(prefix) = target {
+                    self.add_folder_favorite(prefix, window, cx)
+                }
+            }
             ObjectMenuItem::Download => self.start_object_download(window, cx),
             ObjectMenuItem::Rename => self.handle_rename_object(&RenameObject, window, cx),
             ObjectMenuItem::CopyTo => self.open_copy_move_overlay(CopyMoveMode::Copy, window, cx),
@@ -610,6 +677,9 @@ impl WorkspaceView {
         self.close_toolbar_menu();
         match item {
             TopMoreMenuItem::CreateFolder => self.open_create_folder_overlay(window, cx),
+            TopMoreMenuItem::Favorite => self.add_current_favorite(window, cx),
+            TopMoreMenuItem::ShareDomains => self.manage_share_domains(window, cx),
+            TopMoreMenuItem::CdnHistory => self.open_cdn_history(window, cx),
             TopMoreMenuItem::CopyTo => self.open_copy_move_overlay(CopyMoveMode::Copy, window, cx),
             TopMoreMenuItem::MoveTo => self.open_copy_move_overlay(CopyMoveMode::Move, window, cx),
             TopMoreMenuItem::Delete => self.confirm_and_delete_object(window, cx),
@@ -620,7 +690,7 @@ impl WorkspaceView {
     /// 优先使用原始命令索引，高亮、鼠标与键盘执行不会因隐藏菜单项而错位。
     pub(super) fn render_object_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.object_menu_enabled_now();
-        let mut menu = ui::menu::popup_with_width(theme, px(208.));
+        let mut menu = ui::menu::popup_with_width(theme, px(252.));
         for (item_ix, item, separate) in visible_object_menu_items(&enabled) {
             if separate {
                 menu = menu.child(ui::menu::separator(theme));
@@ -639,7 +709,11 @@ impl WorkspaceView {
                 theme,
                 ("object-menu-item", item_ix),
                 Some(object_menu_item_icon(item)),
-                label,
+                if matches!(item, ObjectMenuItem::CopyUrl | ObjectMenuItem::CopyKey) {
+                    crate::app_menu::with_selection_count(label, self.object_menu_targets.len())
+                } else {
+                    label.into()
+                },
                 None,
                 true,
                 self.menu_highlight == Some(item_ix),
@@ -686,23 +760,19 @@ impl WorkspaceView {
         }
     }
 
-    /// 工具栏「更多 ▾」：新建目录… → 分隔 → 复制到…/移动到… → 分隔 → 删除（无选中禁用）。
+    /// 当前空间、选中文件和删除操作分组展示。
     pub(super) fn render_top_more_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let has_selection = !self.selected_object_keys_vec().is_empty();
-        let has_bucket = self.selected_bucket.is_some();
-        let mut menu = ui::menu::popup(theme);
+        let mut menu = ui::menu::popup_with_width(theme, px(224.));
         for (item_ix, item) in top_more_menu_items().into_iter().enumerate() {
-            if item_ix == 1 || item == TopMoreMenuItem::Delete {
+            if item == TopMoreMenuItem::CopyTo || item == TopMoreMenuItem::Delete {
                 menu = menu.child(ui::menu::separator(theme));
             }
-            let disabled = match item {
-                TopMoreMenuItem::CreateFolder => !has_bucket || self.creating_folder,
-                TopMoreMenuItem::CopyTo | TopMoreMenuItem::MoveTo | TopMoreMenuItem::Delete => {
-                    !has_selection
-                }
-            };
+            let disabled = !self.top_more_enabled(item);
             let icon = match item {
                 TopMoreMenuItem::CreateFolder => ui::folder_plus_icon(),
+                TopMoreMenuItem::Favorite => Icon::new(IconName::Star),
+                TopMoreMenuItem::ShareDomains => Icon::new(IconName::Globe),
+                TopMoreMenuItem::CdnHistory => Icon::new(IconName::RefreshCw),
                 TopMoreMenuItem::CopyTo => Icon::new(IconName::Copy),
                 TopMoreMenuItem::MoveTo => Icon::new(IconName::Folder),
                 TopMoreMenuItem::Delete => Icon::new(IconName::Delete),
@@ -729,64 +799,14 @@ impl WorkspaceView {
         overlay::fade_in("top-more-menu", menu).into_any_element()
     }
 
-    /// 对象详情弹层（520px）：只读键值表 + 统一 Modal 骨架。
+    /// 对象详情弹层（520px）：只读键值表 + 固定页脚。
     pub(super) fn render_details_overlay(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(object) = self.selected_cloud_object() else {
-            return div().into_any_element();
-        };
-        let c = crate::theme::app_colors(theme.mode);
-        let rows = [
-            ("名称", display_name(&object.key).to_string(), false),
-            ("对象 Key", object.key.clone(), true),
-            ("大小", format_size(object.size), false),
-            (
-                "文件类型",
-                object
-                    .mime_type
-                    .clone()
-                    .unwrap_or_else(|| "未知类型".into()),
-                false,
-            ),
-            (
-                "ETag",
-                object.etag.clone().unwrap_or_else(|| "-".into()),
-                true,
-            ),
-            ("上传时间", format_time(object.put_time_millis), false),
-        ];
-
-        let mut content = v_flex()
-            .w_full()
-            .px(tokens::pad_sheet())
-            .pb(tokens::pad_sheet());
-        for (ix, (label, value, mono)) in rows.into_iter().enumerate() {
-            let mut value_el = div().flex_1().min_w_0().truncate().child(value);
-            if mono {
-                value_el = value_el
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(theme.mono_font_size);
-            }
-            content = content.child(
-                h_flex()
-                    .py(tokens::pad_ctrl())
-                    .gap(tokens::pad_card())
-                    .items_start()
-                    .when(ix > 0, |row| row.border_t_1().border_color(c.border))
-                    .text_size(tokens::body())
-                    .child(
-                        div()
-                            .w(tokens::text(96.))
-                            .flex_shrink_0()
-                            .text_color(c.muted_foreground)
-                            .child(label),
-                    )
-                    .child(value_el),
-            );
-        }
+        let content = self.render_object_detail_body(theme, cx);
+        let footer = self.render_object_detail_footer(theme, cx);
 
         let close = ui::icon_button("close-details-overlay", Icon::new(IconName::Close), "关闭")
             .on_click(cx.listener(|this, _, window, cx| this.close_details_overlay(window, cx)));
@@ -805,11 +825,13 @@ impl WorkspaceView {
             )
             .child(
                 overlay::surface(theme)
+                    .debug_selector(|| "details-card".into())
                     .w_full()
                     .max_w(px(520.))
                     .overflow_hidden()
                     .child(ui::modal_header(theme, "对象详情", close))
-                    .child(content),
+                    .child(content)
+                    .child(footer),
             );
         overlay::fade_in("details-overlay", mask).into_any_element()
     }
@@ -843,8 +865,10 @@ impl WorkspaceView {
 mod tests {
     use super::*;
 
-    #[test]
-    fn object_context_groups_preserve_keyboard_indices_and_hide_empty_groups() {
+    #[gpui::test]
+    fn object_context_groups_preserve_keyboard_indices_and_hide_empty_groups(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use ObjectMenuItem::*;
         let shape = |keys: &[&str]| {
             let targets: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
@@ -854,14 +878,21 @@ mod tests {
             ))
         };
         assert!(shape(&[]).is_empty());
-        assert_eq!(shape(&["archive/"]), [(2, Download, false)]);
+        assert_eq!(
+            shape(&["archive/"]),
+            [(7, Favorite, false), (8, Download, false)]
+        );
         assert_eq!(
             shape(&["a.jpg", "b.jpg"]),
             [
-                (2, Download, false),
-                (4, CopyTo, true),
-                (5, MoveTo, false),
-                (6, Delete, true),
+                (1, CopyUrl, false),
+                (2, OtherLink, false),
+                (3, CopyKey, false),
+                (5, Purge, false),
+                (8, Download, false),
+                (10, CopyTo, true),
+                (11, MoveTo, false),
+                (12, Delete, true)
             ]
         );
         assert_eq!(
@@ -869,13 +900,63 @@ mod tests {
             [
                 (0, Details, false),
                 (1, CopyUrl, true),
-                (2, Download, false),
-                (3, Rename, true),
-                (4, CopyTo, false),
-                (5, MoveTo, false),
-                (6, Delete, true),
+                (2, OtherLink, false),
+                (3, CopyKey, false),
+                (4, Markdown, false),
+                (5, Purge, false),
+                (6, Locate, false),
+                (8, Download, false),
+                (9, Rename, true),
+                (10, CopyTo, false),
+                (11, MoveTo, false),
+                (12, Delete, true)
             ]
         );
+        use crate::workspace::test_ui as harness;
+        let (workspace, cx) = harness::setup(cx, 1.);
+        let icons = harness::icons(cx);
+        let cloud = crate::workspace::advanced_search::write_fixture::SearchCloud::new(&["a.jpg"]);
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                cloud.setup(v, &[], cx);
+                v.advanced_search = None;
+                v.entries = vec![ListingEntry::CommonPrefix("archive/".into())];
+                v.toggle_object_context_menu("archive/", point(px(280.), px(120.)), w, cx);
+            })
+        });
+        harness::draw(cx);
+        assert!(
+            icons.borrow().iter().any(|p| p.ends_with("/star.svg")),
+            "{:?}",
+            icons.borrow()
+        );
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                v.close_all_menus(w, cx);
+                v.entries = vec![ListingEntry::Object(CloudObject {
+                    key: "a.jpg".into(),
+                    size: 1,
+                    mime_type: None,
+                    etag: None,
+                    put_time_millis: 0,
+                })];
+                v.select_object_for_row_action("a.jpg");
+                v.toggle_object_context_menu("a.jpg", point(px(280.), px(120.)), w, cx);
+                v.menu_highlight = Some(6);
+                assert!(v.menu_move_highlight(true, cx));
+                assert_eq!(v.menu_highlight, Some(8));
+                assert!(v.menu_move_highlight(false, cx));
+                assert_eq!(v.menu_highlight, Some(6));
+                for _ in 0..3 {
+                    assert!(v.menu_move_highlight(false, cx));
+                }
+                assert_eq!(v.menu_highlight, Some(3));
+                assert!(v.menu_confirm_highlight(w, cx));
+                assert!(v.object_menu_open.is_none());
+                assert_eq!(v.test_board_snapshot(), (1, "a.jpg".into(), 1));
+            })
+        });
+        assert!(cloud.server.take_requests().is_empty());
     }
 
     #[test]
@@ -950,10 +1031,10 @@ mod tests {
     }
 
     #[test]
-    fn object_menu_has_seven_entries_with_delete_last() {
+    fn object_menu_keeps_delete_last() {
         // 菜单是「可靠导航」的前提：↑↓ 的范围由它决定，少一项就点不到。
         let items = object_menu_items();
-        assert_eq!(items.len(), 7);
+        assert_eq!(items.len(), 13);
         assert_eq!(items.last(), Some(&ObjectMenuItem::Delete));
     }
 }
@@ -985,8 +1066,10 @@ mod object_menu_enabled_tests {
         let entries = vec![object("a/b.png")];
         let enabled = by_item(&object_menu_enabled(&["a/b.png".into()], &entries));
         assert!(
-            enabled.iter().all(|(_, on)| *on),
-            "单个文件时 7 项都应可用：{enabled:?}"
+            enabled
+                .iter()
+                .all(|(item, on)| *on == (*item != ObjectMenuItem::Favorite)),
+            "单个文件时隐藏目录收藏：{enabled:?}"
         );
     }
 
@@ -996,10 +1079,14 @@ mod object_menu_enabled_tests {
         let targets = vec!["a/1.png".to_string(), "a/2.png".to_string()];
         let enabled = by_item(&object_menu_enabled(&targets, &entries));
         for (item, on) in enabled {
-            // 多选文件：批量下载合法，详情/地址/重命名仍禁用。
+            // 多选文件：批量下载合法，详情/定位/重命名仍禁用。
             let expected = matches!(
                 item,
                 ObjectMenuItem::Download
+                    | ObjectMenuItem::CopyUrl
+                    | ObjectMenuItem::CopyKey
+                    | ObjectMenuItem::OtherLink
+                    | ObjectMenuItem::Purge
                     | ObjectMenuItem::CopyTo
                     | ObjectMenuItem::MoveTo
                     | ObjectMenuItem::Delete
@@ -1014,7 +1101,7 @@ mod object_menu_enabled_tests {
         let entries = vec![ListingEntry::CommonPrefix("photos/".into())];
         let enabled = by_item(&object_menu_enabled(&["photos/".into()], &entries));
         for (item, on) in enabled {
-            let expected = item == ObjectMenuItem::Download;
+            let expected = matches!(item, ObjectMenuItem::Download | ObjectMenuItem::Favorite);
             assert_eq!(on, expected, "{item:?} 在目录目标上的可用性不符");
         }
 
@@ -1060,7 +1147,7 @@ mod object_menu_enabled_tests {
         };
         assert!(on(ObjectMenuItem::Download), "多选文件必须可批量下载");
         assert!(!on(ObjectMenuItem::Details));
-        assert!(!on(ObjectMenuItem::CopyUrl));
+        assert!(on(ObjectMenuItem::CopyUrl));
         assert!(!on(ObjectMenuItem::Rename));
 
         // 纯目录：没有可下载的对象。
@@ -1102,9 +1189,9 @@ mod object_menu_enabled_tests {
 
     #[test]
     fn labels_follow_the_ellipsis_rule() {
-        // 需要输入/二次确认的动作带 …；「详情」「获取地址」立即执行，不带。
+        // 需要输入/二次确认的动作带 …；「详情」「复制链接」立即执行，不带。
         assert_eq!(object_menu_item_label(ObjectMenuItem::Details), "详情");
-        assert_eq!(object_menu_item_label(ObjectMenuItem::CopyUrl), "获取地址");
+        assert_eq!(object_menu_item_label(ObjectMenuItem::CopyUrl), "复制链接");
         for item in [
             ObjectMenuItem::Download,
             ObjectMenuItem::Rename,

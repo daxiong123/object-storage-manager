@@ -17,6 +17,7 @@ impl WorkspaceView {
             .bucket_jump_commands(cx)
             .into_iter()
             .map(|command| command.icon(crate::ui::database_icon()))
+            .chain(self.favorite_jump_commands(cx))
             .collect();
         let expanded = self.transfers_expanded;
         let palette = cx.new(|cx| CommandPaletteView::for_workspace(window, cx, extra, expanded));

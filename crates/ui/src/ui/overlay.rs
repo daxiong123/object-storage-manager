@@ -1,7 +1,8 @@
 //! 应用内浮层共用的遮罩、卡片和进场动画。
 //!
-//! - `mask`：全窗遮罩（overlay 色）+ 居中 + `p_6`；
-//! - `surface`：弹层卡片（`popover` 面、圆角 10、`shadow_modal`、阻断两相冒泡）；
+//! - `mask`：全窗遮罩（overlay 色）+ 居中 + `pad_stage` 四周安全边距；
+//! - `sheet_mask`：与 `mask` 共用居中与安全边距，但拦截背景点击，防止表单误丢输入；
+//! - `surface`：弹层卡片（`popover` 面、圆角 10、`shadow_modal`、高度不超遮罩可用区、阻断两相冒泡）；
 //! - `popover_surface`：锚定菜单卡片（圆角 9、`shadow_pop`、`p_4`）；
 //! - `fade_in`：进场淡入（180ms，退场即时）。
 
@@ -26,20 +27,21 @@ pub(crate) fn mask(theme: &Theme) -> Div {
         .bg(theme::app_colors(theme.mode).overlay)
 }
 
-/// 窗口附属表单拦截背景点击，只有表单中的明确操作能关闭它。
+/// 窗口附属表单与任务遮罩：与 `mask` 共用居中定位和四周安全边距，
+/// 但拦截背景点击，只有表单中的明确操作或 Esc 能关闭它。
 pub(crate) fn sheet_mask(theme: &Theme) -> Div {
     mask(theme)
         .occlude()
-        .justify_start()
-        .pt(px(tokens::CONTENT_TOPBAR_HEIGHT))
-        .pb(tokens::pad_ctrl())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// 弹层卡片表面：`popover` 底、圆角 `radius_lg()`、`shadow_modal`，阻断两相冒泡。
+/// 弹层卡片表面：`popover` 底、圆角 `radius_lg()`、`shadow_modal`，
+/// 默认限制高度不超过遮罩可用区（视口扣除四周 `pad_stage` 安全边距），并阻断两相冒泡。
 pub(crate) fn surface(theme: &Theme) -> Div {
     v_flex()
+        .min_h_0()
+        .max_h(gpui::relative(1.0))
         .bg(theme::app_colors(theme.mode).popover)
         .rounded(tokens::radius_lg())
         .shadow(theme::modal_shadow(theme.mode))

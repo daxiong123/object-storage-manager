@@ -386,7 +386,15 @@ impl WorkspaceView {
                 }
             }
         }
-        path.child(self.render_breadcrumb_copy(theme, cx))
+        path.child(self.render_breadcrumb_copy(theme, cx)).child(
+            ui::icon_button_sm(
+                "breadcrumb-favorite",
+                Icon::new(IconName::Star),
+                "收藏当前目录",
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.add_current_favorite(window, cx))),
+        )
     }
 
     /// Bucket 入口：`database` 图标 + 名称。根目录 = 当前段（faint icon + semibold fg）；
@@ -589,6 +597,7 @@ impl WorkspaceView {
             Some(prefix) => format!("{bucket}/{prefix}"),
             None => format!("{bucket}/"),
         };
+        self.cancel_pending_copy();
         match object_storage_macos::copy_to_clipboard(&full) {
             Ok(()) => {
                 self.breadcrumb_copied = true;

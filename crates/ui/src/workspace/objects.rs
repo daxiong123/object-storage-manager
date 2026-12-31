@@ -67,7 +67,11 @@ pub(super) fn append_object_page(loaded: &mut Vec<ListingEntry>, page: Vec<Listi
 impl WorkspaceView {
     /// 从头（当前前缀的第一页）重新加载对象。
     pub(super) fn reload_objects(&mut self, cx: &mut Context<Self>) {
+        self.browse_generation += 1;
         self.upload_sync.reset();
+        self.advanced_search = None;
+        self.failed_location = None;
+        self.search_restore_selection = None;
         self.entries.clear();
         self.next_marker = None;
         self.loading_more = false;
@@ -142,7 +146,7 @@ impl WorkspaceView {
             self.clear_prefix_search(window, cx);
             return;
         };
-        if self.search_prefix.as_ref() != Some(&prefix) {
+        if self.advanced_search.is_some() || self.search_prefix.as_ref() != Some(&prefix) {
             self.search_prefix = Some(prefix);
             self.reload_objects(cx);
         }
@@ -156,6 +160,9 @@ impl WorkspaceView {
 
     /// 导航会重新创建搜索框，和已提交查询一起清空。
     pub(super) fn reset_prefix_search(&mut self) {
+        self.advanced_search = None;
+        self.search_form = None;
+        self.search_restore_selection = None;
         self.search_input = None;
         self.search_prefix = None;
     }
@@ -170,7 +177,9 @@ impl WorkspaceView {
     }
 
     fn clear_submitted_search(&mut self, cx: &mut Context<Self>) {
-        if self.search_prefix.take().is_some() {
+        if self.advanced_search.is_some() {
+            self.exit_advanced_search(cx);
+        } else if self.search_prefix.take().is_some() {
             self.reload_objects(cx);
         }
     }
@@ -183,6 +192,9 @@ impl WorkspaceView {
 
     /// ⌘[：回退到上一个位置（桶内前缀栈，栈空不动）。
     pub(super) fn handle_nav_back(&mut self, cx: &mut Context<Self>) {
+        if self.create_folder_input.is_some() {
+            return;
+        }
         let Some(previous) = self.nav_back.pop() else {
             return;
         };
@@ -194,6 +206,9 @@ impl WorkspaceView {
 
     /// ⌘]：前进（回退后又点过新位置则 forward 已清空，不动）。
     pub(super) fn handle_nav_forward(&mut self, cx: &mut Context<Self>) {
+        if self.create_folder_input.is_some() {
+            return;
+        }
         let Some(next) = self.nav_forward.pop() else {
             return;
         };
@@ -297,6 +312,20 @@ impl WorkspaceView {
                             this.append_listing_page(entries, cx);
                         } else {
                             this.entries = entries;
+                            if let Some((mut keys, primary, scroll)) =
+                                this.search_restore_selection.take()
+                            {
+                                keys.retain(|key| object_key_exists(&this.entries, key));
+                                this.selected_object_key = primary
+                                    .filter(|key| keys.contains(key))
+                                    .or_else(|| keys.last().cloned());
+                                this.selected_object_keys = keys;
+                                this.selection_anchor = this
+                                    .selected_object_key
+                                    .as_deref()
+                                    .and_then(|key| object_selection_ix(&this.entries, key));
+                                this.object_list_scroll = scroll;
+                            }
                         }
                         this.next_marker = marker;
                         this.objects_state = AsyncState::Idle;
@@ -327,7 +356,9 @@ impl WorkspaceView {
         if self.pending_prompt.is_some() || self.preview_overlay_open {
             return;
         }
-        if self.selected_bucket.is_some() {
+        if self.advanced_search.is_some() {
+            self.restart_advanced_search(cx);
+        } else if self.selected_bucket.is_some() {
             self.reload_objects(cx);
         } else if self.selected_account_id.is_some() {
             self.buckets_state = AsyncState::Loading;
@@ -533,6 +564,88 @@ mod tests {
                 assert!(view.nav_back.is_empty());
                 assert_eq!(view.object_gen, 3);
             });
+        });
+    }
+
+    #[gpui::test]
+    fn create_folder_blocks_history_navigation_until_closed(cx: &mut gpui::TestAppContext) {
+        use super::{advanced_search::write_fixture::SearchCloud, test_ui as harness};
+
+        let (workspace, cx) = harness::setup(cx, 1.);
+        let cloud = SearchCloud::new(&[]);
+        cx.update(|_, cx| {
+            workspace.update(cx, |view, cx| {
+                cloud.setup(view, &[], cx);
+                view.advanced_search = None;
+                view.current_prefix = Some("team-a/".into());
+                view.nav_back = vec![Some("team-b/".into())];
+                view.nav_forward = vec![Some("team-c/".into())];
+                cx.notify();
+            });
+        });
+        harness::draw(cx);
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |view, cx| {
+                view.open_create_folder_overlay(window, cx);
+                let input = view.create_folder_input.clone().unwrap();
+                input.update(cx, |input, cx| input.replace_all("report", window, cx));
+            });
+        });
+        harness::draw(cx);
+
+        let check_blocked = |view: &WorkspaceView, cx: &gpui::App, step: &str| {
+            assert!(
+                view.create_folder_input.is_some(),
+                "{step} 不应关闭新建目录弹层"
+            );
+            assert_eq!(
+                view.current_prefix.as_deref(),
+                Some("team-a/"),
+                "{step} 不应改变当前目录"
+            );
+            assert_eq!(
+                view.nav_back,
+                vec![Some("team-b/".into())],
+                "{step} 不应改动回退历史"
+            );
+            assert_eq!(
+                view.nav_forward,
+                vec![Some("team-c/".into())],
+                "{step} 不应改动前进历史"
+            );
+            assert_eq!(
+                view.create_folder_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "report",
+                "{step} 不应清空输入"
+            );
+        };
+        workspace.read_with(cx, |view, cx| check_blocked(view, cx, "打开弹层"));
+        for keys in ["cmd-[", "cmd-]"] {
+            cx.simulate_keystrokes(keys);
+            harness::draw(cx);
+            workspace.read_with(cx, |view, cx| check_blocked(view, cx, keys));
+        }
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |view, cx| view.close_create_folder_overlay(window, cx));
+        });
+        harness::draw(cx);
+        cx.simulate_keystrokes("cmd-[");
+        harness::draw(cx);
+        workspace.read_with(cx, |view, _| {
+            assert!(view.create_folder_input.is_none());
+            assert_eq!(view.current_prefix.as_deref(), Some("team-b/"));
+            assert!(view.nav_back.is_empty());
+            assert_eq!(
+                view.nav_forward,
+                vec![Some("team-c/".into()), Some("team-a/".into())]
+            );
         });
     }
 }

@@ -49,7 +49,87 @@ impl ProgressSink {
         if slot.counting_io || slot.task.committing {
             return Err("本次传输已开始".into());
         }
-        st.time_io(self.id, true, Instant::now());
+        let now = Instant::now();
+        slot.task.speed = Some(slot.sampler.record(now, 0));
+        st.time_io(self.id, true, now);
+        st.changed_progress.insert(self.id);
+        drop(st);
+        let _ = self.inner.changes.send(());
+        Ok(())
+    }
+
+    /// 写入前拦住缺少授权的尝试。调用方随后立即结束 runner。
+    pub fn require_name_confirmation(&self) -> Result<(), String> {
+        self.transition_name(false)
+    }
+
+    /// 只在仅新建有保证且明确确认同名时调用，禁止把网络错误当成重名。
+    pub fn reject_occupied_screenshot_name(&self) -> Result<(), String> {
+        self.transition_name(true)
+    }
+
+    fn transition_name(&self, confirmed_conflict: bool) -> Result<(), String> {
+        use NameConflict::*;
+        let mut st = self.inner.lock();
+        let slot = self.current(&mut st).ok_or("上传尝试已停止")?;
+        if slot.removed
+            || slot.task.is_text_save
+            || !matches!(&slot.task.kind,TransferKind::Upload {key,..} if key.ends_with(".png"))
+            || (!confirmed_conflict && (slot.counting_io || slot.task.committing))
+        {
+            return Err("当前任务不能改变上传名称".into());
+        }
+        let TransferKind::Upload {
+            account_id,
+            bucket,
+            key,
+            ..
+        } = &slot.task.kind
+        else {
+            unreachable!()
+        };
+        let base = key.strip_suffix(".png").expect("已核对 PNG 扩展名");
+        let (mut conflict, next_key) = match (confirmed_conflict, slot.name_conflict) {
+            (true, None) => (First, format!("{base} (1).png")),
+            (true, Some(First)) => (
+                Second,
+                format!("{} (2).png", base.strip_suffix(" (1)").unwrap_or(base)),
+            ),
+            _ => (AwaitingConfirmation, String::new()),
+        };
+        // 同一把引擎锁下核对另一个任务（含允许覆盖的文本保存）正在写入的名称。
+        if conflict != AwaitingConfirmation {
+            let account = account_id.clone();
+            let bucket = bucket.clone();
+            if next_key.len() > 1024 || st.upload_in_use(&account, &bucket, &next_key) {
+                conflict = AwaitingConfirmation;
+            }
+        }
+        // 确定的同名拒绝没有提交成功。保留任务、批次、来源绑定，由下一次派发重新校验。
+        // 旧 runner 退出时 attempt 或状态已变，迟到的完成回调无法覆盖新状态。
+        drop(st.stop(self.id));
+        let slot = st.slot_mut(self.id).expect("已核对任务");
+        let task = &mut slot.task;
+        task.committing = false;
+        task.interrupted = None;
+        task.bytes_done = 0;
+        task.bytes_total = None;
+        slot.name_conflict = Some(conflict);
+        if conflict == AwaitingConfirmation {
+            task.state = TransferState::Paused;
+            task.needs_name_confirmation = true;
+        } else {
+            let TransferKind::Upload { key, .. } = &mut task.kind else {
+                unreachable!()
+            };
+            *key = next_key;
+            task.display_name = key.rsplit('/').next().expect("文件名").to_owned();
+            task.state = TransferState::Queued;
+            st.order.push_back(self.id);
+        }
+        drop(st);
+        eprintln!("[transfer] event=upload_name_changed attempt={self:?} state={conflict:?}");
+        self.inner.pump_and_notify();
         Ok(())
     }
 
@@ -85,6 +165,13 @@ impl ProgressSink {
 }
 
 impl EngineState {
+    pub(super) fn upload_in_use(&self, account: &str, bucket: &str, key: &str) -> bool {
+        self.tasks.values().any(|slot|{
+            slot.task.state.is_active() && matches!(&slot.task.kind,
+              TransferKind::Upload{account_id,bucket:b,key:k,..} if account_id==account&&b==bucket&&k==key)
+        })
+    }
+
     pub(super) fn slot_mut(&mut self, id: TransferId) -> Option<&mut TaskSlot> {
         self.tasks.get_mut(&id)
     }
@@ -144,6 +231,11 @@ impl EngineState {
                 committing: false,
                 is_text_save: item.is_text_save,
                 download_plan: item.download_plan,
+                needs_name_confirmation: item.name_conflict
+                    == Some(NameConflict::AwaitingConfirmation),
+                uploaded: None,
+                speed: None,
+                quota_wait: None,
                 downloaded: None,
                 prior,
                 legacy,
@@ -156,6 +248,9 @@ impl EngineState {
                     attempt: 0,
                     handle: None,
                     last_progress_notify: None,
+                    sampler: Default::default(),
+                    name_confirmed: item.name_confirmed,
+                    name_conflict: item.name_conflict,
                     counting_io: false,
                     removed: false,
                     can_retry: false,
@@ -221,6 +316,9 @@ impl EngineState {
                 });
             self.running -= 1;
         }
+        slot.sampler = Default::default();
+        slot.task.quota_wait = None;
+        slot.task.speed = None;
         slot.handle.take()
     }
 
@@ -249,6 +347,7 @@ impl EngineState {
                 (state, error)
             };
         let uncertain_upload = task.committing && task.kind.op() == TransferOp::Upload;
+        task.needs_name_confirmation = false;
         task.committing = false;
         task.state = state;
         task.error = error.map(display_error).map(|message| {
@@ -275,7 +374,8 @@ impl EngineState {
             task.downloaded = Some((path, identity));
         }
         if task.is_text_save {
-            self.terminal_saves.push(task.clone());
+            self.terminal_saves
+                .push(TextSaveResult::new(task, &slot.binding));
         }
         let batch_id = task.batch_id.clone();
         let batch = self.batches.get_mut(&batch_id).expect("缺失待结算批次");
@@ -292,7 +392,8 @@ impl EngineState {
                 ..
             } = &task.kind
         {
-            self.uploaded_objects.push(UploadedObject {
+            let uploaded = UploadedObject {
+                task_id: id,
                 account: UploadAccount {
                     id: account_id.clone(),
                     binding: slot.binding.account,
@@ -301,10 +402,18 @@ impl EngineState {
                 region: slot.binding.region.clone(),
                 key: key.clone(),
                 single: batch.remaining == 0 && batch.summary.counts.total() == 1,
-            });
+            };
+            task.uploaded = Some(uploaded.clone());
+            self.uploaded_objects.push(uploaded);
         }
         if state == TransferState::Completed && batch.summary.is_retry {
             batch.summary.retry_successes += 1;
+        }
+        if (slot.removed || batch.remaining == 0)
+            && task.kind.op() == TransferOp::Upload
+            && !task.is_text_save
+        {
+            self.source_cleanup_due = true;
         }
         if batch.remaining == 0 {
             let mut summary = self
@@ -358,6 +467,7 @@ impl EngineState {
         let handle = self.stop(id);
         let mut slot = self.tasks.remove(&id).expect("待移除任务必须存在");
         let task = &mut slot.task;
+        self.source_cleanup_due |= task.kind.op() == TransferOp::Upload && !task.is_text_save;
         if task.state.is_active() {
             let batch = self
                 .batches
@@ -371,7 +481,8 @@ impl EngineState {
             if task.is_text_save {
                 task.state = TransferState::Cancelled;
                 task.finished_at_millis = Some(now_millis());
-                self.terminal_saves.push(task.clone());
+                self.terminal_saves
+                    .push(TextSaveResult::new(task, &slot.binding));
             }
         }
         handle

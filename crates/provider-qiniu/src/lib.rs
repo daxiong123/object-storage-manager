@@ -3,13 +3,14 @@
 //! API 核对自官方 SDK 生成代码（qiniu-apis 0.2.4）：
 //! - 列举空间：UC 服务 `GET /buckets`，V2 签名，返回 bucket 名字符串数组
 //! - 列举文件：RSF 服务 `GET /list?bucket=&marker=&limit=&prefix=&delimiter=`，
-//!   V2 签名，返回 `{marker, items[key,hash,fsize,mimeType,putTime,type,status],
-//!   commonPrefixes}`；`putTime` 单位为 100ns，这里统一换算为毫秒
+//!   V2 签名，返回 `{marker, items[key,hash,fsize,mimeType,lastModify,type,status],
+//!   commonPrefixes}`；`lastModify` 单位为 100ns，这里统一换算为毫秒
 //! - limit 合法范围 1–1000
 //!
 //! 默认端点（官方文档）：UC `https://uc.qiniuapi.com`、RSF `https://rsf.qbox.me`。
 //! 测试可用 [`QiniuProvider::with_endpoints`] 指向本地 mock。
 
+mod cdn;
 mod sign;
 
 use std::path::Path;
@@ -80,6 +81,8 @@ pub struct QiniuProvider {
     up_base: reqwest::Url,
     #[cfg(test)]
     local_http_download: bool,
+    #[cfg(feature = "test-support")]
+    local_domain_info: bool,
     /// 按桶共享进行中的 UC 查询和有效期内的上传端点。
     /// 只缓存 up 域名（本 App 用到的区域能力只有上传；下载走空间绑定域名，
     /// 删除/列举走全局 RS/RSF，均可路由）。
@@ -96,6 +99,11 @@ struct CachedUpEndpoint {
 }
 
 impl QiniuProvider {
+    /// 账号切换会淘汰客户端缓存，不能把实例地址当作凭据身份。
+    pub fn same_credentials(&self, other: &Self) -> bool {
+        self.cred == other.cred
+    }
+
     pub fn new(cred: QiniuCredential) -> Self {
         Self::with_endpoints(cred, DEFAULT_UC_ENDPOINT, DEFAULT_RSF_ENDPOINT)
             .expect("内置端点 URL 必然合法")
@@ -133,9 +141,11 @@ impl QiniuProvider {
         let rs_base = reqwest::Url::parse(rs_base)
             .map_err(|e| StorageError::InvalidInput(format!("RS 端点不合法: {e}")))?;
         let http = reqwest::Client::builder()
+            .retry(reqwest::retry::never())
             .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .use_rustls_tls()
             .build()
             .map_err(|e| StorageError::Network(format!("HTTP Client 构建失败: {e}")))?;
@@ -160,6 +170,8 @@ impl QiniuProvider {
             up_base,
             #[cfg(test)]
             local_http_download: false,
+            #[cfg(feature = "test-support")]
+            local_domain_info: false,
             region_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -211,6 +223,41 @@ impl QiniuProvider {
         "https://"
     }
 
+    /// 一次云端请求完成复制或移动，禁止强制覆盖，避免先复制再按裸键删除。
+    pub async fn copy_or_move_new(
+        &self,
+        bucket: &str,
+        from: &str,
+        to: &str,
+        remove_source: bool,
+    ) -> Result<(), StorageError> {
+        if bucket.is_empty() || from.is_empty() || to.is_empty() || from == to {
+            return Err(StorageError::InvalidInput(
+                "请指定不同的源和目标对象".into(),
+            ));
+        }
+        let action = if remove_source { "move" } else { "copy" };
+        let source = sign::encoded_entry(bucket, from);
+        let target = sign::encoded_entry(bucket, to);
+        let url = self.rs_url(&format!("{action}/{source}/{target}/force/false"))?;
+        let auth = sign::authorization_v2_for_url(&self.cred, "POST", &url);
+        let response = self
+            .http
+            .post(url)
+            .header(AUTHORIZATION, auth)
+            .header("content-length", 0)
+            .send()
+            .await
+            .map_err(|e| StorageError::Network(e.without_url().to_string()))?;
+        let response = self.check_status(response, action).await?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(StorageError::InvalidResponse(
+                "未收到七牛操作完成回执".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// 查询空间绑定的下载域名。UC `GET /v2/domains?tbl=<bucket>`，V2 签名，
     /// 响应为域名字符串数组（逐字节核对官方 qiniu-apis 0.2.4；旧版
     /// `v6/domain/list` 已废弃，勿用）。
@@ -227,13 +274,14 @@ impl QiniuProvider {
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("bucket_domains: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("bucket_domains: {}", e.without_url())))?;
         let resp = self.check_status(resp, "bucket_domains").await?;
         let text = text_or_invalid(resp, "bucket_domains").await?;
         let domains: Vec<String> = serde_json::from_str(&text).map_err(|e| {
             StorageError::InvalidResponse(format!(
-                "bucket_domains: {e}; body={}",
-                truncate(&text, 500)
+                "bucket_domains: JSON 响应无效 ({}:{})",
+                e.line(),
+                e.column()
             ))
         })?;
         Ok(domains)
@@ -356,18 +404,17 @@ impl QiniuProvider {
             sign::percent_encode_query_value(self.cred.access_key()),
             sign::percent_encode_query_value(bucket)
         )));
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| StorageError::Network(format!("bucket_region: {e}")))?;
+        let resp =
+            self.http.get(url).send().await.map_err(|e| {
+                StorageError::Network(format!("bucket_region: {}", e.without_url()))
+            })?;
         let resp = self.check_status(resp, "bucket_region").await?;
         let text = text_or_invalid(resp, "bucket_region").await?;
         let body: RegionQueryBody = serde_json::from_str(&text).map_err(|e| {
             StorageError::InvalidResponse(format!(
-                "bucket_region: {e}; body={}",
-                truncate(&text, 500)
+                "bucket_region: JSON 响应无效 ({}:{})",
+                e.line(),
+                e.column()
             ))
         })?;
         Ok(body)
@@ -485,11 +532,23 @@ fn error_message(status: u16, body: &str) -> String {
         error: String,
     }
     match serde_json::from_str::<ErrorBody>(body) {
-        Ok(response) => response.error,
+        Ok(response)
+            if matches!(
+                response.error.as_str(),
+                "bad token"
+                    | "no such bucket"
+                    | "no such file or directory"
+                    | "no such file"
+                    | "file exists"
+                    | "invalid token"
+            ) =>
+        {
+            response.error
+        }
         Err(_) if status == 403 && body.contains("403 Forbidden") => {
             "下载域名拒绝访问，通常是私有空间签名下载或域名配置不匹配".into()
         }
-        Err(_) => truncate(body, 500),
+        _ => format!("七牛请求失败（HTTP {status}）"),
     }
 }
 
@@ -512,9 +571,9 @@ async fn verify_upload_receipt(response: reqwest::Response, key: &str) -> Result
 }
 
 async fn text_or_invalid(resp: reqwest::Response, context: &str) -> Result<String, StorageError> {
-    resp.text()
-        .await
-        .map_err(|e| StorageError::Network(format!("{context}: 读取响应体失败: {e}")))
+    resp.text().await.map_err(|e| {
+        StorageError::Network(format!("{context}: 读取响应体失败: {}", e.without_url()))
+    })
 }
 
 fn with_attempted_download_hosts(error: StorageError, hosts: &[String]) -> StorageError {
@@ -593,15 +652,6 @@ impl std::fmt::Debug for QiniuProvider {
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let cut: String = s.chars().take(max).collect();
-        format!("{cut}…")
-    }
-}
-
 #[derive(Deserialize)]
 struct ListResponse {
     #[serde(default)]
@@ -620,9 +670,9 @@ struct ListItem {
     fsize: u64,
     #[serde(rename = "mimeType", default)]
     mime_type: Option<String>,
-    /// 七牛 putTime：Unix epoch 起 100ns 计数
-    #[serde(rename = "putTime")]
-    put_time_100ns: u64,
+    /// 上传时间不是修改时间，缺失修改时间时保留未知。
+    #[serde(default, rename = "lastModify")]
+    modified_100ns: Option<u64>,
 }
 
 impl StorageProvider for QiniuProvider {
@@ -639,13 +689,14 @@ impl StorageProvider for QiniuProvider {
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("list_buckets: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("list_buckets: {}", e.without_url())))?;
         let resp = self.check_status(resp, "list_buckets").await?;
         let text = text_or_invalid(resp, "list_buckets").await?;
         let names: Vec<String> = serde_json::from_str(&text).map_err(|e| {
             StorageError::InvalidResponse(format!(
-                "list_buckets: {e}; body={}",
-                truncate(&text, 500)
+                "list_buckets: JSON 响应无效 ({}:{})",
+                e.line(),
+                e.column()
             ))
         })?;
         Ok(names
@@ -698,13 +749,14 @@ impl StorageProvider for QiniuProvider {
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("list_objects: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("list_objects: {}", e.without_url())))?;
         let resp = self.check_status(resp, "list_objects").await?;
         let text = text_or_invalid(resp, "list_objects").await?;
         let parsed: ListResponse = serde_json::from_str(&text).map_err(|e| {
             StorageError::InvalidResponse(format!(
-                "list_objects: {e}; body={}",
-                truncate(&text, 500)
+                "list_objects: JSON 响应无效 ({}:{})",
+                e.line(),
+                e.column()
             ))
         })?;
 
@@ -718,7 +770,7 @@ impl StorageProvider for QiniuProvider {
                     mime_type: item.mime_type,
                     etag: item.hash,
                     // 100ns → 毫秒
-                    put_time_millis: (item.put_time_100ns / 10_000) as i64,
+                    put_time_millis: (item.modified_100ns.unwrap_or_default() / 10_000) as i64,
                 })
             })
             .collect();
@@ -882,7 +934,7 @@ impl StorageProvider for QiniuProvider {
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("delete_object: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("delete_object: {}", e.without_url())))?;
         let _resp = self.check_status(resp, "delete_object").await?;
         Ok(())
     }
@@ -997,6 +1049,53 @@ mod tests {
         let cred = QiniuCredential::new("test-ak", "test-sk").unwrap();
         let base = format!("http://{addr}");
         QiniuProvider::with_all_endpoints(cred, &base, &base, &base, &base).unwrap()
+    }
+
+    #[test]
+    fn private_download_uses_exact_path_and_bound_host() {
+        let provider = test_provider("127.0.0.1:9".parse().unwrap());
+        let link = provider
+            .private_url("cdn.example.org", "/猫 +%2F//a?#", 900)
+            .unwrap();
+        assert!(link.starts_with("https://cdn.example.org//%E7%8C%AB%20%2B%252F//a%3F%23?e="));
+        let (signed, token) = link.split_once("&token=").unwrap();
+        assert_eq!(token, sign::sign_token(&provider.cred, signed.as_bytes()));
+        for host in [
+            "http://cdn.example.org",
+            "cdn.example.org/a",
+            "cdn.example.org:8080",
+            "x.clouddn.com",
+        ] {
+            assert!(provider.private_url(host, "x", 900).is_err(), "{host}");
+        }
+        assert!(
+            !error_message(403, r#"{"error":"https://cdn.example.org?k=hidden"}"#)
+                .contains("hidden")
+        );
+    }
+
+    #[test]
+    fn metadata_request_signs_stat_without_downloading_content() {
+        let (addr, captured) = spawn_mock(200, r#"{"fsize":23,"putTime":1000000}"#);
+        let data = tokio()
+            .block_on(test_provider(addr).stat_object("b1", "docs/a +?#"))
+            .unwrap();
+        assert_eq!(data["fsize"], 23);
+        let request = captured.lock().unwrap().take().unwrap();
+        assert_eq!(
+            request.request_line,
+            format!(
+                "GET /stat/{} HTTP/1.1",
+                sign::encoded_entry("b1", "docs/a +?#")
+            )
+        );
+        assert!(
+            request
+                .header("Authorization")
+                .unwrap()
+                .starts_with("Qiniu ")
+        );
+        assert!(request.body.is_empty());
     }
 
     #[test]
@@ -1147,7 +1246,7 @@ mod tests {
     fn list_objects_request_encoding_signing_and_parsing() {
         let (addr, captured) = spawn_mock(
             200,
-            r#"{"marker":"m2","items":[{"key":"photos/a.jpg","hash":"FrUEPCjaNnQ2fBlHnHuoBQfMgJZf","fsize":123,"mimeType":"image/jpeg","putTime":15910878169036950,"type":0,"status":0}],"commonPrefixes":["photos/2024/"]}"#,
+            r#"{"marker":"m2","items":[{"key":"photos/a.jpg","hash":"FrUEPCjaNnQ2fBlHnHuoBQfMgJZf","fsize":123,"mimeType":"image/jpeg","putTime":15900000000000000,"lastModify":15910878169036950,"type":0,"status":0}],"commonPrefixes":["photos/2024/"]}"#,
         );
         let provider = test_provider(addr);
         let request = ListObjectsRequest {
@@ -1184,7 +1283,7 @@ mod tests {
             Some(sign::authorization_v2(&cred, &expected_sign_data).as_str())
         );
 
-        // 响应解析：对象 + 公共前缀 + putTime 换算（100ns → ms）
+        // 响应解析：对象 + 公共前缀 + lastModify 换算（100ns → ms）
         assert_eq!(page.entries.len(), 2);
         match &page.entries[0] {
             ListingEntry::Object(o) => {

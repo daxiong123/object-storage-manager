@@ -252,15 +252,22 @@ impl StagedDownload {
         if let Some(cb) = &progress {
             cb(0, len);
         }
-        while let Some(bytes) = response
+        let mut traffic = super::bandwidth::Traffic::current();
+        while let Some(mut bytes) = response
             .chunk()
             .await
             .map_err(|e| StorageError::Network(format!("接收下载数据中断：{}", e.without_url())))?
         {
-            file.write_all(&bytes).await.map_err(io_error)?;
-            total += bytes.len() as u64;
-            if let Some(cb) = &progress {
-                cb(total, len);
+            while !bytes.is_empty() {
+                let n = match &mut traffic {
+                    Some(budget) => budget.acquire(bytes.len()).await.map_err(io_error)?,
+                    None => bytes.len(),
+                };
+                file.write_all(&bytes.split_to(n)).await.map_err(io_error)?;
+                total += n as u64;
+                if let Some(cb) = &progress {
+                    cb(total, len);
+                }
             }
         }
         file.flush().await.map_err(io_error)?;

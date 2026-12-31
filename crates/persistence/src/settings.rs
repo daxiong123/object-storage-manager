@@ -1,7 +1,7 @@
 //! 应用设置（settings.json，`~/Library/Application Support/Stratum/`）。
 //!
 //! 这里只持久化界面偏好与数值配置，禁止保存 Secret。
-//! 读写是整体快照（serde_json pretty），设置项极少（个位数），无并发写
+//! 读写是整体快照（serde_json pretty），设置项较少，无并发写
 //! 竞争面：UI 单点（SettingsModal 保存按钮）。
 
 use std::path::PathBuf;
@@ -53,6 +53,8 @@ pub enum SettingsField {
     CodeFontSize,
     TransferConcurrency,
     MaxUploadSize,
+    UploadLimit,
+    DownloadLimit,
     DefaultDownloadDir,
 }
 
@@ -102,6 +104,15 @@ pub struct Settings {
     /// 上传文件大小上限（MB）。0 = 不限制；上限见 `MAX_UPLOAD_SIZE_MB_CEILING`。
     #[serde(default = "default_max_upload_size_mb")]
     pub max_upload_size_mb: u64,
+    /// 是否在菜单栏显示传输状态。默认关闭。
+    #[serde(default)]
+    pub show_transfer_status: bool,
+    /// 上传总限速（KiB/s）。0 = 不限速；上限见 `Settings::TRANSFER_LIMIT_KIB_MAX`。
+    #[serde(default)]
+    pub upload_limit_kib: u32,
+    /// 下载总限速（KiB/s）。0 = 不限速；上限见 `Settings::TRANSFER_LIMIT_KIB_MAX`。
+    #[serde(default)]
+    pub download_limit_kib: u32,
     /// 传输通知偏好：关闭 / 仅异常 / 完成和异常。默认关闭。
     #[serde(default)]
     pub transfer_notifications: TransferNotifications,
@@ -123,6 +134,9 @@ impl Default for Settings {
             transfer_concurrency: TRANSFER_CONCURRENCY_DEFAULT,
             default_download_dir: None,
             max_upload_size_mb: MAX_UPLOAD_SIZE_MB_DEFAULT,
+            show_transfer_status: false,
+            upload_limit_kib: 0,
+            download_limit_kib: 0,
             transfer_notifications: TransferNotifications::Off,
             notification_offer_dismissed: false,
         }
@@ -130,6 +144,9 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 每个方向的总限速上限，单位为 KiB/s。0 表示不限速。
+    pub const TRANSFER_LIMIT_KIB_MAX: u32 = 1024 * 1024;
+
     /// 从 `~/Library/Application Support/Stratum/settings.json` 读取；
     /// 文件不存在 = 默认值（首次启动），损坏 = 显式报错（Fail Fast，不静默重置）。
     pub fn load() -> Result<Self, PersistenceError> {
@@ -244,6 +261,24 @@ impl Settings {
                 format!("上传大小上限不能超过 {MAX_UPLOAD_SIZE_MB_CEILING} MB（必须小于 5 GB）"),
             ));
         }
+        if self.upload_limit_kib > Settings::TRANSFER_LIMIT_KIB_MAX {
+            return Err((
+                SettingsField::UploadLimit,
+                format!(
+                    "上传总限速不能超过 1024 MiB/s（{} KiB/s）",
+                    Self::TRANSFER_LIMIT_KIB_MAX
+                ),
+            ));
+        }
+        if self.download_limit_kib > Settings::TRANSFER_LIMIT_KIB_MAX {
+            return Err((
+                SettingsField::DownloadLimit,
+                format!(
+                    "下载总限速不能超过 1024 MiB/s（{} KiB/s）",
+                    Self::TRANSFER_LIMIT_KIB_MAX
+                ),
+            ));
+        }
         Ok(())
     }
 
@@ -303,6 +338,9 @@ mod tests {
             transfer_concurrency: 4,
             default_download_dir: Some(dir.clone()),
             max_upload_size_mb: 2048,
+            show_transfer_status: true,
+            upload_limit_kib: 4096,
+            download_limit_kib: 512,
             transfer_notifications: TransferNotifications::Problems,
             notification_offer_dismissed: true,
         };
@@ -318,6 +356,9 @@ mod tests {
         assert_eq!(loaded.transfer_concurrency, 4);
         assert_eq!(loaded.default_download_dir.as_deref(), Some(dir.as_path()));
         assert_eq!(loaded.max_upload_size_mb, 2048);
+        assert!(loaded.show_transfer_status);
+        assert_eq!(loaded.upload_limit_kib, 4096);
+        assert_eq!(loaded.download_limit_kib, 512);
         assert_eq!(
             loaded.transfer_notifications,
             TransferNotifications::Problems
@@ -407,6 +448,9 @@ mod tests {
         assert_eq!(loaded.transfer_concurrency, TRANSFER_CONCURRENCY_DEFAULT);
         assert_eq!(loaded.default_download_dir, None);
         assert_eq!(loaded.max_upload_size_mb, MAX_UPLOAD_SIZE_MB_DEFAULT);
+        assert!(!loaded.show_transfer_status);
+        assert_eq!(loaded.upload_limit_kib, 0);
+        assert_eq!(loaded.download_limit_kib, 0);
         assert_eq!(loaded.transfer_notifications, TransferNotifications::Off);
         assert!(!loaded.notification_offer_dismissed);
         std::fs::remove_dir_all(dir).unwrap();
@@ -500,6 +544,107 @@ mod tests {
         assert!(s.validate().is_err(), "5 GB 本身必须被拒绝");
         s.max_upload_size_mb = u64::MAX;
         assert!(s.validate().is_err());
+        // 传输总限速：0 = 不限速，1024 MiB/s（1048576 KiB/s）为上限，越界必须报错。
+        s.max_upload_size_mb = MAX_UPLOAD_SIZE_MB_DEFAULT;
+        s.upload_limit_kib = 0;
+        s.download_limit_kib = 0;
+        assert!(s.validate_fields().is_ok());
+        s.upload_limit_kib = Settings::TRANSFER_LIMIT_KIB_MAX;
+        s.download_limit_kib = Settings::TRANSFER_LIMIT_KIB_MAX;
+        assert!(s.validate_fields().is_ok());
+        s.upload_limit_kib = Settings::TRANSFER_LIMIT_KIB_MAX + 1;
+        assert_eq!(
+            s.validate_fields().unwrap_err().0,
+            SettingsField::UploadLimit
+        );
+        s.upload_limit_kib = u32::MAX;
+        assert_eq!(
+            s.validate_fields().unwrap_err().0,
+            SettingsField::UploadLimit
+        );
+        s.upload_limit_kib = 0;
+        s.download_limit_kib = Settings::TRANSFER_LIMIT_KIB_MAX + 1;
+        assert_eq!(
+            s.validate_fields().unwrap_err().0,
+            SettingsField::DownloadLimit
+        );
+        s.download_limit_kib = u32::MAX;
+        assert_eq!(
+            s.validate_fields().unwrap_err().0,
+            SettingsField::DownloadLimit
+        );
+        s.download_limit_kib = 0;
+    }
+
+    #[test]
+    fn transfer_status_and_limits_default_to_off_and_zero() {
+        let settings = Settings::default();
+        assert!(!settings.show_transfer_status);
+        assert_eq!(settings.upload_limit_kib, 0);
+        assert_eq!(settings.download_limit_kib, 0);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["show_transfer_status"], false);
+        assert_eq!(json["upload_limit_kib"], 0);
+        assert_eq!(json["download_limit_kib"], 0);
+        assert!(settings.validate_fields().is_ok());
+    }
+
+    #[test]
+    fn transfer_limits_round_trip_and_reject_out_of_range_on_load() {
+        let dir = std::env::temp_dir().join(format!(
+            "cloudstorage-settings-limits-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (upload, download) in [
+            (0, 0),
+            (1, 1),
+            (1536, 1024),
+            (
+                Settings::TRANSFER_LIMIT_KIB_MAX,
+                Settings::TRANSFER_LIMIT_KIB_MAX,
+            ),
+        ] {
+            let settings = Settings {
+                show_transfer_status: true,
+                upload_limit_kib: upload,
+                download_limit_kib: download,
+                ..Settings::default()
+            };
+            settings.save_at(path.clone()).unwrap();
+            let loaded = Settings::load_at(path.clone()).unwrap();
+            assert!(loaded.show_transfer_status);
+            assert_eq!(loaded.upload_limit_kib, upload);
+            assert_eq!(loaded.download_limit_kib, download);
+        }
+        let mut settings = Settings {
+            upload_limit_kib: Settings::TRANSFER_LIMIT_KIB_MAX + 1,
+            ..Settings::default()
+        };
+        settings.save_at(path.clone()).unwrap();
+        assert!(
+            matches!(
+                Settings::load_at(path.clone()),
+                Err(PersistenceError::SettingsParse { .. })
+            ),
+            "超限上传限速读盘时必须显式报错"
+        );
+        settings.upload_limit_kib = 0;
+        settings.download_limit_kib = Settings::TRANSFER_LIMIT_KIB_MAX + 1;
+        settings.save_at(path.clone()).unwrap();
+        assert!(
+            matches!(
+                Settings::load_at(path.clone()),
+                Err(PersistenceError::SettingsParse { .. })
+            ),
+            "超限下载限速读盘时必须显式报错"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// 「最大设置不超过 5 GB 且不含 5 GB」这条边界要可证伪：

@@ -39,8 +39,8 @@ Secret 仅允许持久化到 Keychain，严禁进入 SQLite、设置、日志、
 
 ## 7. 界面约束
 
-界面设计优先遵循 Apple HIG 的 macOS 指导。按[设计总纲](design.md#设计依据与优先级)查对应分册，偏离时记录原因和验证方法。先更新条款，再同步[组件稿](docs/design/components.html)与实现。写 UI 前查 [GPUI 笔记](docs/notes/gpui-api-notes.md)。
-统一标题栏，侧栏与内容区保持两列。传输入口只放右上角。系统场景优先 SF Symbols，GPUI 自绘图标统一用 Lucide。单击选择、双击打开。各入口共用 Action，支持键盘和辅助功能。
+界面设计以视觉对齐为最高优先级，并遵循 Apple HIG 的 macOS 指导。按[设计总纲](design.md#设计依据与优先级)查对应分册，偏离时记录原因和验证方法。先更新条款，再同步[组件稿](docs/design/components.html)与实现。写 UI 前查 [GPUI 笔记](docs/notes/gpui-api-notes.md)。
+统一标题栏，侧栏与内容区保持两列。窗口内常驻传输入口只放右上角。系统菜单栏可选显示传输状态。系统场景优先 SF Symbols，GPUI 自绘图标统一用 Lucide。单击选择、双击打开。各入口共用 Action，支持键盘和辅助功能。
 
 ## 8. 性能
 

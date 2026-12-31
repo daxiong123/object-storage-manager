@@ -128,13 +128,14 @@ impl WorkspaceView {
                         && !this.transfer_panel.more
                         && this.transfer_panel.read_visible(&this.transfers)
                     {
+                        this.sync_status(cx);
                         cx.notify();
                     }
                 });
             });
         }
         let viewport = window.viewport_size();
-        let width = px(424.).min(viewport.width - px(24.));
+        let width = tokens::layout(424.).min(viewport.width - px(24.));
         let height = px(492.).min(viewport.height - px(66.));
         let panel = &self.transfer_panel;
         let problems = panel.problems_only;
@@ -151,9 +152,14 @@ impl WorkspaceView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(tokens::text(14.))
+                    .text_size(tokens::title())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("传输"),
+                    .map(|el| {
+                        let text = "传输";
+                        #[cfg(test)]
+                        let el = crate::workspace::test_ui::observe(el, text);
+                        el.child(text)
+                    }),
             )
             .child(
                 h_flex()
@@ -200,6 +206,7 @@ impl WorkspaceView {
                     ),
             );
         let mut card = v_flex()
+            .debug_selector(|| "transfer-card".into())
             .absolute()
             .top(px(48.))
             .right(px(12.))
@@ -218,6 +225,60 @@ impl WorkspaceView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(header);
+        if panel.activity.active > 0
+            || self.settings.upload_limit_kib > 0
+            || self.settings.download_limit_kib > 0
+        {
+            let [up, down] = panel.rate_text(&self.transfers, std::time::Instant::now());
+            let line = |label: String, kib: u32| {
+                let limit = if kib == 0 {
+                    "不限速".to_owned()
+                } else if kib.is_multiple_of(1024) {
+                    format!("上限 {} MiB/s", kib / 1024)
+                } else {
+                    format!("上限 {kib} KiB/s")
+                };
+                h_flex()
+                    .gap(tokens::gap_compact())
+                    .w_full()
+                    .items_center()
+                    .child(div().min_w_0().flex_1().child(label))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(c.muted_foreground)
+                            .child(limit),
+                    )
+            };
+            card = card.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .flex_shrink_0()
+                    .px(tokens::pad_list_x())
+                    .py(tokens::pad_ctrl_sm())
+                    .gap(tokens::gap_item())
+                    .bg(c.surface_inset)
+                    .border_b_1()
+                    .border_color(c.border)
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(tokens::text(11.))
+                            .gap(tokens::gap_micro())
+                            .child(line(up, self.settings.upload_limit_kib))
+                            .child(line(down, self.settings.download_limit_kib)),
+                    )
+                    .child(
+                        ui::btn_ghost_sm(cx, "transfer-bandwidth", "限速…")
+                            .accessibility_label("设置上传与下载总限速")
+                            .on_click(
+                                cx.listener(|this, _, w, cx| this.open_bandwidth_settings(w, cx)),
+                            ),
+                    ),
+            );
+        }
         if let Some(message) = panel
             .restore_error
             .clone()
@@ -367,6 +428,8 @@ impl WorkspaceView {
                 if this.transfer_panel.more {
                     this.transfer_panel.more = false;
                     cx.notify();
+                } else if this.transfer_panel.upload_menu.take().is_some() {
+                    cx.notify();
                 } else {
                     this.dismiss_transfers(window, cx);
                 }
@@ -410,7 +473,7 @@ impl WorkspaceView {
                     ui::btn_ghost_sm(cx, "resume-all", "继续全部")
                         .w_full()
                         .justify_start()
-                        .disabled(panel.activity.paused == 0)
+                        .disabled(panel.activity.paused == panel.activity.confirm)
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.handle_resume_all_transfers(&ResumeAllTransfers, w, cx)
                         })),
@@ -652,12 +715,19 @@ impl WorkspaceView {
         let id = task.id;
         let is_problem = problem(task);
         let color = state_color(task.state, c);
-        let state = if task.committing {
+        let state = if task.needs_name_confirmation {
+            "待确认名称"
+        } else if task.committing {
             if op == TransferOp::Upload {
                 "等待云端确认"
             } else {
                 "正在保存"
             }
+        } else if task.state == TransferState::Queued
+            && self.transfer_panel.status.running.len()
+                >= self.settings.transfer_concurrency as usize
+        {
+            "等待并发空位"
         } else if task.state == TransferState::Waiting {
             "等待网络"
         } else {
@@ -672,6 +742,7 @@ impl WorkspaceView {
             .to_string();
         let mut block = v_flex()
             .id(("transfer-row", id.0))
+            .debug_selector(move || format!("transfer-item-{}", id.0))
             .w_full()
             .pl(if nested {
                 px(36.)
@@ -716,17 +787,35 @@ impl WorkspaceView {
                             .child(label),
                     ),
             )
-            .child(div().text_color(color).flex_shrink_0().child(state));
+            .child(ui::status_dot_label(theme, color, state).flex_shrink_0());
         if task.state.is_active() && !task.committing {
             let paused = task.state == TransferState::Paused;
+            let confirm = task.needs_name_confirmation;
             row = row
                 .child(
                     ui::btn_ghost_sm(
                         cx,
                         ("pause-transfer", id.0),
-                        if paused { "继续" } else { "暂停" },
+                        if confirm {
+                            "确认名称…"
+                        } else if paused {
+                            "继续"
+                        } else {
+                            "暂停"
+                        },
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if confirm {
+                            if let Some(task) = this
+                                .transfers
+                                .iter()
+                                .find(|task| task.id == id && task.needs_name_confirmation)
+                                .cloned()
+                            {
+                                this.confirm_screenshot_retry(&task, window, cx);
+                            }
+                            return;
+                        }
                         if paused {
                             this.engine.resume(id);
                         } else {
@@ -746,7 +835,7 @@ impl WorkspaceView {
                         this.consume_transfers(cx);
                     })),
                 );
-        } else if model::may_resubmit(task) {
+        } else if model::may_resubmit(&self.services, task) {
             let task = task.clone();
             row = row.child(
                 ui::btn_secondary_sm(cx, ("resubmit-upload", id.0), "重新上传…")
@@ -813,6 +902,28 @@ impl WorkspaceView {
             );
         }
         block = block.child(row);
+        let indent = tokens::text(15.) + tokens::gap_item();
+        if task.state == TransferState::Completed && task.uploaded.is_some() {
+            block = block.child(
+                div()
+                    .ml(indent)
+                    .child(self.upload_success_actions(task, cx)),
+            );
+        }
+        if task.state == TransferState::Running && !task.committing {
+            block = block.child(
+                div()
+                    .ml(indent)
+                    .text_color(c.muted_foreground)
+                    .text_size(tokens::text(11.))
+                    .map(|el| {
+                        let text = status::task_rate(task, std::time::Instant::now());
+                        #[cfg(test)]
+                        let el = crate::workspace::test_ui::observe(el, &text);
+                        el.child(text)
+                    }),
+            );
+        }
         if task.state.is_active()
             && let Some(total) = task.bytes_total
             && total > 0
@@ -820,7 +931,7 @@ impl WorkspaceView {
             let ratio = task.bytes_done.min(total) as f32 / total as f32;
             block = block.child(
                 div()
-                    .ml(tokens::pad_stage())
+                    .ml(indent)
                     .h(px(3.))
                     .rounded_full()
                     .bg(c.surface_inset)
@@ -836,7 +947,7 @@ impl WorkspaceView {
         if let Some(hint) = restart_hint(task) {
             block = block.child(
                 div()
-                    .ml(tokens::pad_stage())
+                    .ml(indent)
                     .text_color(c.muted_foreground)
                     .text_size(tokens::text(11.))
                     .child(hint),
@@ -846,7 +957,7 @@ impl WorkspaceView {
             let (text, request_id) = split_request_id(error);
             block = block.child(
                 v_flex()
-                    .ml(tokens::pad_stage())
+                    .ml(indent)
                     .pl(tokens::pad_ctrl_sm())
                     .border_l_2()
                     .border_color(if task.state == TransferState::Skipped {
@@ -858,12 +969,21 @@ impl WorkspaceView {
                     .text_color(color)
                     .gap(tokens::gap_micro())
                     .when(!text.is_empty(), |el| el.child(text.to_string()))
+                    .when(
+                        task.source_issue && model::is_screenshot_upload(&self.services, task),
+                        |el| el.child("截图副本不可用，请重新粘贴原图。"),
+                    )
                     .when_some(request_id, |el, id| {
                         el.child(
                             div()
-                                .font_family("Menlo")
+                                .font_family(theme.mono_font_family.clone())
                                 .text_size(tokens::text(11.))
-                                .child(id.to_string()),
+                                .map(|el| {
+                                    let text = id.to_string();
+                                    #[cfg(test)]
+                                    let el = crate::workspace::test_ui::observe(el, &text);
+                                    el.child(text)
+                                }),
                         )
                     }),
             );

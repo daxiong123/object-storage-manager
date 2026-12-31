@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 object-storage-core = { workspace = true }
 object-storage-domain = { workspace = true }
@@ -16,6 +19,8 @@ base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+
+chrono.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true }

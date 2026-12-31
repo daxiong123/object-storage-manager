@@ -13,6 +13,7 @@ fn account() -> Account {
 
 fn uploaded(key: &str) -> UploadedObject {
     UploadedObject {
+        task_id: object_storage_transfer::TransferId(1),
         account: UploadAccount::from(&account()),
         bucket: "bucket".into(),
         region: Some("test-zone".into()),

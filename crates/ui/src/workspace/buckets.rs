@@ -16,7 +16,18 @@ impl WorkspaceView {
     /// 把节点缓存镜像到活动账号字段（切换活动账号时调用）。
     fn sync_active_from_node(&mut self, account_id: &str) {
         if let Some(node) = self.account_nodes.get(account_id) {
+            let direct = self.selected_bucket.as_deref().and_then(|name| {
+                self.buckets
+                    .iter()
+                    .find(|bucket| bucket.name == name)
+                    .cloned()
+            });
             self.buckets = node.buckets.clone();
+            if let Some(bucket) = direct
+                && !self.buckets.iter().any(|item| item.name == bucket.name)
+            {
+                self.buckets.push(bucket);
+            }
             self.buckets_state = node.state.clone();
         }
     }

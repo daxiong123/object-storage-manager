@@ -395,10 +395,9 @@ impl WorkspaceView {
             _ => ("正在检查更新", format!("Stratum v{APP_VERSION}")),
         };
         let mut card = overlay::surface(theme)
+            .debug_selector(|| "release-dialog-card".into())
             .w_full()
             .max_w(px(496.))
-            .min_h_0()
-            .max_h(window.viewport_size().height - px(48.))
             .overflow_hidden()
             .child(
                 h_flex()

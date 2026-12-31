@@ -6,7 +6,14 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test-support = ["object-storage-qiniu/test-support"]
+
 [dependencies]
+roxmltree = "0.21"
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png","jpeg","tiff"] }
+chrono.workspace = true
 libc = "0.2"
 object-storage-transfer.workspace = true
 object-storage-domain = { workspace = true }

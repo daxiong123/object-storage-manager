@@ -42,7 +42,7 @@ type HmacSha1 = Hmac<Sha1>;
 #[derive(Clone, PartialEq, Eq)]
 pub struct TencentCredential {
     secret_id: String,
-    secret_key: String,
+    pub(crate) secret_key: String,
 }
 
 impl TencentCredential {

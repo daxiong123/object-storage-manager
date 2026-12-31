@@ -36,6 +36,18 @@ actions!(
         PreviewObject,
         // 复制选中对象的签名下载链接：菜单 / 命令面板
         CopyObjectUrl,
+        CopyOtherLink,
+        CopyObjectKey,
+        RefreshCdn,
+        CopyMarkdown,
+        ObjectDetails,
+        LocateObject,
+        ShareDomains,
+        AddFavorite,
+        CdnHistory,
+        AdvancedSearch,
+        PasteScreenshot,
+        DismissSharing,
         // 保存文本编辑并覆盖上传：⌘S（Workspace 上下文）
         SaveTextObject,
         SaveSettings,
@@ -131,6 +143,14 @@ actions!(cloud_storage, [Undo, Redo, Cut, Copy, Paste, SelectAll]);
 /// 注册全局快捷键。
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("cmd-i", ObjectDetails, Some("Workspace && !Input")),
+        KeyBinding::new(
+            "cmd-v",
+            PasteScreenshot,
+            Some("ObjectBrowser && !Input && !ObjectPreview && !Renaming && !ObjectFilter"),
+        ),
+        KeyBinding::new("escape", DismissSharing, Some("Sharing")),
+        KeyBinding::new("cmd-.", DismissSharing, Some("Sharing")),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         // ⌘⌥S 切换侧栏。

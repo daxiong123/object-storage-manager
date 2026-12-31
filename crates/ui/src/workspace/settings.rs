@@ -38,17 +38,59 @@ impl SettingsSection {
 }
 
 impl WorkspaceView {
+    pub(super) fn open_bandwidth_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_window.last_section = Some(SettingsSection::Transfer);
+        if let (Some(handle), Some(form)) =
+            (self.settings_window.handle, self.settings_modal.clone())
+            && let Err(error) = handle.update(cx, |_, w, cx| {
+                form.update(cx, |form, cx| {
+                    form.switch_section(SettingsSection::Transfer, w, cx)
+                });
+            })
+        {
+            self.settings_window_error(format!("无法切换到限速设置：{error}"), cx);
+            return;
+        }
+        self.handle_open_settings(&OpenSettings, window, cx);
+    }
+
     pub(super) fn handle_open_settings(
         &mut self,
         _: &OpenSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.exit_busy || self.pending_prompt.is_some() || self.settings_window.opening {
+        if self.pending_prompt.is_some() {
+            return;
+        }
+        self.open_settings_window(window, cx, false);
+    }
+
+    pub(super) fn open_settings_from_status_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings_window(window, cx, true);
+    }
+
+    fn open_settings_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        from_status_menu: bool,
+    ) {
+        if self.exit_busy || self.settings_window.opening {
             return;
         }
         if let Some(handle) = self.settings_window.handle {
-            if let Err(error) = handle.update(cx, |_, w, _| w.activate_window()) {
+            if let Err(error) = handle.update(cx, |_, w, cx| {
+                if from_status_menu {
+                    activate_status_menu_settings(w, cx);
+                } else {
+                    w.activate_window();
+                }
+            }) {
                 self.settings_window_error(format!("无法激活设置窗口：{error}"), cx);
             }
             return;
@@ -57,7 +99,8 @@ impl WorkspaceView {
             self.settings_window_error("正在保存通知偏好，请稍后打开设置。".into(), cx);
             return;
         }
-        if self.transfers_expanded {
+        // 系统菜单栏只打开独立设置窗口，主窗的确认层与焦点保持原样。
+        if self.transfers_expanded && !from_status_menu {
             self.dismiss_transfers(window, cx);
         }
         let section = self
@@ -100,6 +143,12 @@ impl WorkspaceView {
                     .detach();
                 this.settings_window.handle = Some(handle);
                 this.settings_modal = Some(form);
+                if from_status_menu
+                    && let Err(error) =
+                        handle.update(cx, |_, w, cx| activate_status_menu_settings(w, cx))
+                {
+                    this.settings_window_error(format!("无法激活设置窗口：{error}"), cx);
+                }
                 this.sync_notice_settings(cx);
                 this.sync_notification_foreground(main, cx);
                 this.refresh_notification_permission(false, cx);
@@ -218,6 +267,11 @@ impl WorkspaceView {
                 self.refresh_notification_permission(true, cx);
             }
             crate::theme::apply_settings(&self.settings, Some(window), cx);
+            self.engine.set_bandwidth(
+                self.settings.upload_limit_kib,
+                self.settings.download_limit_kib,
+            );
+            self.configure_status_item(window, cx);
             self.engine
                 .set_max_parallel(self.settings.transfer_concurrency as usize);
             if changed
@@ -234,6 +288,19 @@ impl WorkspaceView {
         }
         self.sync_notification_foreground(window, cx);
     }
+}
+
+fn activate_status_menu_settings(window: &Window, cx: &App) {
+    // 原生窗口激活在前台队列执行。先把设置窗口置前，再激活应用，
+    // 避免在设置尚未置前时把主窗带到前台。
+    window.activate_window();
+    window
+        .spawn(cx, async move |cx| {
+            if let Err(error) = cx.update(|_, cx| cx.activate(true)) {
+                eprintln!("[设置] 无法切换到设置窗口：{error}");
+            }
+        })
+        .detach();
 }
 
 #[allow(unexpected_cfgs)] // objc 0.2 的 msg_send! 内部检查已废弃的 cargo-clippy feature。
@@ -338,6 +405,92 @@ mod tests {
         });
         assert_eq!(choice.try_recv().unwrap(), None);
         main.update(|w, _| w.activate_window());
+        main.simulate_keystrokes("escape");
+        main.run_until_parked();
+        assert_eq!(choice.try_recv().unwrap(), Some(0));
+    }
+
+    #[gpui::test]
+    fn status_menu_settings_opens_and_reuses_window_without_resolving_prompt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use object_storage_macos::status::Command;
+
+        let (view, main) = main_workspace(cx);
+        let mut choice = main.update(|w, app| {
+            view.update(app, |v, cx| {
+                v.settings.show_transfer_status = true;
+                v.prompt_sheet(
+                    w,
+                    cx,
+                    "test-confirmation",
+                    PromptTone::Warning,
+                    Icon::new(IconName::TriangleAlert),
+                    "确认操作？",
+                    "可稍后回到工作区处理。",
+                    None,
+                    vec![PromptButtonSpec::new("取消", PromptButtonStyle::Ghost)],
+                    0,
+                )
+            })
+        });
+        main.run_until_parked();
+        assert_eq!(main.cx.update(|app| app.windows().len()), 1);
+        let initial_focus = main.update(|window, app| window.focused(app));
+        assert!(initial_focus.is_some());
+        main.deactivate_window();
+        main.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.handle_status_item_command(Command::Settings, window, cx);
+                v.handle_status_item_command(Command::Settings, window, cx);
+            });
+        });
+        main.run_until_parked();
+        let (handle, form) = view.read_with(main, |v, app| {
+            let handle = v.settings_window.handle.expect("应打开独立设置窗口");
+            assert_eq!(app.active_window(), Some(handle.into()));
+            assert_eq!(app.windows().len(), 2);
+            assert!(v.pending_prompt.is_some());
+            (handle, v.settings_modal.clone().unwrap())
+        });
+        assert_eq!(choice.try_recv().unwrap(), None);
+
+        let mut prefs = gpui::VisualTestContext::from_window(handle.into(), &main.cx);
+        prefs.update(|window, app| {
+            form.update(app, |f, cx| {
+                f.switch_section(SettingsSection::Appearance, window, cx)
+            });
+        });
+        #[cfg(debug_assertions)]
+        {
+            prefs.run_until_parked();
+            let dark = prefs.debug_bounds("appearance-dark").unwrap();
+            prefs.simulate_click(dark.center(), gpui::Modifiers::default());
+            prefs.run_until_parked();
+            assert!(form.read_with(&prefs, |f, app| f.has_changes(app)));
+        }
+        prefs.deactivate_window();
+        main.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.handle_status_item_command(Command::Settings, window, cx);
+            });
+        });
+        main.run_until_parked();
+        view.read_with(main, |v, app| {
+            assert_eq!(app.active_window(), Some(handle.into()));
+            assert_eq!(app.windows().len(), 2);
+            assert_eq!(v.settings_modal.as_ref(), Some(&form));
+            assert_eq!(form.read(app).section(), SettingsSection::Appearance);
+            #[cfg(debug_assertions)]
+            assert!(form.read(app).has_changes(app));
+            assert!(v.pending_prompt.is_some());
+        });
+        assert_eq!(choice.try_recv().unwrap(), None);
+        assert_eq!(
+            main.update(|window, app| window.focused(app)),
+            initial_focus
+        );
+        main.update(|window, _| window.activate_window());
         main.simulate_keystrokes("escape");
         main.run_until_parked();
         assert_eq!(choice.try_recv().unwrap(), Some(0));

@@ -607,10 +607,12 @@ async fn progress_updates_coalesce_but_do_not_mask_queue_or_commit_changes() {
     assert_eq!(engine.take_snapshot().len(), 2);
     b.progress.report(10, Some(100));
     b.progress.report(24, Some(100));
-    assert_eq!(engine.snapshot()[1].bytes_done, 24);
+    let snapshot = engine.snapshot();
+    assert_eq!(snapshot[1].bytes_done, 24);
     assert_eq!(
         engine.take_progress(),
         Some(vec![ProgressUpdate {
+            speed: snapshot[1].speed,
             id: ids[1],
             done: 24,
             total: Some(100)
@@ -895,6 +897,7 @@ async fn uploaded_objects_survive_coalescing_and_clear_without_replaying_stale_a
     assert_eq!(
         e.drain_uploaded_objects(),
         vec![UploadedObject {
+            task_id: ids[0],
             account: UploadAccount::from(&account),
             bucket: "b".into(),
             region: Some("example".into()),
@@ -957,4 +960,179 @@ async fn uploaded_objects_for_removed_account_exclude_pending_and_inflight_commi
     let events = e.drain_uploaded_objects();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].account.id, "other");
+}
+
+#[tokio::test]
+async fn pending_screenshot_name_holds_source_but_no_slot_or_reusable_authority() {
+    let (engine, rx) = queued(1);
+    let id = engine.enqueue_batch(vec![item("doc/screen.png")]).unwrap()[0];
+    let other = engine.enqueue_batch(vec![item("other")]).unwrap()[0];
+    let original = rx.try_recv().unwrap();
+    original.progress.require_name_confirmation().unwrap();
+    assert!(engine.snapshot()[0].needs_name_confirmation);
+    assert!(!engine.resume(id));
+    assert_eq!(engine.resume_paused(), 0);
+    assert_eq!(rx.try_recv().unwrap().key, "other");
+    assert!(engine.referenced_upload_paths().contains(&original.dest));
+    assert!(engine.cancel(other));
+    let confirm = |name: &str| engine.confirm_upload_name(id, "doc/screen.png", name.to_string());
+    assert!(confirm("doc/screen.png").is_err());
+    assert!(confirm("other/screen-1.png").is_err());
+    assert!(confirm("doc/screen-1.png").is_ok());
+    assert!(confirm("doc/screen-2.png").is_err());
+    let next = rx.try_recv().unwrap();
+    assert_eq!(next.key, "doc/screen-1.png");
+    assert!(next.name_confirmed);
+    assert!(original.progress.begin_io().is_err());
+    engine.suspend_all();
+    engine.resume_all();
+    let retry = rx.try_recv().unwrap();
+    assert!(!retry.name_confirmed);
+    retry.progress.require_name_confirmation().unwrap();
+    assert!(engine.checkpoints().unwrap()[0].paused);
+    assert!(engine.cancel(id));
+    assert!(engine.referenced_upload_paths().is_empty());
+}
+
+#[tokio::test]
+async fn only_confirmed_conflicts_renumber_and_keep_the_final_identity() {
+    let (engine, rx) = queued(1);
+    let id = engine
+        .enqueue_batch(vec![item("doc/x.png").confirmed_name()])
+        .unwrap()[0];
+    let a = rx.try_recv().unwrap();
+    assert!(a.name_confirmed);
+    a.progress.begin_io().unwrap();
+    a.progress.begin_upload_commit().unwrap();
+    a.progress.reject_occupied_screenshot_name().unwrap();
+    complete(&a, Err("duplicate".into()));
+    let b = rx.try_recv().unwrap();
+    assert!(!b.name_confirmed);
+    assert_eq!(b.key, "doc/x (1).png");
+    assert_eq!(engine.snapshot()[0].display_name, "x (1).png");
+    assert!(a.progress.reject_occupied_screenshot_name().is_err());
+    assert_eq!(a.dest, b.dest);
+    assert!(!engine.take_source_cleanup_due());
+    complete(&b, Ok(5));
+    let event = &engine.drain_uploaded_objects()[0];
+    assert_eq!(event.task_id, id);
+    assert_eq!(event.key, b.key);
+    assert!(engine.take_source_cleanup_due());
+    assert!(!engine.take_source_cleanup_due());
+    assert!(engine.referenced_upload_paths().is_empty());
+}
+
+#[tokio::test]
+async fn third_occupied_name_requires_user_action_even_across_restart() {
+    let (engine, rx) = queued(1);
+    engine.enqueue_batch(vec![item("x.png")]).unwrap();
+    for key in ["x.png", "x (1).png"] {
+        let r = rx.try_recv().unwrap();
+        assert_eq!(r.key, key);
+        r.progress.reject_occupied_screenshot_name().unwrap();
+    }
+    engine.hold_for_exit();
+    let (fresh, rx) = queued(1);
+    fresh.restore(
+        fresh
+            .prepare_restore(engine.checkpoints().unwrap())
+            .unwrap(),
+    );
+    let last = rx.try_recv().unwrap();
+    assert_eq!(last.key, "x (2).png");
+    last.progress.reject_occupied_screenshot_name().unwrap();
+    assert!(rx.try_recv().is_err());
+    fresh.hold_for_exit();
+    let (again, rx) = queued(1);
+    again.restore(again.prepare_restore(fresh.checkpoints().unwrap()).unwrap());
+    assert!(rx.try_recv().is_err());
+    let task = &again.snapshot()[0];
+    assert!(task.needs_name_confirmation);
+    assert!(!again.resume(task.id));
+    again
+        .confirm_upload_name(task.id, "x (2).png", "different.png".into())
+        .unwrap();
+    assert_eq!(rx.try_recv().unwrap().key, "different.png");
+}
+
+#[tokio::test]
+async fn hidden_commit_releases_source_only_after_settlement() {
+    let (engine, rx) = queued(1);
+    engine.enqueue_batch(vec![item("x.png")]).unwrap();
+    let r = rx.try_recv().unwrap();
+    r.progress.begin_io().unwrap();
+    r.progress.begin_upload_commit().unwrap();
+    engine.remove_account("a");
+    assert!(engine.referenced_upload_paths().contains(&r.dest));
+    assert!(r.progress.reject_occupied_screenshot_name().is_err());
+    complete(&r, Err("no ack".into()));
+    assert!(rx.try_recv().is_err());
+    assert!(engine.referenced_upload_paths().is_empty());
+    assert!(engine.take_source_cleanup_due());
+    assert!(engine.drain_uploaded_objects().is_empty());
+}
+
+#[tokio::test]
+async fn renumbering_never_races_a_text_save() {
+    let (engine, rx) = queued(2);
+    let id = engine.enqueue_batch(vec![item("x.png")]).unwrap()[0];
+    engine
+        .enqueue_batch(vec![item("x (1).png").text_save()])
+        .unwrap();
+    let request = rx.try_recv().unwrap();
+    let save = rx.try_recv().unwrap();
+    assert!(save.is_text_save);
+    request.progress.reject_occupied_screenshot_name().unwrap();
+    assert!(rx.try_recv().is_err());
+    assert!(engine.snapshot()[0].needs_name_confirmation);
+    assert!(
+        engine
+            .confirm_upload_name(id, "x.png", "x (1).png".into())
+            .is_err()
+    );
+    complete(&save, Ok(4));
+    assert!(
+        engine
+            .confirm_upload_name(id, "x.png", "x (1).png".into())
+            .is_ok()
+    );
+    assert_eq!(rx.try_recv().unwrap().key, "x (1).png");
+}
+
+#[tokio::test]
+async fn name_recheck_binds_region_and_rejects_a_replaced_account() {
+    let (engine, rx) = queued(1);
+    let mut account = Account {
+        id: "a".into(),
+        name: "sample".into(),
+        provider: object_storage_domain::ProviderKind::Tencent,
+        access_key: "first".into(),
+        created_at_millis: 1,
+    };
+    let id = engine
+        .enqueue_batch(vec![item("x.png").for_account(&account)])
+        .unwrap()[0];
+    let request = rx.try_recv().unwrap();
+    request.progress.validate_region(Some("region-x")).unwrap();
+    request.progress.require_name_confirmation().unwrap();
+    assert_eq!(
+        engine
+            .pending_upload_region(id, &account, "x.png")
+            .unwrap()
+            .as_deref(),
+        Some("region-x")
+    );
+    assert!(
+        engine
+            .pending_upload_region(id, &account, "renamed.png")
+            .is_err()
+    );
+    account.access_key = "different".into();
+    assert!(engine.pending_upload_region(id, &account, "x.png").is_err());
+    assert!(
+        engine
+            .confirm_upload_name(id, "x.png", format!("{}.png", "x".repeat(1024)))
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
 }

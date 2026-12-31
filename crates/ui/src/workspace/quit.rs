@@ -111,6 +111,9 @@ impl WorkspaceView {
         if self.transfers.iter().any(|task| task.committing) {
             return Some("正在确认传输的最终结果，请稍后重试。");
         }
+        if self.purge_submitting() {
+            return Some("正在等待 CDN 刷新回执，请在返回结果或超时后退出。");
+        }
         if self.uploading
             || self.upload_scans > 0
             || self.downloading
@@ -157,6 +160,24 @@ impl WorkspaceView {
         self.consume_transfers(cx);
         if let Some(message) = self.exit_blocker(cx) {
             self.show_exit_error(message.to_string(), window, cx);
+            return;
+        }
+        if self.purge_tracked() && !self.sharing.quit_reminded {
+            let rx=self.prompt_sheet(window,cx,"cdn-exit",PromptTone::Warning,Icon::new(IconName::TriangleAlert),
+                "退出后将不再跟踪 CDN 刷新","请先保存可用的任务编号。退出不会取消云端刷新，重启后请在控制台核对，避免重复消耗配额。",None,
+                vec![PromptButtonSpec::new("取消",PromptButtonStyle::Primary),PromptButtonSpec::new("继续退出",PromptButtonStyle::Outline)],0);
+            cx.spawn_in(window, async move |this, cx| {
+                if let Ok(1) = rx.await
+                    && let Err(e) = this.update_in(cx, |v, w, cx| {
+                        v.sharing.quit_reminded = true;
+                        v.handle_quit(&Quit, w, cx);
+                        v.sharing.quit_reminded = false;
+                    })
+                {
+                    eprintln!("[cdn] event=exit_dialog_error {e}")
+                }
+            })
+            .detach();
             return;
         }
         if let Some(drafts) = self.exit_drafts(cx) {
@@ -362,6 +383,7 @@ impl WorkspaceView {
             self.show_exit_error(reason, window, cx);
             return;
         }
+        self.cancel_pending_copy();
         self.exit_busy = true;
         let previous_focus = window.focused(cx);
         window.blur(cx);
@@ -375,15 +397,28 @@ impl WorkspaceView {
             }
             let result = cx
                 .background_executor()
-                .spawn(async move { finish_exit(&services, &engine, action) })
+                .spawn(async move {
+                    finish_exit(&services, &engine, action)?;
+                    Ok(services.clean_screenshots(&engine, true))
+                })
                 .await;
             match result {
-                Ok(()) => cx
-                    .update(|_, app| {
+                Ok(cleanup) => {
+                    // 队列保存或放弃已经提交，不能把清理失败误作队列失败并重新启动任务。
+                    if let Err(reason)=cleanup {
+                        eprintln!("[screenshot] event=exit_cleanup_failed retry=after_restore");
+                        let message=format!("部分本机私有图片可能仍然保留。下次启动时会先核对队列，再尝试清理。{reason}");
+                        let answer=cx.update(|w,cx|{
+                            w.activate_window();
+                            w.prompt(gpui::PromptLevel::Warning,"截图副本清理未完成",Some(&message),&[gpui::PromptButton::ok("知道了，退出")],cx)
+                        }).expect("主窗口应在退出完成前保持有效");
+                        if answer.await.is_err(){eprintln!("[screenshot] event=cleanup_warning_dismissed");}
+                    }
+                    cx.update(|_, app| {
                         object_storage_macos::termination::approve_once();
                         app.quit()
-                    })
-                    .expect("主窗口应在退出完成前保持有效"),
+                    }).expect("主窗口应在退出完成前保持有效")
+                },
                 Err(error) => {
                     if let Err(err) = this.update_in(cx, |this, w, cx| {
                         this.exit_busy = false;
@@ -437,6 +472,9 @@ impl WorkspaceView {
         }
         if self.transfers_expanded {
             self.dismiss_transfers(window, cx);
+        }
+        if self.sharing.open() {
+            self.close_share(window, cx)
         }
         // orderOut 保留唯一的 WorkspaceView、任务订阅、网络监视器和会话草稿。
         // 窗口通过 Dock 或通知调用 makeKeyAndOrderFront 恢复。

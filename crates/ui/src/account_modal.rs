@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, Size, Theme, button::Button,
@@ -688,6 +689,7 @@ impl Render for AccountModal {
         };
 
         let card = overlay::surface(&theme)
+            .debug_selector(|| "account-modal-card".into())
             // 编辑弹层使用 popover 面，与主背景分层。
             .bg(theme.popover)
             .key_context("AccountModal")
@@ -753,6 +755,10 @@ impl Render for AccountModal {
             card.child(ui::modal_header(&theme, title, close))
                 .child(
                     ui::modal_body()
+                        .id("account-modal-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .gap(tokens::gap_group())
                         .child(self.render_provider_picker(&theme, cx))
                         .child(self.render_field(

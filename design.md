@@ -1,12 +1,14 @@
 # Stratum 设计规范
 
-Stratum 是面向 macOS 14+ 的对象存储工作台。界面设计以 Apple 人机界面指南（HIG）为首要依据，沿用 Mac 用户熟悉的文件操作习惯。
+Stratum 是面向 macOS 14+ 的对象存储工作台。界面设计遵循 Apple 人机界面指南（HIG），沿用 Mac 用户熟悉的文件操作习惯。
+
+> **铁律：视觉对齐优先级最高。** 所有界面设计、实现与验收均以视觉对齐为第一优先级。文字看基线，图标与控件看视觉中心，标题、表头、列表和表单看共同边界与列线。几何居中与视觉居中冲突时，以人眼感知为准。默认、悬停、选中、加载和错误状态切换时，同一位置的元素不得跳动。窄窗口、放大字号及深浅外观下均须复核。
 
 ## 0. 使用方式
 
 ### 设计依据与优先级
 
-1. 先查 [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/) 和 [Designing for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos)。具体控件优先看适用系统版本的 macOS 专项说明，再看通用建议。视觉样例查 [Apple Design Resources](https://developer.apple.com/design/resources/)。
+1. 先落实本页的视觉对齐铁律，再查 [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/) 和 [Designing for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos)。具体控件优先看适用系统版本的 macOS 专项说明，再看通用建议。视觉样例查 [Apple Design Resources](https://developer.apple.com/design/resources/)。
 2. 指南留有选择时，文件操作参考 Finder，偏好组织参考系统设置，图片操作参考预览。
 3. Stratum 分册补充对象存储场景。按下表查[视觉基础](docs/design/foundations.md)、[通用组件](docs/design/controls.md)或[页面交互](docs/design/screens.md)。
 4. Zed、ChatGPT、Linear 等仅供探索视觉与效率体验，不作为验收标准。
@@ -19,7 +21,7 @@ Stratum 是面向 macOS 14+ 的对象存储工作台。界面设计以 Apple 人
 
 ## 1. 设计原则
 
-- **让文件成为主角。** 侧栏贯通窗口，与内容区形成两列。窗口导航放在标题栏，对象操作紧邻列表。传输入口只在右上角出现。
+- **让文件成为主角。** 侧栏贯通窗口，与内容区形成两列。窗口导航放在标题栏，对象操作紧邻列表。窗口内常驻传输入口只在右上角出现，系统菜单栏可选显示摘要。
 - **尊重用户的系统设置。** 优先采用系统语义色、字体、强调色和辅助功能偏好。状态配文字或图形，错误就地显示并允许换行。
 - **交互保持稳定。** 文件单击选择、双击打开，Space 预览。浮层收起时恢复焦点，同一窗口尺寸下切换预览保持视口稳定。
 - **操作方式等价。** 菜单、快捷键、工具栏和命令面板对同一动作使用相同的目标和校验规则。鼠标和手势操作提供键盘路径，关键状态可由 VoiceOver 读出。

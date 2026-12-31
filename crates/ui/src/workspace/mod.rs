@@ -76,12 +76,15 @@ use crate::ui::overlay;
 // 固有方法随类型可见，import 它只会得到一条 unused_imports。
 
 mod accounts;
+mod advanced_search;
 mod app_menus;
 mod buckets;
 mod code_format;
 mod copy_move;
 mod delete;
+mod details;
 mod download;
+mod favorites;
 mod folder;
 mod format;
 mod menus;
@@ -91,10 +94,13 @@ mod palette;
 mod preview;
 mod prompt;
 mod quit;
+mod remote_navigation;
 mod rename;
 pub use rename::inline_rename_field;
 mod selection;
 mod settings;
+mod sharing;
+use self::sharing::{ShareAction, Sharing};
 mod sidebar;
 mod sort;
 mod titlebar;
@@ -102,6 +108,8 @@ mod transfers;
 mod update;
 mod upload;
 
+#[cfg(test)]
+pub(crate) mod test_ui;
 #[cfg(test)]
 mod tests;
 
@@ -158,14 +166,6 @@ pub(super) struct DownloadMessage {
     text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CopyObjectUrlRequest {
-    account_id: String,
-    bucket: String,
-    key: String,
-    ttl_secs: u64,
-}
-
 /// 侧栏手风琴树里单个账号节点的展开/懒加载缓存（按 `account_id` 独立维护）。
 ///
 /// 支持多账号同时展开；`state == Idle && loaded` 表示 buckets 已取回。
@@ -199,6 +199,12 @@ pub(super) enum PreviewKind {
 pub(super) enum ObjectMenuItem {
     Details,
     CopyUrl,
+    OtherLink,
+    CopyKey,
+    Markdown,
+    Purge,
+    Locate,
+    Favorite,
     Download,
     Rename,
     CopyTo,
@@ -209,6 +215,9 @@ pub(super) enum ObjectMenuItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopMoreMenuItem {
     CreateFolder,
+    Favorite,
+    ShareDomains,
+    CdnHistory,
     CopyTo,
     MoveTo,
     Delete,
@@ -223,6 +232,9 @@ pub(super) enum CopyMoveMode {
 pub(super) struct CopyMoveState {
     mode: CopyMoveMode,
     source_keys: Vec<String>,
+    owner: Account,
+    space: Bucket,
+    sources: HashMap<String, CloudObject>,
     target_prefix: String,
     filter: Entity<InputState>,
     entries: Vec<ListingEntry>,
@@ -231,6 +243,7 @@ pub(super) struct CopyMoveState {
 
 pub struct WorkspaceView {
     focus_handle: FocusHandle,
+    object_list_active: bool,
     /// 无输入框弹层（预览/详情/关于）的焦点句柄：打开时聚焦，Esc 经
     /// context "Overlay" 沿焦点链派发到弹层的 UnifiedDismiss handler，
     /// 关闭后归还 Workspace 根。
@@ -323,6 +336,16 @@ pub struct WorkspaceView {
     /// 对象列表的虚拟滚动句柄（`uniform_list` 绑定；键盘导航用它把选中行滚进视野）。
     object_list_scroll: UniformListScrollHandle,
     upload_sync: objects::upload_sync::UploadSync,
+    browse_generation: u64,
+    failed_location: Option<remote_navigation::RemoteLocation>,
+    advanced_search: Option<advanced_search::AdvancedSearch>,
+    search_form: Option<advanced_search::SearchForm>,
+    favorites: favorites::Favorites,
+    search_restore_selection: Option<(
+        indexmap::IndexSet<String>,
+        Option<String>,
+        UniformListScrollHandle,
+    )>,
     /// 每页条数（底栏右下角选择器；默认 `OBJECTS_PAGE_LIMIT`）。
     page_limit: u32,
     /// 「每页条数」菜单是否展开，以及触发点的窗口坐标。
@@ -413,15 +436,17 @@ pub struct WorkspaceView {
     exit_busy: bool,
     /// 当前是否显示对象详情弹层。
     details_overlay_open: bool,
+    details: details::DetailsState,
     /// 当前是否显示「关于」弹层（独立于设置模态）。
     /// 删除确认 sheet 已弹出（gpui 禁止重入 prompt）
     delete_prompt_open: bool,
     /// 文本保存覆盖确认 sheet 已弹出
     save_prompt_open: bool,
     /// 正在生成并复制签名链接
-    copying_url: bool,
+    sharing: Sharing,
     /// 新建目录弹窗输入。
     create_folder_input: Option<Entity<InputState>>,
+    create_folder_target: Option<folder::FolderTarget>,
     create_folder_error: Option<String>,
     /// 新建目录上传占位对象中。
     creating_folder: bool,
@@ -525,12 +550,19 @@ impl Render for WorkspaceView {
             .size_full()
             .min_h_0()
             .key_context(
-                if self.pending_prompt.is_some()
+                if self.sharing.open()
+                    || self.advanced_search_overlay_open()
+                    || self.pending_prompt.is_some()
                     || self.transfers_expanded
                     || self.release.open()
                     || self.exit_busy
                 {
                     "PromptRoot"
+                } else if self.object_list_active
+                    && self.selected_bucket.is_some()
+                    && !self.any_overlay_open()
+                {
+                    "Workspace ObjectBrowser"
                 } else {
                     "Workspace"
                 },
@@ -558,7 +590,11 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::handle_minimize_window))
             .on_action(cx.listener(Self::handle_zoom_window))
             .when(
-                !self.exit_busy && !self.release.open() && self.pending_prompt.is_none(),
+                !self.sharing.open()
+                    && !self.advanced_search_overlay_open()
+                    && !self.exit_busy
+                    && !self.release.open()
+                    && self.pending_prompt.is_none(),
                 |root| {
                     root.on_action(cx.listener(Self::handle_open_command_palette))
                         .on_action(cx.listener(Self::handle_open_transfer_drawer))
@@ -568,6 +604,8 @@ impl Render for WorkspaceView {
             )
             .when(
                 !self.exit_busy
+                    && !self.sharing.open()
+                    && !self.advanced_search_overlay_open()
                     && !self.transfers_expanded
                     && !self.release.open()
                     && self.pending_prompt.is_none(),
@@ -585,6 +623,77 @@ impl Render for WorkspaceView {
                         .on_action(cx.listener(Self::handle_upload_folder))
                         .on_action(cx.listener(Self::handle_refresh))
                         .on_action(cx.listener(Self::handle_delete_object))
+                        .on_action(
+                            cx.listener(|this, _: &crate::actions::CopyOtherLink, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.share_selected(ShareAction::Other, w, cx)
+                                }
+                            }),
+                        )
+                        .on_action(
+                            cx.listener(|this, _: &crate::actions::CopyObjectKey, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.share_selected(ShareAction::Key, w, cx)
+                                }
+                            }),
+                        )
+                        .on_action(cx.listener(|this, _: &crate::actions::RefreshCdn, w, cx| {
+                            if !this.any_overlay_open() {
+                                this.share_selected(ShareAction::Purge, w, cx)
+                            }
+                        }))
+                        .on_action(
+                            cx.listener(|this, _: &crate::actions::CopyMarkdown, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.share_selected(ShareAction::Markdown, w, cx)
+                                }
+                            }),
+                        )
+                        .on_action(
+                            cx.listener(|this, _: &crate::actions::ObjectDetails, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.open_details_overlay(w, cx)
+                                }
+                            }),
+                        )
+                        .on_action(
+                            cx.listener(|this, _: &crate::actions::LocateObject, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.locate_selected_remote_object(w, cx)
+                                }
+                            }),
+                        )
+                        .on_action(
+                            cx.listener(|this, _: &crate::actions::ShareDomains, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.manage_share_domains(w, cx)
+                                }
+                            }),
+                        )
+                        .on_action(cx.listener(|this, _: &crate::actions::AddFavorite, w, cx| {
+                            if !this.any_overlay_open() {
+                                this.add_current_favorite(w, cx)
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &crate::actions::CdnHistory, w, cx| {
+                            if !this.any_overlay_open() {
+                                this.open_cdn_history(w, cx)
+                            }
+                        }))
+                        .on_action(cx.listener(
+                            |this, _: &crate::actions::AdvancedSearch, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.open_advanced_search(w, cx)
+                                }
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &crate::actions::PasteScreenshot, w, cx| {
+                                if !this.any_overlay_open() {
+                                    this.paste_screenshot(w, cx)
+                                }
+                            },
+                        ))
                         .on_action(cx.listener(Self::handle_copy_object_url))
                         .on_action(cx.listener(Self::handle_save_text_object))
                         .on_action(cx.listener(Self::handle_format_code))
@@ -620,10 +729,10 @@ impl Render for WorkspaceView {
         if let Some(modal) = self.account_modal.clone() {
             root = root.child(self.render_account_modal_overlay(&modal, &theme, cx));
         }
-        if self.details_overlay_open {
+        if self.details_overlay_open && !self.sharing.open() {
             root = root.child(self.render_details_overlay(&theme, cx));
         }
-        if self.preview_overlay_open {
+        if self.preview_overlay_open && !self.sharing.open() {
             // 焦点在弹层元素挂载后设置（mouse_down 里设置会被同一点击覆盖）
             if self.preview_needs_focus {
                 self.preview_needs_focus = false;
@@ -644,6 +753,12 @@ impl Render for WorkspaceView {
             root = root.child(self.render_release(&theme, window, cx));
         } else if self.release.installed && !self.any_overlay_open() {
             root = root.child(self.render_installed_notice(&theme, cx));
+        }
+        if self.advanced_search_overlay_open() {
+            root = root.child(self.render_advanced_search_overlay(&theme, cx));
+        }
+        if self.sharing.open() {
+            root = root.child(self.render_sharing(&theme, cx));
         }
         if self.pending_prompt.is_some() {
             root = root.child(self.render_prompt_overlay(&theme, cx));
@@ -716,7 +831,7 @@ impl WorkspaceView {
             Arc::new(move |request: TransferRequest| {
                 let services = Arc::clone(&services);
                 Box::pin(async move {
-                    let (_, provider) = services
+                    let (account, provider) = services
                         .build_transfer_provider(&request)
                         .await
                         .map_err(|e| e.to_string())?;
@@ -764,20 +879,7 @@ impl WorkspaceView {
                                     }),
                                 )
                                 .await
-                                .map_err(|e| {
-                                    if matches!(e, object_storage_core::StorageError::Io(_)) {
-                                        request.progress.mark_upload_source_issue();
-                                    } else if !request.is_text_save
-                                        && matches!(
-                                            e,
-                                            object_storage_core::StorageError::Network(_)
-                                                | object_storage_core::StorageError::RateLimited(_)
-                                        )
-                                    {
-                                        request.progress.mark_retryable();
-                                    }
-                                    e.to_string()
-                                });
+                                .map_err(|e| services.record_upload_error(account.provider, &request, e));
                             if result.is_err() || started.elapsed().as_secs() >= 1 {
                                 eprintln!(
                                     "[transfer] event=upload_finished attempt={:?} ok={} elapsed_ms={}",
@@ -798,6 +900,8 @@ impl WorkspaceView {
             settings.transfer_concurrency as usize,
         ));
 
+        engine.set_bandwidth(settings.upload_limit_kib, settings.download_limit_kib);
+
         // GPUI 的测试调度器只能在测试线程上被唤醒，真实的系统回调在其他线程运行。
         if !cfg!(test) {
             Self::install_transfer_monitors(&engine);
@@ -805,6 +909,7 @@ impl WorkspaceView {
 
         let mut this = Self {
             focus_handle: cx.focus_handle(),
+            object_list_active: true,
             overlay_focus: cx.focus_handle(),
             prompt_focus: cx.focus_handle(),
             pending_prompt: None,
@@ -842,6 +947,12 @@ impl WorkspaceView {
             display_order: Vec::new(),
             object_list_scroll: UniformListScrollHandle::new(),
             upload_sync: Default::default(),
+            browse_generation: 0,
+            failed_location: None,
+            advanced_search: None,
+            search_form: None,
+            favorites: Default::default(),
+            search_restore_selection: None,
             page_limit: OBJECTS_PAGE_LIMIT,
             page_limit_menu_open: false,
             page_limit_menu_at: None,
@@ -882,10 +993,12 @@ impl WorkspaceView {
             transfer_panel: TransferPanelState::new(cx.focus_handle()),
             exit_busy: false,
             details_overlay_open: false,
+            details: Default::default(),
             delete_prompt_open: false,
             save_prompt_open: false,
-            copying_url: false,
+            sharing: Sharing::new(cx.focus_handle()),
             create_folder_input: None,
+            create_folder_target: None,
             create_folder_error: None,
             creating_folder: false,
             copy_move: None,
@@ -998,7 +1111,9 @@ impl WorkspaceView {
 
     /// 是否有任何会接管焦点的弹层/面板还开着（菜单不算：菜单不抢焦点）。
     pub(super) fn any_overlay_open(&self) -> bool {
-        self.transfers_expanded
+        self.sharing.open()
+            || self.advanced_search_overlay_open()
+            || self.transfers_expanded
             || self.release.open()
             || self.exit_busy
             || self.preview_overlay_open

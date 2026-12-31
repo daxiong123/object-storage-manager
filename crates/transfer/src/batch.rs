@@ -95,6 +95,8 @@ pub struct TransferItem {
     pub(crate) retry_sources: Vec<String>,
     pub(crate) restored: bool,
     pub(crate) paused: bool,
+    pub(crate) name_confirmed: bool,
+    pub(crate) name_conflict: Option<NameConflict>,
     pub(crate) interrupted: Option<InterruptedProgress>,
     pub(crate) enqueued_at_millis: u64,
     pub(crate) binding: Binding,
@@ -111,12 +113,20 @@ impl TransferItem {
             retry_of: None,
             retry_sources: Vec::new(),
             paused: false,
+            name_confirmed: false,
+            name_conflict: None,
             interrupted: None,
             restored: false,
             enqueued_at_millis: now_millis(),
             binding: Binding::default(),
         }
     }
+    /// 用户已明确接受此上传名称的风险，许可只用于首次派发。
+    pub fn confirmed_name(mut self) -> Self {
+        self.name_confirmed = true;
+        self
+    }
+
     pub fn skipped(mut self, reason: impl Into<String>) -> Self {
         self.skipped = Some(reason.into());
         self
@@ -209,6 +219,14 @@ pub struct InterruptedProgress {
     pub total: Option<u64>,
 }
 
+/// 只保存重名处理进度，不保存用户的一次性写入许可。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum NameConflict {
+    First,
+    Second,
+    AwaitingConfirmation,
+}
+
 /// 持久化白名单，不保存 runner、单次替换许可、URL、原始错误、通知正文。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -222,12 +240,18 @@ pub struct TransferCheckpoint {
     pub(crate) retry_successes: usize,
     binding: Binding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name_conflict: Option<NameConflict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) interrupted: Option<InterruptedProgress>,
     directory: Option<PathBuf>,
     parent: Option<DownloadIdentity>,
 }
 
 impl TransferCheckpoint {
+    pub fn has_name_conflict(&self) -> bool {
+        self.name_conflict.is_some()
+    }
+
     pub fn legacy(batch_id: String) -> Self {
         Self {
             batch_id,
@@ -238,6 +262,7 @@ impl TransferCheckpoint {
             retry_sources: Vec::new(),
             retry_successes: 0,
             binding: Binding::default(),
+            name_conflict: None,
             interrupted: None,
             directory: None,
             parent: None,
@@ -253,6 +278,7 @@ impl TransferCheckpoint {
             retry_sources: slot.retry_sources.clone(),
             retry_successes: batch.summary.retry_successes,
             binding: slot.binding.clone(),
+            name_conflict: slot.name_conflict,
             interrupted: slot.task.interrupted,
             directory: slot.task.download_plan.directory.clone(),
             parent: slot.task.download_plan.parent.clone(),
@@ -274,6 +300,7 @@ impl RestoreItem {
         let cp = self.checkpoint;
         item.restored = true;
         item.paused = self.paused;
+        item.name_conflict = cp.name_conflict;
         item.interrupted = cp.interrupted;
         item.enqueued_at_millis = self.enqueued_at_millis;
         item.binding = cp.binding;

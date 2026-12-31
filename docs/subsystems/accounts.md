@@ -51,3 +51,9 @@ cargo test -p object-storage-ui --lib workspace::settings
 ```
 
 核对旧库重开后仍能读到原账号、回滚失败能看到原因、仅改显示名保留选择、取消设置不落盘。真实 Keychain 的隔离要求见[工程标准](../code-standards.md)。
+
+## 分享与目录偏好
+
+[分享偏好](../../crates/persistence/src/sharing.rs)只保存账号、空间和已选访问方式及主机。首次使用时创建 SQLite 表。账号改名保留选择，删除或更换身份时清除，已绑定域名再次使用前仍需核验。签名地址、剪贴板原文和刷新回执不进此表。[目录收藏](../../crates/persistence/src/favorites.rs)单独按账号、桶与原始前缀存储，身份变化时停用旧位置。
+
+菜单栏开关、上传总限速和下载总限速随本机设置保存。旧配置缺少字段时，菜单栏默认关闭，两方向均不限速。设置保存成功后才更新状态项和限速额度，细节见[传输与生命周期](transfers.md)。

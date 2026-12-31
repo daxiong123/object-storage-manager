@@ -211,6 +211,7 @@ impl AccountService {
             || access_key != current.access_key
             || new_secret.is_some();
         if credentials_changed {
+            self.repo.clear_share_preferences(id)?;
             // 即使后续回滚失败，下一次操作也必须读取当前生效的凭据。
             self.invalidate_identity(id);
         }
@@ -218,7 +219,10 @@ impl AccountService {
         if let Some(secret) = new_secret {
             let previous = self.keychain.load(id)?;
             self.keychain.save(id, secret)?;
-            match self.repo.update(&updated) {
+            match self
+                .repo
+                .update_with_credential_change(&updated, credentials_changed)
+            {
                 Ok(true) => {}
                 Ok(false) => {
                     let rollback = self.restore_secret(id, previous);
@@ -242,7 +246,10 @@ impl AccountService {
                     return Err(sqlite.into());
                 }
             }
-        } else if !self.repo.update(&updated)? {
+        } else if !self
+            .repo
+            .update_with_credential_change(&updated, credentials_changed)?
+        {
             return Err(AccountError::NotFound(id.to_string()));
         }
 

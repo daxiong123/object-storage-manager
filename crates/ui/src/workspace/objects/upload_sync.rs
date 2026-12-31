@@ -1,7 +1,7 @@
 //! 上传完成后只合并受影响的行。后台列举使用独立游标，不改变用户的翻页请求。
 use super::*;
 use object_storage_app::UploadListing;
-use object_storage_transfer::{UploadAccount, UploadedObject};
+use object_storage_transfer::{TextSaveResult, UploadAccount, UploadedObject};
 use std::{collections::BTreeSet, time::Duration};
 
 #[cfg(test)]
@@ -108,11 +108,20 @@ impl WorkspaceView {
             .map(UploadAccount::from)
     }
 
-    pub(in crate::workspace) fn observe_uploads(
+    pub(in crate::workspace) fn observe_transfer_writes(
         &mut self,
-        events: Vec<UploadedObject>,
+        uploads: Vec<UploadedObject>,
+        saves: &[TextSaveResult],
         cx: &mut Context<Self>,
     ) {
+        if self.advanced_search.is_some() {
+            self.observe_search_writes(&uploads, saves, cx);
+        } else {
+            self.observe_uploads(uploads, cx);
+        }
+    }
+
+    fn observe_uploads(&mut self, events: Vec<UploadedObject>, cx: &mut Context<Self>) {
         if events.is_empty() {
             return;
         }

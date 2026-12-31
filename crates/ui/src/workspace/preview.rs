@@ -312,32 +312,6 @@ pub(super) fn sanitize_remote_error(error: &str) -> String {
     }
 }
 
-pub(super) fn copy_object_url_request(
-    account_id: Option<&str>,
-    bucket: Option<&str>,
-    object: Option<&CloudObject>,
-    ttl_secs: u64,
-) -> Result<CopyObjectUrlRequest, DownloadMessage> {
-    let Some(object) = object else {
-        return Err(DownloadMessage {
-            is_error: true,
-            text: "请先选中一个对象再复制链接".into(),
-        });
-    };
-    let (Some(account_id), Some(bucket)) = (account_id, bucket) else {
-        return Err(DownloadMessage {
-            is_error: true,
-            text: "请先选择账号和 Bucket 再复制链接".into(),
-        });
-    };
-    Ok(CopyObjectUrlRequest {
-        account_id: account_id.to_string(),
-        bucket: bucket.to_string(),
-        key: object.key.clone(),
-        ttl_secs,
-    })
-}
-
 impl WorkspaceView {
     pub(super) fn start_object_preview(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self
@@ -736,6 +710,7 @@ impl WorkspaceView {
             return;
         };
         let text = editor.read(cx).value().to_string();
+        self.cancel_pending_copy();
         match object_storage_macos::copy_to_clipboard(&text) {
             Ok(()) => {
                 self.preview_copied = true;
@@ -766,97 +741,13 @@ impl WorkspaceView {
         }
     }
 
-    /// 缩放步进（50%–200%，步长 ±25%：100 → 125 → 150 → 175 → 200 / 75 → 50）。
-    pub(super) fn copy_object_url(&mut self, cx: &mut Context<Self>) {
-        if self.palette.is_some() || self.account_modal.is_some() {
-            return;
-        }
-        if self.copying_url {
-            return;
-        }
-        let request = match copy_object_url_request(
-            self.selected_account_id.as_deref(),
-            self.selected_bucket.as_deref(),
-            self.selected_cloud_object(),
-            self.settings.signed_url_ttl_secs,
-        ) {
-            Ok(request) => request,
-            Err(message) => {
-                self.download_message = Some(message);
-                cx.notify();
-                return;
-            }
-        };
-        let clear_secs = self.settings.clipboard_clear_secs;
-        self.copying_url = true;
-        self.download_message = None;
-        cx.notify();
-        let services = Arc::clone(&self.services);
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    services.signed_get_url(
-                        &request.account_id,
-                        &request.bucket,
-                        &request.key,
-                        request.ttl_secs,
-                    )
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.copying_url = false;
-                match result {
-                    Ok(url) => match object_storage_macos::copy_to_clipboard(&url) {
-                        Ok(()) => {
-                            let clear_note = if clear_secs > 0 {
-                                format!("（{clear_secs} 秒后自动从剪贴板清除）")
-                            } else {
-                                String::new()
-                            };
-                            this.download_message = Some(DownloadMessage {
-                                is_error: false,
-                                text: format!("已复制签名链接{clear_note}"),
-                            });
-                            if clear_secs > 0 {
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(std::time::Duration::from_secs(clear_secs));
-                                    if let Err(error) =
-                                        object_storage_macos::clear_clipboard_if_equals(&url)
-                                    {
-                                        eprintln!("[clipboard] 自动清除失败：{error}");
-                                    }
-                                });
-                            }
-                        }
-                        Err(error) => {
-                            this.download_message = Some(DownloadMessage {
-                                is_error: true,
-                                text: format!("写入剪贴板失败：{error}"),
-                            });
-                        }
-                    },
-                    Err(error) => {
-                        this.download_message = Some(DownloadMessage {
-                            is_error: true,
-                            text: format!("复制链接失败：{error}"),
-                        });
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     pub(super) fn handle_copy_object_url(
         &mut self,
         _: &CopyObjectUrl,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.copy_object_url(cx);
+        self.share_selected(ShareAction::Copy, window, cx)
     }
 
     pub(super) fn handle_save_text_object(
@@ -1319,8 +1210,8 @@ impl WorkspaceView {
             Self::preview_fallback(theme, &title, desc, can_open_system, cx)
         };
 
-        // ---- Footer：左 Key，右动作（文本：下载 Ghost + 复制链接 Ghost + 保存并上传 Primary；
-        //      图片 / 兜底：复制链接 Ghost + 下载 Secondary） ----
+        // ---- Footer：左 Key，右动作（文本：下载 + 复制链接 + 复制其他链接… + 保存并上传；
+        //      图片 / 兜底：复制链接 + 复制其他链接… + 下载） ----
         let mut footer = h_flex()
             .w_full()
             .items_center()
@@ -1329,6 +1220,7 @@ impl WorkspaceView {
             .py(px(12.))
             .border_t_1()
             .border_color(c.border)
+            .debug_selector(|| "preview-footer".into())
             .child(
                 div()
                     .flex_1()
@@ -1339,10 +1231,15 @@ impl WorkspaceView {
                     .text_color(c.muted_foreground)
                     .child(object.key.clone()),
             );
+        let other_link = ui::btn_ghost_sm(cx, "preview-overlay-other-url", "复制其他链接…")
+            .debug_selector(|| "preview-overlay-other-url".into())
+            .disabled(self.sharing.open())
+            .on_click(cx.listener(|this, _, w, cx| this.share_selected(ShareAction::Other, w, cx)));
         if self.text_editor.is_some() {
             footer = footer
                 .child(
                     ui::btn_ghost_sm(cx, "preview-overlay-download", "下载")
+                        .debug_selector(|| "preview-overlay-download".into())
                         .disabled(self.downloading)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_object_download(window, cx)
@@ -1350,11 +1247,16 @@ impl WorkspaceView {
                 )
                 .child(
                     ui::btn_ghost_sm(cx, "preview-overlay-copy-url", "复制链接")
-                        .disabled(self.copying_url)
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_object_url(cx))),
+                        .debug_selector(|| "preview-overlay-copy-url".into())
+                        .disabled(self.sharing.open())
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.share_selected(ShareAction::Copy, w, cx)
+                        })),
                 )
+                .child(other_link)
                 .child(
                     ui::btn_primary(cx, "preview-overlay-save-text", "保存并上传")
+                        .debug_selector(|| "preview-overlay-save-text".into())
                         .disabled(
                             !text_dirty || self.preview_save_in_progress() || self.save_prompt_open,
                         )
@@ -1366,11 +1268,16 @@ impl WorkspaceView {
             footer = footer
                 .child(
                     ui::btn_ghost_sm(cx, "preview-overlay-copy-url", "复制链接")
-                        .disabled(self.copying_url)
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_object_url(cx))),
+                        .debug_selector(|| "preview-overlay-copy-url".into())
+                        .disabled(self.sharing.open())
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.share_selected(ShareAction::Copy, w, cx)
+                        })),
                 )
+                .child(other_link)
                 .child(
                     ui::btn_secondary_sm(cx, "preview-overlay-download", "下载")
+                        .debug_selector(|| "preview-overlay-download".into())
                         .disabled(self.downloading)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_object_download(window, cx)
@@ -1464,6 +1371,7 @@ impl WorkspaceView {
                 // 外层弹层卡片沿用 `overlay::surface` 默认外圆角 `radius_lg()`(10)；
                 // 8px 只属于内层 316px 视口盒（`.code-box` / `.img-pv-box`）。
                 overlay::surface(theme)
+                    .debug_selector(|| "preview-card".into())
                     .w_full()
                     .max_w(px(PREVIEW_CARD_WIDTH))
                     .overflow_hidden()
@@ -1692,6 +1600,157 @@ mod preview_interactions {
             etag: None,
             put_time_millis: 0,
         })
+    }
+
+    #[gpui::test]
+    fn preview_footer_orders_actions_by_preview_kind(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::test_ui as harness;
+
+        let (view, cx) = harness::setup(cx, 1.0);
+        let files = tempfile::tempdir().expect("创建本地预览文件目录");
+        let text_path = files.path().join("notes.txt");
+        std::fs::write(&text_path, "alpha\nbeta").expect("写入本地文本文件");
+        let image_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/app-icon-light.png");
+
+        let assert_inside_footer =
+            |footer: gpui::Bounds<gpui::Pixels>, buttons: &[(&str, gpui::Bounds<gpui::Pixels>)]| {
+                for (name, button) in buttons {
+                    assert!(
+                        button.left() >= footer.left() && button.right() <= footer.right(),
+                        "{name} 超出页脚 {footer:?}：{button:?}"
+                    );
+                }
+            };
+
+        for (width, height) in [(720.0_f32, 520.0_f32), (430.0, 520.0)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            harness::draw(cx);
+
+            // 文本：下载 → 复制链接 → 复制其他链接 → 保存。
+            cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.selected_account_id = Some("preview-account".into());
+                    view.selected_bucket = Some("preview-test".into());
+                    view.entries =
+                        vec![entry("notes.txt"), entry("frame.png"), entry("report.pdf")];
+                    view.select_object_for_row_action("notes.txt");
+                    view.preview_overlay_open = true;
+                    view.preview_needs_focus = false;
+                    view.previewing = false;
+                    view.preview_oversized = false;
+                    view.preview_text = Some("alpha\nbeta".into());
+                    view.preview_path = Some(text_path.clone());
+                    view.preview_image_dims = None;
+                    let editor = view.build_text_editor("alpha\nbeta".into(), "text", window, cx);
+                    view.text_editor = Some(editor);
+                    cx.notify();
+                });
+            });
+            harness::draw(cx);
+            let download = harness::assert_visible(cx, "preview-overlay-download");
+            let copy = harness::assert_visible(cx, "preview-overlay-copy-url");
+            let other = harness::assert_visible(cx, "preview-overlay-other-url");
+            let save = harness::assert_visible(cx, "preview-overlay-save-text");
+            assert!(
+                download.left() < copy.left(),
+                "文本页脚应先下载再复制链接：{download:?} / {copy:?}"
+            );
+            assert!(
+                copy.left() < other.left(),
+                "复制链接应在复制其他链接之前：{copy:?} / {other:?}"
+            );
+            assert!(
+                other.left() < save.left(),
+                "保存应在最右：{other:?} / {save:?}"
+            );
+            let footer = harness::assert_visible(cx, "preview-footer");
+            assert_inside_footer(
+                footer,
+                &[
+                    ("download", download),
+                    ("copy-url", copy),
+                    ("other-url", other),
+                    ("save", save),
+                ],
+            );
+
+            // 图片：复制链接 → 复制其他链接 → 下载，无保存。
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.select_object_for_row_action("frame.png");
+                    view.text_editor = None;
+                    view.preview_text = None;
+                    view.preview_path = Some(image_path.clone());
+                    view.preview_image_dims = Some((1024, 1024));
+                    view.preview_oversized = false;
+                    view.previewing = false;
+                    cx.notify();
+                });
+            });
+            harness::draw(cx);
+            let copy = harness::assert_visible(cx, "preview-overlay-copy-url");
+            let other = harness::assert_visible(cx, "preview-overlay-other-url");
+            let download = harness::assert_visible(cx, "preview-overlay-download");
+            assert!(
+                copy.left() < other.left(),
+                "图片页脚应先复制链接再复制其他链接：{copy:?} / {other:?}"
+            );
+            assert!(
+                other.left() < download.left(),
+                "图片页脚下载应在最右：{other:?} / {download:?}"
+            );
+            assert!(
+                cx.debug_bounds("preview-overlay-save-text").is_none(),
+                "图片预览不应渲染保存动作"
+            );
+            assert_inside_footer(
+                harness::assert_visible(cx, "preview-footer"),
+                &[
+                    ("copy-url", copy),
+                    ("other-url", other),
+                    ("download", download),
+                ],
+            );
+
+            // 通用兜底：复制链接 → 复制其他链接 → 下载，无保存。
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.select_object_for_row_action("report.pdf");
+                    view.text_editor = None;
+                    view.preview_text = None;
+                    view.preview_path = Some(image_path.clone());
+                    view.preview_image_dims = None;
+                    view.preview_oversized = false;
+                    view.previewing = false;
+                    cx.notify();
+                });
+            });
+            harness::draw(cx);
+            let copy = harness::assert_visible(cx, "preview-overlay-copy-url");
+            let other = harness::assert_visible(cx, "preview-overlay-other-url");
+            let download = harness::assert_visible(cx, "preview-overlay-download");
+            assert!(
+                copy.left() < other.left(),
+                "兜底页脚应先复制链接再复制其他链接：{copy:?} / {other:?}"
+            );
+            assert!(
+                other.left() < download.left(),
+                "兜底页脚下载应在最右：{other:?} / {download:?}"
+            );
+            assert!(
+                cx.debug_bounds("preview-overlay-save-text").is_none(),
+                "通用兜底预览不应渲染保存动作"
+            );
+            assert_inside_footer(
+                harness::assert_visible(cx, "preview-footer"),
+                &[
+                    ("copy-url", copy),
+                    ("other-url", other),
+                    ("download", download),
+                ],
+            );
+        }
     }
 
     #[gpui::test]
