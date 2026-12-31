@@ -24,6 +24,8 @@ dist/
 .cindy-worktrees/
 .zcode/
 .commandcode/
+/work/agent-runs/
+/work/*.md
 
 # RustRover
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can

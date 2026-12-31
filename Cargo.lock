@@ -2052,6 +2052,7 @@ dependencies = [
  "async-task",
  "backtrace",
  "bitflags 2.13.2",
+ "criterion",
  "derive_more",
  "embed-resource",
  "etagere 0.2.15",
@@ -2066,6 +2067,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "hdrhistogram",
  "heapless",
  "icu_segmenter",
  "image",
@@ -2843,6 +2845,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32069d97bb81e38fa67eab65e3393bf804bb85969f2bc06bf13f64aef5aba248"
 dependencies = [
  "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "hdrhistogram"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
+dependencies = [
+ "byteorder",
+ "num-traits",
 ]
 
 [[package]]
@@ -4537,25 +4549,30 @@ dependencies = [
 
 [[package]]
 name = "object-storage-aliyun"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
- "base64 0.22.1",
+ "chrono",
+ "hex",
  "hmac 0.12.1",
  "object-storage-core",
  "object-storage-domain",
  "percent-encoding",
  "reqwest",
- "sha1",
+ "serde_json",
+ "sha2 0.10.9",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
 name = "object-storage-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
+ "chrono",
  "dirs",
  "futures-util",
  "hex",
+ "image",
  "libc",
  "object-storage-aliyun",
  "object-storage-core",
@@ -4565,7 +4582,9 @@ dependencies = [
  "object-storage-qiniu",
  "object-storage-tencent",
  "object-storage-transfer",
+ "png",
  "reqwest",
+ "roxmltree 0.21.1",
  "semver",
  "serde",
  "serde_json",
@@ -4577,11 +4596,11 @@ dependencies = [
 
 [[package]]
 name = "object-storage-common"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "object-storage-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -4597,7 +4616,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-desktop"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "gpui",
@@ -4612,11 +4631,11 @@ dependencies = [
 
 [[package]]
 name = "object-storage-domain"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "object-storage-macos"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "block",
  "block2 0.6.2",
@@ -4634,7 +4653,7 @@ dependencies = [
 
 [[package]]
 name = "object-storage-persistence"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "dirs",
  "object-storage-domain",
@@ -4646,13 +4665,14 @@ dependencies = [
 
 [[package]]
 name = "object-storage-preview"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "object-storage-qiniu"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "hmac 0.12.1",
  "object-storage-core",
  "object-storage-domain",
@@ -4665,20 +4685,25 @@ dependencies = [
 
 [[package]]
 name = "object-storage-tencent"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
+ "chrono",
+ "hex",
  "hmac 0.12.1",
  "object-storage-core",
  "object-storage-domain",
  "percent-encoding",
  "reqwest",
+ "serde_json",
  "sha1",
+ "sha2 0.10.9",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
 name = "object-storage-transfer"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "object-storage-core",
  "object-storage-domain",
@@ -4690,11 +4715,13 @@ dependencies = [
 
 [[package]]
 name = "object-storage-ui"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "futures-channel",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "indexmap",
  "objc",
@@ -4705,6 +4732,7 @@ dependencies = [
  "object-storage-persistence",
  "object-storage-transfer",
  "raw-window-handle",
+ "reqwest",
  "serde_json",
  "tempfile",
  "tokio",

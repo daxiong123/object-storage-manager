@@ -190,6 +190,7 @@ impl AccountRepository {
         migrate_accounts_allow_tencent(&conn)?;
         crate::transfers::migrate_transfers_allow_upload(&conn)?;
         crate::transfers::migrate_transfer_metadata(&conn)?;
+        crate::favorites::initialize(&conn)?;
         Ok(Self {
             conn,
             cleared_through: std::cell::Cell::new(-1),
@@ -209,6 +210,7 @@ impl AccountRepository {
         migrate_accounts_allow_tencent(&conn)?;
         crate::transfers::migrate_transfers_allow_upload(&conn)?;
         crate::transfers::migrate_transfer_metadata(&conn)?;
+        crate::favorites::initialize(&conn)?;
         Ok(Self {
             conn,
             cleared_through: std::cell::Cell::new(-1),
@@ -294,6 +296,35 @@ impl AccountRepository {
     /// 修改账号元数据（名称 / 服务商 / AccessKey）；`Ok(false)` = 账号不存在。
     /// Secret 改不改由 app 层决定，不在本层触碰 Keychain。
     pub fn update(&self, account: &Account) -> Result<bool, PersistenceError> {
+        self.update_with_credential_change(account, false)
+    }
+
+    pub fn update_with_credential_change(
+        &self,
+        account: &Account,
+        credentials_changed: bool,
+    ) -> Result<bool, PersistenceError> {
+        let transaction =
+            self.conn
+                .unchecked_transaction()
+                .map_err(|source| PersistenceError::Query {
+                    op: "开始账号更新事务",
+                    source,
+                })?;
+        let found = self.update_row(account)?;
+        if found && credentials_changed {
+            self.deactivate_favorites(&account.id)?;
+        }
+        transaction
+            .commit()
+            .map_err(|source| PersistenceError::Query {
+                op: "提交账号更新事务",
+                source,
+            })?;
+        Ok(found)
+    }
+
+    fn update_row(&self, account: &Account) -> Result<bool, PersistenceError> {
         let n = self
             .conn
             .execute(

@@ -378,6 +378,17 @@ impl WorkspaceView {
         self.selected_object_keys_vec()
     }
 
+    pub(super) fn action_keys_in_display_order(&self) -> Vec<String> {
+        let targets: std::collections::HashSet<_> = self.action_target_keys().into_iter().collect();
+        visible_object_keys(
+            &self.entries,
+            &display_entry_order(&self.entries, self.object_sort),
+        )
+        .into_iter()
+        .filter(|key| targets.contains(key))
+        .collect()
+    }
+
     /// 行首复选框：切换单个对象的选中态（等同 ⌘Click）。
     ///
     /// 刻意复用 `apply_object_selection`，不在复选框里另写一份「加入/移出集合」：
@@ -423,6 +434,7 @@ impl WorkspaceView {
         if keys.is_empty() {
             return;
         }
+        self.object_list_active = true;
         let display_anchor = self.selection_anchor.and_then(|index| {
             object_keys(&self.entries)
                 .get(index)

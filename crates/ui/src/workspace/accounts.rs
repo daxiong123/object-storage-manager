@@ -22,16 +22,17 @@ impl WorkspaceView {
                             .map(|a| a.id.clone())
                             .collect();
                         for id in removed {
-                            this.on_account_deleted(&id);
+                            this.on_account_deleted(&id, cx);
                         }
                         this.accounts = accounts;
+                        this.load_favorites(cx);
                         this.accounts_state = AsyncState::Idle;
                         // 权威列表里已经没有当前选中账号（例如删除只在 SQLite 成功后
                         // Keychain 报错）时，清掉悬空选择，避免继续展示旧账号的桶/对象。
                         if let Some(selected) = this.selected_account_id.clone()
                             && !this.accounts.iter().any(|a| a.id == selected)
                         {
-                            this.on_account_deleted(&selected);
+                            this.on_account_deleted(&selected, cx);
                         }
                     }
                     Err(e) => this.accounts_state = AsyncState::Failed(e.to_string()),
@@ -162,7 +163,7 @@ impl WorkspaceView {
         window.focus(&self.focus_handle, cx);
         if done {
             if let Some(deleted_id) = delete_result {
-                self.on_account_deleted(&deleted_id);
+                self.on_account_deleted(&deleted_id, cx);
             } else {
                 match edit_result {
                     Some(update) => {
@@ -174,6 +175,10 @@ impl WorkspaceView {
                             *existing = update.account.clone();
                         } else {
                             self.accounts.push(update.account.clone());
+                        }
+                        if update.credentials_changed {
+                            self.invalidate_favorites(&update.account.id, false, cx);
+                            self.invalidate_sharing(&update.account.id, cx);
                         }
                         if update.credentials_changed
                             && self.selected_account_id.as_deref()
@@ -211,7 +216,9 @@ impl WorkspaceView {
     }
 
     /// 删除账号成功/发现账号失效后：清任务、当前选择与桶/对象/预览状态。
-    fn on_account_deleted(&mut self, account_id: &str) {
+    fn on_account_deleted(&mut self, account_id: &str, cx: &mut Context<Self>) {
+        self.invalidate_favorites(account_id, true, cx);
+        self.invalidate_sharing(account_id, cx);
         self.remove_account_transfers(account_id);
         self.forget_account_preview_drafts(account_id);
         if self.selected_account_id.as_deref() == Some(account_id) {
@@ -234,8 +241,7 @@ impl WorkspaceView {
         self.preview_needs_focus = false;
     }
 
-    /// 账号模态遮罩：点击空白处请求关闭（保存/删除中由 `AccountModal::close` 拒绝）；
-    /// 卡片内点击已被卡片的 stop_propagation 挡住。
+    /// 账号表单遮罩：居中承载并在背景拦截点击，只有表单内操作或 Esc 可关闭。
     pub(super) fn render_account_modal_overlay(
         &self,
         modal: &Entity<AccountModal>,

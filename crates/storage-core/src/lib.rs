@@ -18,6 +18,8 @@ use std::sync::Arc;
 /// 调用方（传输引擎）负责节流通知 UI，本层每块都可回调。
 pub type ByteProgress = Arc<dyn Fn(u64, Option<u64>) + Send + Sync>;
 
+mod bandwidth;
+pub use bandwidth::Bandwidth;
 mod download;
 mod upload;
 pub use download::{
@@ -209,7 +211,15 @@ pub const IO_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// 「距上次进展多久」，不会把持续数小时的大文件上传误判为超时。
 #[derive(Debug, Clone)]
 pub struct StallTracker {
-    last: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
+    last: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+}
+
+struct QuotaWait<'a>(&'a StallTracker);
+
+impl Drop for QuotaWait<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+    }
 }
 
 impl Default for StallTracker {
@@ -221,7 +231,7 @@ impl Default for StallTracker {
 impl StallTracker {
     pub fn new() -> Self {
         Self {
-            last: std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+            last: std::sync::Arc::new(std::sync::Mutex::new(Some(tokio::time::Instant::now()))),
         }
     }
 
@@ -230,15 +240,19 @@ impl StallTracker {
             .last
             .lock()
             .expect("StallTracker 锁毒化：持锁线程曾 panic");
-        *last = std::time::Instant::now();
+        *last = Some(tokio::time::Instant::now());
+    }
+
+    fn pause_for_quota(&self) -> QuotaWait<'_> {
+        *self.last.lock().expect("停滞检测锁中毒") = None;
+        QuotaWait(self)
     }
 
     pub fn stalled_for(&self, timeout: std::time::Duration) -> bool {
         self.last
             .lock()
             .expect("StallTracker 锁毒化：持锁线程曾 panic")
-            .elapsed()
-            >= timeout
+            .is_some_and(|t| t.elapsed() >= timeout)
     }
 }
 
@@ -277,6 +291,36 @@ where
 #[cfg(test)]
 mod stall_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn quota_wait_is_not_network_stall_and_releasing_it_starts_the_clock() {
+        let tracker = StallTracker::new();
+        let wait = tracker.pause_for_quota();
+        let delay = std::time::Duration::from_secs(65);
+        let result = with_stall_timeout(
+            async {
+                tokio::time::sleep(delay).await;
+                drop(wait);
+                Ok(())
+            },
+            &tracker,
+            IO_STALL_TIMEOUT,
+        )
+        .await;
+        assert!(result.is_ok());
+        let before = tokio::time::Instant::now();
+        let timeout = with_stall_timeout(
+            std::future::pending::<Result<(), StorageError>>(),
+            &tracker,
+            IO_STALL_TIMEOUT,
+        )
+        .await;
+        assert!(matches!(timeout, Err(StorageError::Network(_))));
+        assert!(
+            before.elapsed() >= IO_STALL_TIMEOUT
+                && before.elapsed() <= IO_STALL_TIMEOUT + std::time::Duration::from_secs(1)
+        );
+    }
 
     #[test]
     fn stalled_future_times_out_and_active_tracker_resets() {

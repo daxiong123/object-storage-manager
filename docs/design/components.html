@@ -1877,7 +1877,7 @@
   .rail-div { width: 18px; height: 1px; background: var(--border); margin: 4px 0; }
 
   @media (max-width: 960px) {
-    .grid-2, .grid-3, .delta-grid, .swatch-grid { grid-template-columns: 1fr; }
+    .grid-2, .grid-3, .delta-grid, .swatch-grid { grid-template-columns: minmax(0, 1fr); }
     .doc-links { display: none; }
     .gallery-stage { padding: 16px; }
     .wrap { padding: 24px 16px 72px; }
@@ -3801,6 +3801,579 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
   margin-top: var(--sp-1_5);
 }
 </style>
+<style id="v120-states">
+/* 1.2.0 representative native states */
+#v120 .v120-rows { display: flex; flex-direction: column; gap: 16px; }
+#v120 .panel-hd { flex-wrap: wrap; align-items: baseline; }
+#v120 .panel-hd > div { min-width: 0; }
+#v120 .v120-stage {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--canvas-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#v120 .v120-sheet {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover);
+  box-shadow: var(--shadow-pop);
+  color: var(--fg);
+  text-align: left;
+}
+#v120 .m-hd { padding: 14px 16px 10px; }
+#v120 .v120-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+#v120 .v120-sheet-ft {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+#v120 .v120-sheet-ft.split { justify-content: space-between; }
+#v120 .v120-sheet-title { font-size: 14px; font-weight: 600; line-height: 20px; color: var(--fg); }
+#v120 .v120-sheet-sub { font-size: 12px; line-height: 18px; color: var(--fg-2); overflow-wrap: anywhere; }
+#v120 .v120-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+#v120 .v120-muted { font-size: 11.5px; line-height: 17px; color: var(--fg-2); }
+#v120 .v120-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+#v120 .v120-hint > .ic { margin-top: 2px; color: var(--fg-3); }
+#v120 .v120-hint.warn {
+  padding: 8px 10px;
+  border: 1px solid var(--warning-border);
+  border-radius: 7px;
+  background: var(--warning-soft);
+  color: var(--fg-2);
+}
+#v120 .v120-hint.warn > .ic { color: var(--warning); }
+#v120 .v120-kbd-hint { display: inline-flex; align-items: center; gap: 5px; }
+#v120 .v120-kbd-hint .kbd { height: 18px; min-width: 18px; font-size: 10px; }
+#v120 .status-dot-label.ok { color: var(--success); }
+#v120 .status-dot-label.warn { color: var(--warning); }
+#v120 .status-dot-label.err { color: var(--danger); }
+#v120 .status-dot-label.plain { color: var(--fg-3); }
+#v120 .v120-search-demo {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+  min-width: 0;
+}
+#v120 .v120-side {
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px;
+  min-width: 0;
+}
+#v120 .v120-side .side-group-hd { padding: 4px 6px; }
+#v120 .v120-fav {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  color: var(--fg-2);
+  min-width: 0;
+}
+#v120 .v120-fav + .v120-fav { margin-top: 1px; }
+#v120 .v120-fav.selected { background: var(--sidebar-sel); color: var(--fg); }
+#v120 .v120-fav > .ic { margin-top: 2px; }
+#v120 .v120-fav-txt { display: flex; flex-direction: column; min-width: 0; line-height: 17px; }
+#v120 .v120-fav-txt b { font-size: 13px; font-weight: 500; color: inherit; overflow-wrap: anywhere; }
+#v120 .v120-fav-txt small { font-size: 11px; line-height: 15px; color: var(--fg-3); overflow-wrap: anywhere; }
+#v120 .v120-side-sep { height: 1px; background: var(--border); margin: 8px 4px; }
+#v120 .v120-side-muted { padding: 2px 6px 4px; font-size: 11px; line-height: 16px; color: var(--fg-3); }
+#v120 .v120-search-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+#v120 .v120-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#v120 .v120-toolbar .search-field { flex: 0 1 280px; width: 280px; max-width: 100%; min-width: 0; }
+#v120 .v120-filter-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+#v120 .v120-filter-btn[aria-pressed="true"] .ic { color: var(--accent); }
+#v120 .v120-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+#v120 .v120-scope-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 18px;
+  min-width: 0;
+}
+#v120 .v120-k { flex: none; color: var(--fg-3); }
+#v120 .v120-scope-val { flex: 1 1 180px; min-width: 0; color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+#v120 .v120-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+}
+#v120 .v120-status.warn { color: var(--warning); }
+#v120 .v120-status.ok { color: var(--success); }
+#v120 .v120-status.err { color: var(--danger); }
+#v120 .v120-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+#v120 .v120-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--fg-2);
+  font-size: 11.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+#v120 .v120-progress-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-2);
+}
+#v120 .v120-progress-row .v120-actions { margin-left: auto; }
+#v120 .v120-result-list {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+  min-width: 0;
+}
+#v120 .v120-result { display: flex; align-items: flex-start; gap: 9px; padding: 8px 11px; min-width: 0; }
+#v120 .v120-result + .v120-result { border-top: 1px solid var(--border); }
+#v120 .v120-result.selected { background: var(--row-sel); }
+#v120 .v120-result .check { margin-top: 2px; }
+#v120 .v120-result-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#v120 .v120-result-top { display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap; }
+#v120 .v120-result-top > .ic { flex: none; }
+#v120 .v120-result-name { flex: 1 1 120px; min-width: 0; font-size: 13px; font-weight: 500; line-height: 19px; overflow-wrap: anywhere; }
+#v120 .v120-result-size { flex: none; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
+#v120 .v120-result-key { padding-inline-start: 22px; font-size: 11px; line-height: 16px; color: var(--fg-3); overflow-wrap: anywhere; word-break: break-word; }
+#v120 .v120-result-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--fg-2);
+}
+#v120 .v120-detail-scroll {
+  max-height: 292px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 12px;
+  scrollbar-width: thin;
+}
+#v120 .v120-detail-group { padding: 8px 0; }
+#v120 .v120-detail-group:first-child { padding-top: 0; }
+#v120 .v120-detail-group + .v120-detail-group { border-top: 1px solid var(--border); }
+#v120 .v120-detail-hd {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--fg-3);
+}
+#v120 .v120-dl { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+#v120 .v120-dl-row {
+  display: grid;
+  grid-template-columns: 122px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  font-size: 12px;
+  line-height: 18px;
+}
+#v120 .v120-dl-row dt { color: var(--fg-3); }
+#v120 .v120-dl-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+#v120 .v120-copyable { display: inline-flex; align-items: flex-start; gap: 4px; min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+#v120 .v120-copyable > span { min-width: 0; overflow-wrap: anywhere; }
+#v120 .v120-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--fg-2);
+  flex: none;
+}
+#v120 .v120-copy-btn:hover { background: var(--hover); color: var(--fg); }
+#v120 .v120-inline-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--fg-2);
+}
+#v120 .v120-inline-note .ic { margin-top: 2px; color: var(--fg-3); }
+#v120 .v120-meta-row {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+#v120 .v120-meta-key { color: var(--fg-3); overflow-wrap: anywhere; }
+#v120 .v120-meta-val { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
+#v120 .v120-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+#v120 .v120-section + .v120-section { padding-top: 12px; border-top: 1px solid var(--border); }
+#v120 .v120-block-hd { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#v120 .v120-block-title { font-size: 13px; font-weight: 600; color: var(--fg); }
+#v120 .v120-block-meta { font-size: 11.5px; line-height: 17px; color: var(--fg-2); overflow-wrap: anywhere; }
+#v120 .v120-domain-list { display: flex; flex-direction: column; gap: 6px; }
+#v120 .v120-domain {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  min-width: 0;
+}
+#v120 .v120-domain.selected { border-color: var(--accent); background: var(--accent-soft); }
+#v120 .v120-domain .radio { margin-top: 1px; }
+#v120 .v120-domain-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#v120 .v120-domain-name { font-size: 12.5px; font-weight: 500; line-height: 18px; color: var(--fg); overflow-wrap: anywhere; }
+#v120 .v120-domain-meta { font-size: 11px; line-height: 16px; color: var(--fg-2); overflow-wrap: anywhere; }
+#v120 .v120-domain-tags { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+#v120 .v120-domain-tags .status-dot-label { font-size: 11px; gap: 5px; line-height: 16px; }
+#v120 .v120-kind-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  color: var(--fg-2);
+  font-size: 10.5px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+#v120 .v120-form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+#v120 .v120-readout {
+  min-height: 28px;
+  padding: 4px 9px;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+#v120 .v120-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+#v120 .v120-wrap-inp { height: auto; min-height: 28px; align-items: flex-start; padding-top: 5px; padding-bottom: 5px; }
+#v120 .v120-wrap-inp > .ic { margin-top: 2px; }
+#v120 .v120-wrap-inp .grow { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 18px; }
+#v120 .v120-menubar-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; }
+#v120 .v120-menubar {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--page-elevated) 78%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 18px;
+}
+#v120 .v120-menubar-app { font-weight: 600; white-space: nowrap; }
+#v120 .v120-menubar-spacer { flex: 1; }
+#v120 .v120-menubar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 5px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+#v120 .v120-menubar-item.active { background: var(--sidebar-sel); color: var(--fg); }
+#v120 .v120-menubar-item .ic { color: currentColor; }
+#v120 .v120-menubar-count {
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--surface-inset);
+  color: var(--fg-2);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+#v120 .v120-native-menu { width: min(340px, 100%); align-self: flex-end; }
+#v120 .v120-native-menu .menu-item { height: 27px; }
+#v120 .v120-native-menu .sc { color: var(--fg-2); font-size: 11px; }
+#v120 .v120-warn-item .ic { color: var(--warning); }
+#v120 .v120-warn-text { color: var(--warning); }
+#v120 .v120-transfer-pop { overflow: hidden; }
+#v120 .v120-pop-hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--border);
+  min-height: 44px;
+}
+#v120 .v120-pop-title { font-size: 14px; font-weight: 600; line-height: 20px; margin-right: auto; }
+#v120 .v120-pop-hd .seg-macos { flex: none; }
+#v120 .v120-pop-hd .seg-macos button { height: 22px; padding: 0 8px; font-size: 12px; }
+#v120 .v120-inline-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--surface-inset);
+  color: var(--fg-2);
+  font-size: 10px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#v120 .v120-transfer-list { display: flex; flex-direction: column; }
+#v120 .v120-tr-item { display: flex; align-items: flex-start; gap: 9px; padding: 10px 14px; min-width: 0; }
+#v120 .v120-tr-item + .v120-tr-item { border-top: 1px solid var(--border); }
+#v120 .v120-tr-item > .ic { margin-top: 2px; color: var(--fg-2); }
+#v120 .v120-tr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+#v120 .v120-tr-top { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; min-width: 0; }
+#v120 .v120-tr-name { flex: 1 1 120px; min-width: 0; font-size: 13px; font-weight: 500; line-height: 19px; color: var(--fg); overflow-wrap: anywhere; }
+#v120 .v120-tr-tools { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 2px; margin-left: auto; flex: none; }
+#v120 .v120-tr-tools .btn.sm { height: 22px; padding: 0 5px; font-size: 11.5px; gap: 4px; }
+#v120 .v120-meter { height: 4px; border-radius: 3px; background: var(--surface-inset); overflow: hidden; }
+#v120 .v120-meter i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+#v120 .v120-tr-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--fg-2);
+}
+#v120 .v120-tr-status { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; line-height: 17px; color: var(--fg-2); white-space: nowrap; }
+#v120 .v120-tr-status.warn { color: var(--warning); }
+#v120 .v120-tr-status.ok { color: var(--success); }
+#v120 .v120-limits {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) minmax(50px, 72px) max-content;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 12px 14px;
+  font-size: 12px;
+}
+#v120 .v120-limits h4 { grid-column: 1 / -1; margin: 0 0 2px; font-size: 13px; }
+#v120 .v120-limit-value { min-width: 0; text-align: end; padding: 4px 8px; border-radius: 5px; border: 1px solid var(--border); }
+#v120 .v120-limits .off { color: var(--fg-3); }
+@media (max-width: 470px) {
+  #v120 .v120-limits { gap: 6px; padding: 9px; grid-template-columns: max-content minmax(0, 1fr) 42px max-content; }
+}
+#v120 .v120-success-line { justify-content: flex-start; gap: 8px; }
+#v120 .v120-success-line > span:last-child { margin-left: auto; }
+#v120 .v120-shot-body { display: grid; grid-template-columns: minmax(0, 148px) minmax(0, 1fr); gap: 14px; padding: 0 16px 14px; align-items: start; }
+#v120 .v120-shot-preview {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--canvas-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+#v120 .v120-shot-preview svg { display: block; width: 100%; height: auto; border-radius: 5px; }
+#v120 .v120-shot-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+#v120 .v120-shot-meta { font-size: 12px; line-height: 18px; color: var(--fg-2); }
+#v120 .v120-retain {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--fg-2);
+}
+#v120 .v120-retain .ic { margin-top: 2px; color: var(--fg-3); }
+#v120 .v120-risk {
+  padding: 10px 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: 8px;
+  background: var(--warning-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+#v120 .v120-risk-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 18px;
+  color: var(--fg);
+}
+#v120 .v120-risk-title .ic { margin-top: 2px; color: var(--warning); }
+#v120 .v120-risk p { margin: 0; font-size: 12px; line-height: 18px; color: var(--fg-2); overflow-wrap: anywhere; }
+#v120 .v120-risk-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#v120 .v120-cdn-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; min-width: 0; }
+#v120 .v120-cdn-grid .v120-sheet { display: flex; flex-direction: column; }
+#v120 .v120-cdn-grid .v120-body { flex: 1; }
+#v120 .v120-cdn-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; line-height: 17px; }
+#v120 .v120-cdn-summary .status-dot-label { font-size: 11.5px; }
+#v120 .v120-kv-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg);
+}
+#v120 .v120-kv { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; padding: 6px 9px; font-size: 12px; line-height: 18px; }
+#v120 .v120-kv + .v120-kv { border-top: 1px solid var(--border); }
+#v120 .v120-kv span { color: var(--fg-3); }
+#v120 .v120-kv b { font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
+#v120 .v120-url-scroll {
+  max-height: 168px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+#v120 .v120-url { padding: 7px 9px; font-size: 11px; line-height: 16px; color: var(--fg); overflow-wrap: anywhere; word-break: break-all; }
+#v120 .v120-url + .v120-url { border-top: 1px solid var(--border); }
+#v120 .v120-cdn-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 9px; }
+#v120 .v120-cdn-row + .v120-cdn-row { border-top: 1px solid var(--border); }
+#v120 .v120-cdn-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#v120 .v120-cdn-url { font-size: 11px; line-height: 16px; color: var(--fg); overflow-wrap: anywhere; word-break: break-all; }
+#v120 .v120-cdn-meta { font-size: 11px; line-height: 16px; color: var(--fg-2); overflow-wrap: anywhere; }
+#v120 .v120-cdn-state { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; line-height: 17px; white-space: nowrap; color: var(--fg-2); }
+#v120 .v120-cdn-state.warn { color: var(--warning); }
+#v120 .v120-cdn-state.ok { color: var(--success); }
+#v120 .v120-cdn-state.err { color: var(--danger); }
+@media (max-width: 900px) {
+  .doc-links a[href="#v120"] { display: none; }
+}
+@media (max-width: 860px) {
+  #v120 .v120-cdn-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  #v120 .v120-search-demo { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  #v120 .v120-shot-body { grid-template-columns: 1fr; }
+  #v120 .v120-shot-preview { max-width: 220px; }
+  #v120 .v120-form-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  #v120 .v120-dl-row { grid-template-columns: 78px minmax(0, 1fr); gap: 8px; }
+  #v120 .v120-meta-row { grid-template-columns: 102px minmax(0, 1fr); }
+  #v120 .v120-cdn-row { grid-template-columns: 1fr; }
+  #v120 .v120-cdn-state { justify-self: start; }
+  #v120 .v120-sheet-ft.split { align-items: flex-start; }
+}
+@media (max-width: 420px) {
+  #v120 .v120-domain { grid-template-columns: 16px minmax(0, 1fr); }
+  #v120 .v120-domain-tags { grid-column: 2; flex-direction: row; align-items: center; flex-wrap: wrap; }
+  #v120 .v120-native-menu .menu-item { height: auto; min-height: 27px; padding-block: 4px; flex-wrap: wrap; white-space: normal; }
+  #v120 .v120-native-menu .grow { flex: 1 0 auto; overflow: visible; }
+  #v120 .v120-tr-item { padding: 9px 11px; }
+  #v120 .v120-retain { padding-left: 12px; padding-right: 12px; }
+  #v120 .v120-body { padding-left: 12px; padding-right: 12px; }
+  #v120 .v120-shot-body { padding-left: 12px; padding-right: 12px; }
+  #v120 .v120-sheet-ft { padding-left: 12px; padding-right: 12px; }
+  #v120 .v120-detail-scroll { padding-left: 12px; padding-right: 12px; }
+}
+</style>
 </head>
 <body>
 
@@ -3815,6 +4388,7 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
       <a href="#navigation">导航</a>
       <a href="#overlays">菜单与窗口</a>
       <a href="#views">常用视图</a>
+      <a href="#v120">1.2.0</a>
     </nav>
     <div class="studio-prefs">
       <div class="seg-macos" id="theme-switch" role="group" aria-label="外观模式">
@@ -4998,6 +5572,541 @@ button.finder-row{width:100%;text-align:left;cursor:pointer}
           </div>
         </div>
         <div class="panel-note">启动后的自动检查保持静默。点「查看更新」先读对应版本的正文，再决定是否安装。「完整更新日志」和「查看本版更新」在浏览器中直接打开对应版本页。仅供本地验收的候选版显示随包提供的本版说明，省略尚未发布的版本链接。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 07 1.2.0 分享、检索与后台操作 ================= -->
+  <section class="sec" id="v120">
+    <div class="sec-hd">
+      <h2>1.2.0 分享、检索与后台操作</h2>
+      <span class="sub">代表性原生状态 · 收藏与高级搜索 · 对象详情 · 分享域名与单次有效期 · 菜单栏与传输行 · 截图确认 · CDN 刷新</span>
+    </div>
+
+    <div class="v120-rows">
+      <!-- Search: Favorites + Advanced Search -->
+      <div class="panel">
+        <div class="panel-hd">
+          <div>
+            <span class="panel-title">收藏与高级搜索</span>
+            <span class="panel-meta" style="margin-left:var(--sp-2)">侧栏收藏 · 搜索范围、进度与完整性始终可见</span>
+          </div>
+        </div>
+        <div class="v120-stage">
+          <div class="v120-search-demo">
+            <aside class="v120-side" aria-label="收藏分组示例">
+              <div class="side-group-hd">
+                <span>收藏</span>
+                <button class="side-add-mini" type="button" title="添加收藏" aria-label="添加收藏"><span class="ic" data-icon="plus" data-size="13"></span></button>
+              </div>
+              <div class="v120-fav selected">
+                <span class="ic ic-folder" data-icon="folder" data-size="14" aria-hidden="true"></span>
+                <span class="v120-fav-txt"><b>assets</b><small>晨浦七牛 · pet-catalog-images</small></span>
+              </div>
+              <div class="v120-fav">
+                <span class="ic ic-folder" data-icon="folder" data-size="14" aria-hidden="true"></span>
+                <span class="v120-fav-txt"><b>assets</b><small>晨浦阿里 · assets-website-cn</small></span>
+              </div>
+              <div class="v120-fav">
+                <span class="ic ic-folder" data-icon="folder" data-size="14" aria-hidden="true"></span>
+                <span class="v120-fav-txt"><b>releases</b><small>晨浦阿里 · report-history-version</small></span>
+              </div>
+              <div class="v120-side-sep"></div>
+              <div class="side-group-hd"><span>账号与空间</span></div>
+              <div class="v120-side-muted">收藏在本机保存，按账号身份区分同名目录。</div>
+            </aside>
+
+            <div class="v120-search-main">
+              <div class="v120-toolbar">
+                <div class="search-field">
+                  <span class="ic" data-icon="search" data-size="14" aria-hidden="true"></span>
+                  <input class="inp-native" type="text" placeholder="搜索当前范围" aria-label="高级搜索关键词">
+                  <span class="kbd">⌘F</span>
+                </div>
+                <button class="btn secondary v120-filter-btn" type="button" aria-pressed="true"><span class="ic" data-icon="sliders" data-size="14"></span>筛选</button>
+              </div>
+
+              <div class="v120-scope">
+                <div class="v120-scope-row">
+                  <span class="v120-k">范围</span>
+                  <span class="v120-scope-val">pet-catalog-images · 当前桶（含子目录）</span>
+                  <span class="v120-status warn"><i class="dot warn"></i>结果不完整</span>
+                </div>
+                <div class="v120-chips">
+                  <span class="v120-chip">路径前缀：2026/</span>
+                  <span class="v120-chip">扩展名：png、jpg</span>
+                  <span class="v120-chip">大小：≥ 1 MiB</span>
+                  <span class="v120-chip">修改日期：2026-12-01 至 2026-12-29</span>
+                </div>
+                <div class="v120-progress-row">
+                  <span class="tabular">已检查 5,000 项，找到 8 项</span>
+                  <span>尚未查完</span>
+                  <span class="v120-actions">
+                    <button class="btn secondary sm" type="button">继续搜索</button>
+                    <button class="btn ghost sm" type="button">缩小范围</button>
+                  </span>
+                </div>
+              </div>
+
+              <div class="v120-result-list" role="list" aria-label="高级搜索结果示例">
+                <div class="v120-result selected" role="listitem">
+                  <span class="check on" aria-hidden="true"><span class="ic" data-icon="check" data-size="10"></span></span>
+                  <div class="v120-result-main">
+                    <div class="v120-result-top">
+                      <span class="ic ic-file" data-icon="image" data-size="15" aria-hidden="true"></span>
+                      <span class="v120-result-name">assets/cover@2x.png</span>
+                      <span class="v120-result-size tabular">2.4 MB</span>
+                    </div>
+                    <div class="v120-result-key mono">2026/assets/cover@2x.png</div>
+                  </div>
+                </div>
+                <div class="v120-result selected" role="listitem">
+                  <span class="check on" aria-hidden="true"><span class="ic" data-icon="check" data-size="10"></span></span>
+                  <div class="v120-result-main">
+                    <div class="v120-result-top">
+                      <span class="ic ic-file" data-icon="image" data-size="15" aria-hidden="true"></span>
+                      <span class="v120-result-name">blog/cover@2x.png</span>
+                      <span class="v120-result-size tabular">1.8 MB</span>
+                    </div>
+                    <div class="v120-result-key mono">2026/blog/cover@2x.png</div>
+                  </div>
+                </div>
+                <div class="v120-result" role="listitem">
+                  <span class="check" aria-hidden="true"></span>
+                  <div class="v120-result-main">
+                    <div class="v120-result-top">
+                      <span class="ic ic-file" data-icon="image" data-size="15" aria-hidden="true"></span>
+                      <span class="v120-result-name">docs/hero-banner@2x.png</span>
+                      <span class="v120-result-size tabular">1.2 MB</span>
+                    </div>
+                    <div class="v120-result-key mono">2026/docs/hero-banner@2x.png</div>
+                  </div>
+                </div>
+                <div class="v120-result-foot">
+                  <span>已选 2 个文件 · 操作时按完整对象键核对</span>
+                  <button class="btn text-link" type="button">清除</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="panel-note">收藏按账号身份、服务商、桶与完整前缀区分同名目录。多选与跨目录操作核对完整对象键。高级搜索未查完时保留命中项，列表为空时显示与进度一致的搜索提示。只有查完且没有无法判断的文件时才提示无匹配。</div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Object Details -->
+        <div class="panel">
+          <div class="panel-hd">
+            <div>
+              <span class="panel-title">对象详情</span>
+              <span class="panel-meta" style="margin-left:var(--sp-2)">原窗口内分组 · 长值可滚动与复制</span>
+            </div>
+          </div>
+          <div class="v120-stage">
+            <div class="v120-sheet">
+              <div class="m-hd">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <span class="ic ic-file" data-icon="image" data-size="16" aria-hidden="true"></span>
+                  <span class="m-title" style="min-width:0;overflow-wrap:anywhere">cover@2x.png</span>
+                </div>
+                <button class="icon-btn sm" type="button" aria-label="关闭对象详情" title="关闭"><span class="ic" data-icon="x" data-size="14"></span></button>
+              </div>
+              <div class="v120-detail-scroll" tabindex="0" aria-label="对象属性分组">
+                <div class="v120-detail-group">
+                  <div class="v120-detail-hd">基本信息</div>
+                  <dl class="v120-dl">
+                    <div class="v120-dl-row"><dt>名称</dt><dd>cover@2x.png</dd></div>
+                    <div class="v120-dl-row"><dt>完整 Key</dt><dd class="mono"><span class="v120-copyable"><span>2026/assets/cover@2x.png</span><button class="v120-copy-btn" type="button" title="复制对象 Key" aria-label="复制对象 Key"><span class="ic" data-icon="copy" data-size="12"></span></button></span></dd></div>
+                    <div class="v120-dl-row"><dt>账号</dt><dd>晨浦七牛 · 七牛 Kodo</dd></div>
+                    <div class="v120-dl-row"><dt>桶</dt><dd>pet-catalog-images</dd></div>
+                    <div class="v120-dl-row"><dt>地域</dt><dd>华东-浙江</dd></div>
+                    <div class="v120-dl-row"><dt>大小</dt><dd>2.4 MB（2,516,582 字节）</dd></div>
+                    <div class="v120-dl-row"><dt>上传时间</dt><dd class="tabular">2026-12-28 10:12:08</dd></div>
+                    <div class="v120-dl-row"><dt>修改时间</dt><dd class="tabular">2026-12-29 15:30:45</dd></div>
+                  </dl>
+                </div>
+                <div class="v120-detail-group">
+                  <div class="v120-detail-hd">存储</div>
+                  <dl class="v120-dl">
+                    <div class="v120-dl-row"><dt>存储类型</dt><dd>标准存储</dd></div>
+                    <div class="v120-dl-row"><dt>归档 / 恢复</dt><dd>—（无需恢复）</dd></div>
+                    <div class="v120-dl-row"><dt>ETag / 哈希</dt><dd class="mono">9F2C5B1E7A4D0C3B8E6F1A2D4C7B9E1A</dd></div>
+                  </dl>
+                </div>
+                <div class="v120-detail-group">
+                  <div class="v120-detail-hd">响应头</div>
+                  <dl class="v120-dl">
+                    <div class="v120-dl-row"><dt>Content-Type</dt><dd class="mono">image/png</dd></div>
+                    <div class="v120-dl-row"><dt>Content-Disposition</dt><dd class="mono">attachment; filename="cover@2x.png"</dd></div>
+                    <div class="v120-dl-row"><dt>Cache-Control</dt><dd class="mono">public, max-age=604800</dd></div>
+                    <div class="v120-dl-row"><dt>Content-Encoding</dt><dd>—（未提供）</dd></div>
+                    <div class="v120-dl-row"><dt>Expires</dt><dd>—（未设置）</dd></div>
+                  </dl>
+                  <div class="v120-inline-note"><span class="ic" data-icon="info" data-size="12" aria-hidden="true"></span><span>以上为存储端返回值，CDN 可能另有缓存规则。</span></div>
+                </div>
+                <div class="v120-detail-group">
+                  <div class="v120-detail-hd"><span class="ic" data-icon="chevron-down" data-size="12" aria-hidden="true"></span>自定义元数据</div>
+                  <div class="v120-meta-row">
+                    <span class="v120-meta-key mono">x-qn-meta-project</span>
+                    <span class="v120-meta-val"><span class="v120-copyable"><span>2026 年度品牌资产</span><button class="v120-copy-btn" type="button" title="复制元数据" aria-label="复制项目元数据"><span class="ic" data-icon="copy" data-size="12"></span></button></span></span>
+                  </div>
+                  <div class="v120-meta-row">
+                    <span class="v120-meta-key mono">x-qn-meta-caption</span>
+                    <span class="v120-meta-val"><span class="v120-copyable"><span>2026 年度品牌主视觉：封面、横幅与社交媒体裁切版本，已通过品牌审核，可公开使用。</span><button class="v120-copy-btn" type="button" title="复制元数据" aria-label="复制说明元数据"><span class="ic" data-icon="copy" data-size="12"></span></button></span></span>
+                  </div>
+                </div>
+              </div>
+              <div class="v120-sheet-ft">
+                <button class="btn secondary sm" type="button"><span class="ic" data-icon="link" data-size="13"></span>复制链接</button>
+                <button class="btn secondary sm" type="button"><span class="ic" data-icon="link" data-size="13"></span>复制其他链接…</button>
+                <button class="btn secondary sm" type="button"><span class="ic" data-icon="refresh" data-size="13"></span>刷新 CDN 缓存…</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel-note">属性按基本信息、存储、响应头与元数据分组；打开详情不生成签名或主动刷新，自定义元数据默认收起，展开后长值换行并逐项复制。</div>
+        </div>
+
+        <!-- Share domains + one-time expiry -->
+        <div class="panel">
+          <div class="panel-hd">
+            <div>
+              <span class="panel-title">分享域名与本次有效期</span>
+              <span class="panel-meta" style="margin-left:var(--sp-2)">按账号与桶保存 · 单次修改不写回默认</span>
+            </div>
+          </div>
+          <div class="v120-stage">
+            <div class="v120-sheet">
+              <div class="v120-body">
+                <div class="v120-section">
+                  <div class="v120-block-hd">
+                    <span class="v120-block-title">分享域名</span>
+                    <span class="v120-block-meta">晨浦七牛 · pet-catalog-images</span>
+                  </div>
+                  <div class="v120-domain-list" role="radiogroup" aria-label="分享域名状态">
+                    <div class="v120-domain selected" role="radio" aria-checked="true">
+                      <span class="radio on" aria-hidden="true"></span>
+                      <span class="v120-domain-main">
+                        <span class="v120-domain-name mono">img.pet-catalog.example</span>
+                        <span class="v120-domain-meta">正式 HTTPS 业务域名 · 回源路径已核验</span>
+                      </span>
+                      <span class="v120-domain-tags">
+                        <span class="v120-kind-tag">公开</span>
+                        <span class="status-dot-label ok"><i class="dot ok"></i>已核验</span>
+                      </span>
+                    </div>
+                    <div class="v120-domain" role="radio" aria-checked="false">
+                      <span class="radio" aria-hidden="true"></span>
+                      <span class="v120-domain-main">
+                        <span class="v120-domain-name mono">media.pet-catalog.example</span>
+                        <span class="v120-domain-meta">私有下载域名 · 支持七牛私有签名</span>
+                      </span>
+                      <span class="v120-domain-tags">
+                        <span class="v120-kind-tag">签名</span>
+                        <span class="status-dot-label ok"><i class="dot ok"></i>已核验</span>
+                      </span>
+                    </div>
+                    <div class="v120-domain" role="radio" aria-checked="false">
+                      <span class="radio" aria-hidden="true"></span>
+                      <span class="v120-domain-main">
+                        <span class="v120-domain-name mono">assets.thirdparty.example</span>
+                        <span class="v120-domain-meta">手动声明 · 仅生成公开链接，不用于刷新</span>
+                      </span>
+                      <span class="v120-domain-tags">
+                        <span class="v120-kind-tag">手动</span>
+                        <span class="status-dot-label warn"><i class="dot warn"></i>未核验</span>
+                      </span>
+                    </div>
+                  </div>
+                  <div class="v120-hint"><span class="ic" data-icon="info" data-size="14" aria-hidden="true"></span><span>域名失效、解绑或映射变化时停用原组合并提示重选，不静默换域或转为公开链接。</span></div>
+                </div>
+
+                <div class="v120-section">
+                  <div class="v120-block-hd">
+                    <span class="v120-block-title">复制其他链接</span>
+                    <span class="v120-block-meta">仅本次生效</span>
+                  </div>
+                  <div class="seg-macos full" aria-label="链接类型">
+                    <button type="button">沿用当前分享方式</button>
+                    <button type="button" class="active">临时签名链接</button>
+                  </div>
+                  <div class="v120-form-grid">
+                    <div class="fld">
+                      <span class="fld-lab">有效期</span>
+                      <div class="inp"><span class="grow">1 小时</span><span class="ic" data-icon="chevrons-up-down" data-size="14" aria-hidden="true"></span></div>
+                      <span class="fld-help">预设 15 分钟至 7 天，也可自定义</span>
+                    </div>
+                    <div class="fld">
+                      <span class="fld-lab">截止时间</span>
+                      <div class="v120-readout tabular">2026-12-29 16:30:45（GMT+8）</div>
+                      <span class="fld-help">生成开始计时，实际以最终签名结果为准</span>
+                    </div>
+                  </div>
+                  <div class="v120-hint"><span class="ic" data-icon="info" data-size="14" aria-hidden="true"></span><span>下次仍沿用原设置。公开地址不附带过期参数。</span></div>
+                  <div class="v120-form-foot">
+                    <span class="v120-muted">2 个文件 · 最早到期决定整批写入</span>
+                    <span class="v120-actions">
+                      <button class="btn secondary sm" type="button">取消</button>
+                      <button class="btn primary sm" type="button">复制链接</button>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="panel-note">部分链接生成失败时可选择仅复制成功项或重试失败项。含签名的结果只在内容与写入代次未变时清理，公开地址与原始 Key 不启动清理。</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Menu bar summary + transfer rows -->
+        <div class="panel">
+          <div class="panel-hd">
+            <div>
+              <span class="panel-title">系统菜单栏与传输行</span>
+              <span class="panel-meta" style="margin-left:var(--sp-2)">可选菜单栏摘要 · 窗口内入口唯一</span>
+            </div>
+          </div>
+          <div class="v120-stage">
+            <div class="v120-menubar-wrap">
+              <div class="v120-menubar" aria-label="系统菜单栏示例">
+                <span class="v120-menubar-app">Stratum</span>
+                <span class="v120-menubar-spacer"></span>
+                <span class="v120-menubar-item active" title="传输摘要：2 项运行，1 项需处理"><span class="ic" data-icon="arrow-up-down" data-size="13"></span><span class="v120-menubar-count">1</span></span>
+                <span class="v120-menubar-item tabular">周五 10:24</span>
+              </div>
+              <div class="menu v120-native-menu" role="menu" aria-label="系统菜单栏传输摘要">
+                <div class="menu-item" role="menuitem"><span class="ic" data-icon="upload" data-size="14"></span><span class="grow">上传</span><span class="sc tabular">2 运行 · 3 排队 · 3.4 MiB/s</span></div>
+                <div class="menu-item" role="menuitem"><span class="ic" data-icon="download" data-size="14"></span><span class="grow">下载</span><span class="sc tabular">1 运行 · 2 等待 · 1.2 MiB/s</span></div>
+                <div class="menu-item v120-warn-item" role="menuitem"><span class="ic" data-icon="alert-triangle" data-size="14"></span><span class="grow">需处理</span><span class="sc tabular v120-warn-text">1 项未查看异常</span></div>
+                <div class="menu-sep"></div>
+                <div class="menu-item" role="menuitem"><span class="grow">打开传输面板</span></div>
+                <div class="menu-item" role="menuitem"><span class="grow">设置…</span></div>
+              </div>
+            </div>
+
+            <div class="v120-sheet v120-transfer-pop">
+              <div class="v120-pop-hd">
+                <span class="v120-pop-title">传输</span>
+                <div class="seg-macos" aria-label="筛选传输">
+                  <button type="button" class="active">全部</button>
+                  <button type="button">需处理 <span class="v120-inline-count">1</span></button>
+                </div>
+                <button class="icon-btn sm" type="button" aria-label="关闭传输面板" title="关闭"><span class="ic" data-icon="x" data-size="14"></span></button>
+              </div>
+              <div class="v120-transfer-list">
+                <div class="v120-tr-item">
+                  <span class="ic" data-icon="upload" data-size="14" aria-hidden="true"></span>
+                  <div class="v120-tr-main">
+                    <div class="v120-tr-top">
+                      <span class="v120-tr-name">promo-16x9.mp4</span>
+                      <span class="v120-tr-tools">
+                        <button class="icon-btn sm" type="button" title="暂停 promo-16x9.mp4" aria-label="暂停 promo-16x9.mp4"><span class="ic" data-icon="circle-pause" data-size="15"></span></button>
+                        <button class="icon-btn sm" type="button" title="取消 promo-16x9.mp4" aria-label="取消 promo-16x9.mp4"><span class="ic" data-icon="circle-x" data-size="15"></span></button>
+                      </span>
+                    </div>
+                    <div class="v120-meter" role="progressbar" aria-label="promo-16x9.mp4" aria-valuenow="42" aria-valuemin="0" aria-valuemax="100"><i style="width:42%"></i></div>
+                    <div class="v120-tr-meta tabular"><span>30.2 / 71.8 MB</span><span>3.4 MiB/s · 约 13 秒</span></div>
+                  </div>
+                </div>
+                <div class="v120-tr-item">
+                  <span class="ic" data-icon="upload" data-size="14" aria-hidden="true"></span>
+                  <div class="v120-tr-main">
+                    <div class="v120-tr-top">
+                      <span class="v120-tr-name">release-notes.md</span>
+                      <span class="v120-tr-status warn"><i class="dot warn"></i>等待云端确认</span>
+                    </div>
+                    <div class="v120-meter" role="progressbar" aria-label="release-notes.md" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><i style="width:100%"></i></div>
+                    <div class="v120-tr-meta tabular"><span>3.1 / 3.1 KB</span><span>尚不计为完成</span></div>
+                  </div>
+                </div>
+                <div class="v120-tr-item">
+                  <span class="ic" data-icon="image" data-size="14" aria-hidden="true"></span>
+                  <div class="v120-tr-main">
+                    <div class="v120-tr-top">
+                      <span class="v120-tr-name">cover@2x.png</span>
+                      <span class="v120-tr-tools">
+                        <button class="btn ghost sm" type="button"><span class="ic" data-icon="link" data-size="13"></span>复制链接</button>
+                        <button class="btn ghost sm" type="button"><span class="ic" data-icon="database" data-size="13"></span>在云端显示</button>
+                      </span>
+                    </div>
+                    <div class="v120-tr-meta v120-success-line tabular">
+                      <span class="v120-tr-status ok"><i class="dot ok"></i>已完成</span>
+                      <span>2.4 MB</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="v120-sheet v120-limits tabular">
+              <h4>传输与下载</h4>
+              <span>上传总限速</span><span>自定义</span><span class="v120-limit-value">4</span><span>MiB/s</span>
+              <span>下载总限速</span><span>不限速</span><span class="v120-limit-value off">—</span><span class="off">MiB/s</span>
+            </div>
+          </div>
+          <div class="panel-note">菜单栏摘要默认关闭。查看摘要保持窗口和未读状态不变。上传与下载限速分别由同向任务共享。</div>
+        </div>
+
+        <!-- Paste screenshot confirmation -->
+        <div class="panel">
+          <div class="panel-hd">
+            <div>
+              <span class="panel-title">剪贴板截图确认</span>
+              <span class="panel-meta" style="margin-left:var(--sp-2)">⌘V 显式触发 · 默认仅上传</span>
+            </div>
+          </div>
+          <div class="v120-stage">
+            <div class="v120-sheet">
+              <div class="m-hd">
+                <div style="min-width:0">
+                  <div class="m-title">上传剪贴板图片</div>
+                  <div class="v120-sheet-sub" style="margin-top:2px">保存到当前浏览目录，确认前不会写入云端</div>
+                </div>
+                <button class="icon-btn sm" type="button" aria-label="关闭截图确认" title="关闭"><span class="ic" data-icon="x" data-size="14"></span></button>
+              </div>
+              <div class="v120-shot-body">
+                <div class="v120-shot-preview">
+                  <svg viewBox="0 0 320 190" role="img" aria-label="剪贴板截图缩略图">
+                    <rect width="320" height="190" rx="8" fill="#eef1f5"/>
+                    <rect x="12" y="12" width="296" height="166" rx="8" fill="#ffffff" stroke="#d7dce4"/>
+                    <path d="M20 13h280a7 7 0 0 1 7 7v18H13V20a7 7 0 0 1 7-7Z" fill="#f7f8fa"/>
+                    <circle cx="25" cy="25" r="3" fill="#ff5f57"/>
+                    <circle cx="35" cy="25" r="3" fill="#febc2e"/>
+                    <circle cx="45" cy="25" r="3" fill="#28c840"/>
+                    <rect x="26" y="50" width="110" height="11" rx="3.5" fill="#1c1c1f"/>
+                    <rect x="26" y="68" width="150" height="6" rx="3" fill="#c7ccd6"/>
+                    <rect x="26" y="80" width="118" height="6" rx="3" fill="#d9dde5"/>
+                    <rect x="26" y="98" width="126" height="60" rx="7" fill="#dfe7f5"/>
+                    <path d="M26 143l32-25 24 17 24-29 46 37v15H26Z" fill="#3b82d6" opacity=".6"/>
+                    <circle cx="116" cy="116" r="11" fill="#f7e4c6" opacity=".9"/>
+                    <rect x="166" y="98" width="118" height="26" rx="7" fill="#1c1c1f"/>
+                    <rect x="178" y="108" width="70" height="6" rx="3" fill="#ffffff" opacity=".85"/>
+                    <rect x="166" y="132" width="62" height="26" rx="7" fill="#eef0f4" stroke="#d7dce4"/>
+                    <rect x="222" y="132" width="62" height="26" rx="7" fill="#eef0f4" stroke="#d7dce4"/>
+                  </svg>
+                </div>
+                <div class="v120-shot-info">
+                  <div class="v120-shot-meta">PNG · 1440 × 900 · 412 KB</div>
+                  <div class="fld">
+                    <span class="fld-lab">保存位置</span>
+                    <div class="inp is-ro v120-wrap-inp"><span class="ic ic-folder" data-icon="folder" data-size="14" aria-hidden="true"></span><span class="grow">晨浦七牛 · pet-catalog-images / 2026/assets</span></div>
+                  </div>
+                  <div class="fld">
+                    <span class="fld-lab">文件名</span>
+                    <div class="inp v120-wrap-inp"><span class="grow">截图-20261229-153045.png</span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="v120-retain"><span class="ic" data-icon="info" data-size="14" aria-hidden="true"></span><span>确认后将暂存一份本机私有图片，用于暂停和退出后恢复。上传完成或放弃后清理；可重试失败保留至清除记录或正常退出。不会保存到相册。</span></div>
+              <div class="v120-sheet-ft split">
+                <button class="btn ghost sm" type="button">取消</button>
+                <div class="v120-actions">
+                  <button class="btn secondary sm" type="button">上传并复制 Markdown</button>
+                  <button class="btn primary sm" type="button">上传</button>
+                </div>
+              </div>
+            </div>
+            <div class="v120-risk" role="group" aria-label="无法保证禁止覆盖时的名称确认">
+              <div class="v120-risk-title"><span class="ic" data-icon="alert-triangle" data-size="14" aria-hidden="true"></span>此桶不能保证拒绝同名写入</div>
+              <p>随机新名称能降低冲突概率，仍可能改变同名地址的当前内容。建议使用 <span class="mono">截图-20261229-153045-a7f3.png</span>。</p>
+              <div class="v120-risk-foot">
+                <span class="v120-muted">取消为默认选项；确认仅覆盖本次名称。</span>
+                <span class="v120-actions">
+                  <button class="btn secondary sm" type="button">使用此新名称上传</button>
+                  <button class="btn primary sm is-focus" type="button">取消</button>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div class="panel-note">只在浏览区按 ⌘V 打开确认，搜索、路径、改名和编辑器保留系统粘贴；没有隐藏监听、截屏或录屏权限。提交前再次核对名称，风险确认默认取消。</div>
+        </div>
+      </div>
+
+      <!-- CDN cache refresh -->
+      <div class="panel">
+        <div class="panel-hd">
+          <div>
+            <span class="panel-title">CDN 缓存刷新</span>
+            <span class="panel-meta" style="margin-left:var(--sp-2)">确认后核对具体 URL · 受理与完成分开</span>
+          </div>
+        </div>
+        <div class="v120-stage">
+          <div class="v120-cdn-grid">
+            <div class="v120-sheet">
+              <div class="v120-body">
+                <div>
+                  <div class="v120-sheet-title">刷新 CDN 缓存</div>
+                  <div class="v120-sheet-sub">确认后将消耗刷新配额，后续访问可能产生回源流量。</div>
+                </div>
+                <div class="v120-kv-list">
+                  <div class="v120-kv"><span>厂商 / 账号</span><b>七牛 Kodo · 晨浦七牛</b></div>
+                  <div class="v120-kv"><span>桶</span><b>pet-catalog-images</b></div>
+                  <div class="v120-kv"><span>业务域名</span><b class="mono">img.pet-catalog.example</b></div>
+                  <div class="v120-kv"><span>数量</span><b>3 个去重文件</b></div>
+                  <div class="v120-kv"><span>可用额度</span><b>额度未知</b></div>
+                </div>
+                <div class="v120-url-scroll" tabindex="0" aria-label="待刷新地址列表">
+                  <div class="v120-url mono">https://img.pet-catalog.example/2026/assets/cover@2x.png</div>
+                  <div class="v120-url mono">https://img.pet-catalog.example/2026/blog/cover@2x.png</div>
+                  <div class="v120-url mono">https://img.pet-catalog.example/2026/%E6%B5%B7%E6%8A%A5%201%3F.png</div>
+                </div>
+                <div class="v120-hint warn"><span class="ic" data-icon="alert-triangle" data-size="14" aria-hidden="true"></span><span>仅刷新列出的文件 URL。提交前重新核验回源映射。浏览器和带参数地址的缓存可能仍然有效。</span></div>
+              </div>
+              <div class="v120-sheet-ft split">
+                <span class="v120-muted"><span class="v120-kbd-hint"><span class="kbd">Esc</span> 返回</span></span>
+                <div class="v120-actions">
+                  <button class="btn secondary sm" type="button">确认刷新 3 项</button>
+                  <button class="btn primary sm is-focus" type="button">取消</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="v120-sheet">
+              <div class="v120-body">
+                <div>
+                  <div class="v120-sheet-title">刷新状态</div>
+                  <div class="v120-sheet-sub">3 个 URL · 按原始地址逐条匹配回执</div>
+                </div>
+                <div class="v120-cdn-summary">
+                  <span class="status-dot-label warn"><i class="dot warn"></i>已受理 1</span>
+                  <span class="status-dot-label ok"><i class="dot ok"></i>已完成 1</span>
+                  <span class="status-dot-label err"><i class="dot err"></i>已拒绝 1</span>
+                </div>
+                <div class="v120-url-scroll" tabindex="0" aria-label="缓存刷新逐条状态">
+                  <div class="v120-cdn-row">
+                    <div class="v120-cdn-main">
+                      <div class="v120-cdn-url mono">https://img.pet-catalog.example/2026/assets/cover@2x.png</div>
+                      <div class="v120-cdn-meta">已获取受理编号 · 任务编号 7Qm4x9K2 · 查询时间 15:31</div>
+                    </div>
+                    <span class="v120-cdn-state warn"><i class="dot warn"></i>已受理</span>
+                  </div>
+                  <div class="v120-cdn-row">
+                    <div class="v120-cdn-main">
+                      <div class="v120-cdn-url mono">https://img.pet-catalog.example/2026/blog/cover@2x.png</div>
+                      <div class="v120-cdn-meta">任务编号 7Qm4x9K2 · 完成于 15:31:42</div>
+                    </div>
+                    <span class="v120-cdn-state ok"><i class="dot ok"></i>已完成</span>
+                  </div>
+                  <div class="v120-cdn-row">
+                    <div class="v120-cdn-main">
+                      <div class="v120-cdn-url mono">https://img.pet-catalog.example/2026/%E6%B5%B7%E6%8A%A5%201%3F.png</div>
+                      <div class="v120-cdn-meta">无效 URL 或路径不匹配 · 仅失败项可核对后重试</div>
+                    </div>
+                    <span class="v120-cdn-state err"><i class="dot err"></i>已拒绝</span>
+                  </div>
+                </div>
+                <div class="v120-hint"><span class="ic" data-icon="info" data-size="14" aria-hidden="true"></span><span>“已受理”不等于“已完成”；打开记录或主动更新时才查询，不后台轮询，不一键重提整批。</span></div>
+              </div>
+              <div class="v120-sheet-ft split">
+                <span class="v120-muted">最近查询 15:31:42</span>
+                <div class="v120-actions">
+                  <button class="btn secondary sm" type="button">关闭</button>
+                  <button class="btn secondary sm" type="button">更新状态</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="panel-note">默认焦点在取消，仅显式确认后提交。列表刷新与 ⌘R 始终只刷新对象列表；上传、复制、保存和删除都不会提交 CDN 请求。混合结果逐项保留，结束跟踪不表示刷新成功。</div>
       </div>
     </div>
   </section>

@@ -176,7 +176,7 @@ fn include_upload_stem(dirs: &mut BTreeMap<String, String>, dir: &str, name: &st
         .or_insert_with(|| stem.to_owned());
 }
 
-fn list_existing_upload_children(
+pub(super) fn list_existing_upload_children(
     mut request: ListObjectsRequest,
     mut list: impl FnMut(ListObjectsRequest) -> Result<object_storage_domain::ObjectPage, String>,
 ) -> Result<BTreeSet<String>, String> {

@@ -185,6 +185,7 @@ pub struct UploadBody {
     done: u64,
     read_size: usize,
     pending: Bytes,
+    traffic: Option<super::bandwidth::Traffic>,
     tracker: StallTracker,
     outcome: Arc<Mutex<Outcome>>,
 }
@@ -206,6 +207,7 @@ impl UploadBody {
             done: 0,
             read_size: UPLOAD_FRAME_SIZE,
             pending: Bytes::new(),
+            traffic: super::bandwidth::Traffic::current(),
             tracker: StallTracker::new(),
             outcome: Default::default(),
         })
@@ -248,9 +250,12 @@ impl UploadBody {
             })?;
             self.pending = bytes.into();
         }
-        let bytes = self
-            .pending
-            .split_to(self.pending.len().min(UPLOAD_FRAME_SIZE));
+        let mut amount = self.pending.len().min(UPLOAD_FRAME_SIZE);
+        if let Some(traffic) = &mut self.traffic {
+            let _wait = self.tracker.pause_for_quota();
+            amount = traffic.acquire(amount).await?;
+        }
+        let bytes = self.pending.split_to(amount);
         self.done += bytes.len() as u64;
         if self.done == self.size() {
             self.finish().await?

@@ -89,9 +89,9 @@ pub struct CloudObject {
     pub mime_type: Option<String>,
     /// ETag（七牛为 hash 字段）
     pub etag: Option<String>,
-    /// 上传时间（Unix epoch 毫秒）
+    /// 修改时间（Unix epoch 毫秒，未知为 0）
     ///
-    /// 七牛 putTime 原始单位是 100ns，Provider 层已统一换算为毫秒。
+    /// 七牛按 lastModify 读取，不用上传时间代替。
     pub put_time_millis: i64,
 }
 

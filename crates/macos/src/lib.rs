@@ -13,6 +13,7 @@ pub mod clipboard;
 pub mod keychain;
 pub mod notifications;
 pub mod quicklook;
+pub mod status;
 pub mod system_events;
 pub mod termination;
 

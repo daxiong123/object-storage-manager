@@ -45,10 +45,20 @@ impl AppServices {
             .validate_source(&account, metadata.as_ref())
             .map_err(StorageError::InvalidInput)?;
         // 普通恢复、继续与重试不沿用原覆盖许可。编辑保存另由其内容快照判冲突。
+        let screenshot = request.op == TransferOp::Upload
+            && !request.is_text_save
+            && self.is_screenshot(&request.dest);
         if request.op == TransferOp::Upload
             && !request.is_text_save
-            && (request.restored || request.is_retry || request.restarted)
+            && (screenshot || request.restored || request.is_retry || request.restarted)
         {
+            if screenshot && account.provider != ProviderKind::Qiniu && !request.name_confirmed {
+                request
+                    .progress
+                    .require_name_confirmation()
+                    .map_err(StorageError::InvalidInput)?;
+                return Err(StorageError::InvalidInput("需要重新确认截图名称".into()).into());
+            }
             let mut query = ListObjectsRequest::new(&request.bucket);
             query.prefix = Some(request.key.clone());
             query.region = region;
@@ -59,7 +69,17 @@ impl AppServices {
                     .list_objects(query.clone())
                     .await
                     .inspect_err(|e| mark_preflight_failure(request, e))?;
-                check_upload_page(&page, &request.key)?;
+                if let Err(error) = check_upload_page(&page, &request.key) {
+                    if screenshot && matches!(error, StorageError::InvalidInput(_)) {
+                        let reset = if account.provider == ProviderKind::Qiniu {
+                            request.progress.reject_occupied_screenshot_name()
+                        } else {
+                            request.progress.require_name_confirmation()
+                        };
+                        reset.map_err(StorageError::InvalidInput)?;
+                    }
+                    return Err(error.into());
+                }
                 if !page.has_more() {
                     break;
                 }
@@ -74,6 +94,34 @@ impl AppServices {
             }
         }
         Ok((account, provider))
+    }
+
+    /// 只有七牛仅新建请求明确返回同名拒绝才继续编号。连接失败或不明回执不能重发。
+    pub fn record_upload_error(
+        &self,
+        provider: ProviderKind,
+        request: &TransferRequest,
+        error: StorageError,
+    ) -> String {
+        if provider == ProviderKind::Qiniu
+            && !request.is_text_save
+            && matches!(error, StorageError::Api { status: 614, .. })
+            && self.is_screenshot(&request.dest)
+        {
+            if let Err(reason) = request.progress.reject_occupied_screenshot_name() {
+                return format!("截图名称冲突：{reason}");
+            }
+        } else if matches!(error, StorageError::Io(_)) {
+            request.progress.mark_upload_source_issue();
+        } else if !request.is_text_save
+            && matches!(
+                error,
+                StorageError::Network(_) | StorageError::RateLimited(_)
+            )
+        {
+            request.progress.mark_retryable();
+        }
+        error.to_string()
     }
 
     /// 从这个已验证的只读句柄上传，中间不再按路径重新打开。
@@ -208,6 +256,11 @@ impl AppServices {
                             TransferCheckpoint::legacy(id.clone())
                         }
                     };
+                    if checkpoint.has_name_conflict() && !self.is_screenshot(Path::new(&row.dest)) {
+                        return Err(PersistenceError::Corrupt(
+                            "恢复队列中的截图名称确认记录与当前副本目录不匹配".into(),
+                        ));
+                    }
                     let kind = match parse_op(&row.kind)? {
                         TransferOp::Download => TransferKind::Download {
                             account_id: row.account_id,
@@ -767,6 +820,118 @@ mod tests {
             "draft",
         )
         .with_source_metadata(&path.metadata().unwrap())
+    }
+
+    #[test]
+    fn screenshot_restore_and_cleanup_are_bound_to_the_same_database() {
+        let dir = Sandbox::new();
+        let db = dir.0.join("queue.sqlite");
+        let source = {
+            let app = services_at(&db);
+            let account = app.list_accounts().unwrap().remove(0);
+            let (engine, rx) = capture_upload(&app);
+            app.enqueue_screenshot(&engine, &account, "b", "shot.png", b"private")
+                .unwrap();
+            let req = rx.try_recv().unwrap();
+            req.progress.require_name_confirmation().unwrap();
+            assert!(app.is_screenshot(&req.dest));
+            app.save_transfer_queue(&engine).unwrap();
+            req.dest
+        };
+        let finder_dir = dir
+            .0
+            .join("Finder")
+            .join(source.parent().unwrap().file_name().unwrap());
+        std::fs::create_dir_all(&finder_dir).unwrap();
+        let ordinary = finder_dir.join(source.file_name().unwrap());
+        std::fs::write(&ordinary, b"file").unwrap();
+
+        let app = AppServices::open_at(&db).unwrap();
+        let engine = frozen(&app);
+        assert!(app.is_screenshot(&source));
+        assert!(!app.is_screenshot(&ordinary));
+        app.clean_screenshots(&engine, false).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), b"private");
+        assert_eq!(app.restore_transfer_queue(&engine).unwrap(), 1);
+        let task = engine.snapshot().remove(0);
+        assert!(task.needs_name_confirmation);
+        assert_eq!(task.state, TransferState::Paused);
+        app.clean_screenshots(&engine, false).unwrap();
+        assert!(source.exists());
+        assert!(engine.cancel(task.id));
+        app.clean_screenshots(&engine, false).unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(&ordinary).unwrap(), b"file");
+    }
+
+    #[test]
+    fn misplaced_name_confirmation_rolls_back_queue_handoff() {
+        let dir = Sandbox::new();
+        let app = services_at(&dir.0.join("queue.sqlite"));
+        let account = app.list_accounts().unwrap().remove(0);
+        let (engine, rx) = capture_upload(&app);
+        app.enqueue_screenshot(&engine, &account, "b", "shot.png", b"private")
+            .unwrap();
+        let req = rx.try_recv().unwrap();
+        req.progress.require_name_confirmation().unwrap();
+        app.save_transfer_queue(&engine).unwrap();
+        let mut rows = app.take_transfers().unwrap();
+        let foreign = dir
+            .0
+            .join("other.ScreenshotSources")
+            .join(req.dest.file_name().unwrap());
+        rows[0].dest = foreign.to_str().unwrap().to_string();
+        app.replace_transfers(&rows).unwrap();
+        let restored = frozen(&app);
+        let error = app
+            .restore_transfer_queue(&restored)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("副本目录不匹配"), "{error}");
+        assert!(restored.snapshot().is_empty());
+        assert_eq!(app.take_transfers().unwrap()[0].dest, rows[0].dest);
+        assert!(req.dest.exists());
+    }
+
+    #[test]
+    fn only_qiniu_screenshot_api_conflict_can_renumber() {
+        let app = services();
+        for (provider, status, private, retry) in [
+            (ProviderKind::Qiniu, 614, true, true),
+            (ProviderKind::Qiniu, 500, true, false),
+            (ProviderKind::Qiniu, 614, false, false),
+            (ProviderKind::Aliyun, 614, true, false),
+            (ProviderKind::Tencent, 614, true, false),
+        ] {
+            let (engine, rx) = capture_upload(&app);
+            let directory = if private {
+                app.screenshot_dir.clone()
+            } else {
+                Path::new("Finder").join("photos.ScreenshotSources")
+            };
+            let source = directory.join("11737289-a6a7-4d89-863d-54653e57bafc.png");
+            let id = engine
+                .enqueue_upload("a", "b", "x.png", source, "x.png")
+                .unwrap();
+            let request = rx.try_recv().unwrap();
+            request.progress.begin_io().unwrap();
+            request.progress.begin_upload_commit().unwrap();
+            app.record_upload_error(
+                provider,
+                &request,
+                StorageError::Api {
+                    status,
+                    message: "test".into(),
+                },
+            );
+            if retry {
+                assert_eq!(rx.try_recv().unwrap().key, "x (1).png");
+                assert!(engine.cancel(id));
+            } else {
+                assert!(rx.try_recv().is_err());
+                assert!(engine.snapshot()[0].committing);
+            }
+        }
     }
 
     #[test]

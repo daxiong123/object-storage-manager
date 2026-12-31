@@ -279,6 +279,106 @@ impl TransferEngine {
         self.resume_matching(Some(id)) > 0
     }
 
+    /// 重命名预检前先核对原上传的身份与地域，不能向当前选中的其他桶列举候选。
+    pub fn pending_upload_region(
+        &self,
+        id: TransferId,
+        account: &Account,
+        key: &str,
+    ) -> Result<Option<String>, String> {
+        let st = self.inner.lock();
+        let slot = st.tasks.get(&id).ok_or("原传输已移除")?;
+        if !slot.task.needs_name_confirmation
+            || slot.task.state != TransferState::Paused
+            || !matches!(&slot.task.kind,TransferKind::Upload{account_id,key:k,..} if account_id==&account.id&&k==key)
+            || slot.binding.account != Some(batch::account_binding(account))
+        {
+            return Err("原任务或账号身份已变化，请重新粘贴截图".into());
+        }
+        Ok(slot.binding.region.clone())
+    }
+
+    /// 未提交时允许原账号与原桶在同一目录内确认一个新名称。
+    /// 授权仅在内存中保留至下一次派发，不进检查点。
+    pub fn confirm_upload_name(
+        &self,
+        id: TransferId,
+        expected_key: &str,
+        new_key: String,
+    ) -> Result<(), String> {
+        let mut st = self.inner.lock();
+        if st.exit_hold {
+            return Err(EXIT_HOLD.into());
+        }
+        let original = st.tasks.get(&id).ok_or("原上传任务已移除")?;
+        let TransferKind::Upload {
+            account_id,
+            bucket,
+            key,
+            ..
+        } = &original.task.kind
+        else {
+            return Err("不是上传任务".into());
+        };
+        let (folder, file) = new_key
+            .rsplit_once('/')
+            .map_or((None, new_key.as_str()), |(p, f)| (Some(p), f));
+        if !original.task.needs_name_confirmation
+            || original.task.state != TransferState::Paused
+            || key != expected_key
+            || key == &new_key
+            || new_key.len() > 1024
+            || key.rsplit_once('/').map(|(p, _)| p) != folder
+            || file
+                .strip_suffix(".png")
+                .is_none_or(|stem| matches!(stem.trim(), "" | "." | ".."))
+            || file.contains('\\')
+            || file.chars().any(char::is_control)
+        {
+            return Err("原任务或目标名称已变化，请重新确认".into());
+        }
+        if st.upload_in_use(account_id, bucket, &new_key) {
+            return Err("新名称正被其他上传使用，请重新确认".into());
+        }
+        let slot = st.slot_mut(id).expect("已核对上传任务");
+        slot.task.display_name = file.to_owned();
+        if let TransferKind::Upload { key, .. } = &mut slot.task.kind {
+            *key = new_key;
+        }
+        slot.task.needs_name_confirmation = false;
+        slot.task.state = TransferState::Queued;
+        slot.name_confirmed = true;
+        slot.name_conflict = None;
+        st.order.push_back(id);
+        drop(st);
+        self.inner.pump_and_notify();
+        Ok(())
+    }
+
+    /// 只在批次结算、隐藏提交结束或移除记录时交付一次回收请求。
+    pub fn take_source_cleanup_due(&self) -> bool {
+        std::mem::take(&mut self.inner.lock().source_cleanup_due)
+    }
+
+    /// 不能用界面可见快照决定临时来源能否清理。这里包含删号后仍等待回执的隐藏任务。
+    pub fn referenced_upload_paths(&self) -> std::collections::HashSet<PathBuf> {
+        self.inner
+            .lock()
+            .tasks
+            .values()
+            .filter_map(|slot| {
+                let task = &slot.task;
+                if let TransferKind::Upload { source, .. } = &task.kind
+                    && (task.state.is_active() || (task.retryable && task.retry_status.is_none()))
+                {
+                    Some(source.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     pub fn resume_paused(&self) -> usize {
         self.resume_matching(None)
     }
@@ -288,7 +388,10 @@ impl TransferEngine {
         let EngineState { tasks, order, .. } = &mut *st;
         let mut count = 0;
         for (&id, slot) in tasks.iter_mut() {
-            if only.is_none_or(|one| one == id) && slot.task.state == TransferState::Paused {
+            if only.is_none_or(|one| one == id)
+                && slot.task.state == TransferState::Paused
+                && !slot.task.needs_name_confirmation
+            {
                 slot.task.state = TransferState::Queued;
                 order.push_back(id);
                 count += 1;
@@ -396,6 +499,7 @@ impl TransferEngine {
             !delete
         });
         st.changed_progress.retain(|id| !removed.contains(id));
+        st.source_cleanup_due |= !removed.is_empty();
         drop(st);
         eprintln!(
             "[transfer] event=clear_ended batches={} rows={}",
@@ -449,6 +553,7 @@ impl TransferEngine {
             }
         }
         let n = before - tasks.len();
+        st.source_cleanup_due |= n > 0;
         drop(st);
         if n > 0 {
             self.inner.pump_and_notify();
@@ -469,6 +574,14 @@ impl TransferEngine {
         std::mem::take(&mut self.inner.lock().settled)
     }
     pub fn drain_terminal_saves(&self) -> Vec<TransferTask> {
+        self.drain_text_save_results()
+            .into_iter()
+            .map(|save| save.task)
+            .collect()
+    }
+
+    /// 与 drain_terminal_saves 消费同一队列，需按身份刷新结果时使用。
+    pub fn drain_text_save_results(&self) -> Vec<TextSaveResult> {
         std::mem::take(&mut self.inner.lock().terminal_saves)
     }
 
@@ -506,6 +619,10 @@ impl TransferEngine {
         for row in rows {
             let cp = &row.checkpoint;
             if uuid::Uuid::parse_str(&cp.batch_id).is_err()
+                || cp.name_conflict.is_some()
+                    && (cp.is_text_save
+                        || !matches!(&row.kind,TransferKind::Upload {key,..} if key.ends_with(".png")))
+                || cp.name_conflict == Some(NameConflict::AwaitingConfirmation) && !row.paused
                 || cp
                     .interrupted
                     .is_some_and(|p| p.total.is_some_and(|total| p.done > total))

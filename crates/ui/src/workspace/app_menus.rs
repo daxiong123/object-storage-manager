@@ -63,6 +63,11 @@ impl WorkspaceView {
                     .iter()
                     .any(|e| matches!(e, ListingEntry::Object(_))),
             has_selection: can_browse && !targets.is_empty(),
+            file_count: if can_browse && !targets.iter().any(|key| key.ends_with('/')) {
+                targets.len()
+            } else {
+                0
+            },
             single_file: can_browse && one_file,
             has_file_selection: can_browse && self.can_download_selection(),
             text_dirty,

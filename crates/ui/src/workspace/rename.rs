@@ -2,6 +2,8 @@
 
 use gpui::Focusable as _;
 
+use object_storage_app::AppServicesError;
+
 use super::*;
 
 /// 原名直接退出，不执行云端操作。
@@ -173,6 +175,8 @@ impl WorkspaceView {
         let Some(object) = self.selected_cloud_object() else {
             return;
         };
+        let expected = object.clone();
+        let target = self.current_browse_target();
         let key = object.key.clone();
         if self.has_preview_draft(&key) || self.has_pending_text_save(&key) {
             self.download_message = Some(DownloadMessage {
@@ -190,7 +194,7 @@ impl WorkspaceView {
         cx.subscribe_in(
             &editor,
             window,
-            |this, input, event: &InputEvent, window, cx| {
+            move |this, input, event: &InputEvent, window, cx| {
                 // 焦点切换可能在下一次编辑开始后才送达旧输入框的 Blur。
                 let Some((key, active)) = &this.renaming else {
                     return;
@@ -202,7 +206,7 @@ impl WorkspaceView {
                     InputEvent::PressEnter { .. }
                         if !super::input_is_ime_composing(input, window, cx) =>
                     {
-                        this.commit_rename(window, cx)
+                        this.commit_rename(&expected, target.as_ref(), window, cx)
                     }
                     InputEvent::PressEnter { .. } => {}
                     InputEvent::Change => {
@@ -271,7 +275,13 @@ impl WorkspaceView {
         }
     }
 
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_rename(
+        &mut self,
+        expected: &CloudObject,
+        target: Option<&(Account, Bucket)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.renaming_busy {
             return;
         }
@@ -299,14 +309,24 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let (Some(account_id), Some(bucket)) = (
-            self.selected_account_id.clone(),
-            self.selected_bucket.clone(),
-        ) else {
-            self.rename_error = Some("请先选择空间".into());
+        let Some((owner, scope)) = target else {
+            self.rename_error = Some("空间身份不可用，请重新选择".into());
             cx.notify();
             return;
         };
+        let target_current = self
+            .current_browse_target()
+            .is_some_and(|(account, bucket)| {
+                remote_navigation::same_account_identity(&account, owner) && &bucket == scope
+            });
+        if !target_current || self.selected_cloud_object() != Some(expected) {
+            self.rename_error = Some("来源对象或空间已经变化，请重新选择".into());
+            cx.notify();
+            return;
+        }
+        let owner = owner.clone();
+        let bucket = scope.name.clone();
+        let expected = expected.clone();
         let prefix = self.listing_prefix().map(str::to_string);
         let generation = self.object_gen;
         let services = Arc::clone(&self.services);
@@ -318,8 +338,9 @@ impl WorkspaceView {
             let (account_id, bucket, old_key, new_key, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = services.rename_object(&account_id, &bucket, &old_key, &new_key);
-                    (account_id, bucket, old_key, new_key, result)
+                    let result =
+                        services.rename_object_checked(&owner, &bucket, &expected, &new_key);
+                    (owner.id, bucket, old_key, new_key, result)
                 })
                 .await;
             eprintln!(
@@ -337,8 +358,24 @@ impl WorkspaceView {
                     .is_some_and(|(_, active)| *active == editor);
                 match result {
                     Ok(()) => {
+                        view.record_uploaded_paths_removed(
+                            &account_id,
+                            &bucket,
+                            std::slice::from_ref(&old_key),
+                        );
+                        view.record_uploaded_paths_replaced(
+                            &account_id,
+                            &bucket,
+                            std::slice::from_ref(&new_key),
+                        );
                         if same_listing {
-                            view.apply_renamed_key(&old_key, &new_key);
+                            if !view.advanced_targets_changed(
+                                vec![old_key.clone()],
+                                vec![new_key.clone()],
+                                cx,
+                            ) {
+                                view.apply_renamed_key(&old_key, &new_key);
+                            }
                             view.download_message = Some(DownloadMessage {
                                 is_error: false,
                                 text: format!(
@@ -354,13 +391,57 @@ impl WorkspaceView {
                         }
                     }
                     Err(error) => {
+                        let unknown_source = matches!(
+                            &error,
+                            AppServicesError::SourceUnknown(_) | AppServicesError::MoveUnknown(_)
+                        );
+                        let target_present = matches!(
+                            &error,
+                            AppServicesError::SourceRetained(_)
+                                | AppServicesError::SourceUnknown(_)
+                        );
+                        let unknown_target = matches!(
+                            &error,
+                            AppServicesError::DestinationUnknown(_)
+                                | AppServicesError::MoveUnknown(_)
+                        );
+                        if unknown_source {
+                            view.record_uploaded_paths_unconfirmed(
+                                &account_id,
+                                &bucket,
+                                std::slice::from_ref(&old_key),
+                            );
+                        }
+                        if target_present {
+                            view.record_uploaded_paths_replaced(
+                                &account_id,
+                                &bucket,
+                                std::slice::from_ref(&new_key),
+                            );
+                        } else if unknown_target {
+                            view.record_uploaded_paths_unconfirmed(
+                                &account_id,
+                                &bucket,
+                                std::slice::from_ref(&new_key),
+                            );
+                        }
+                        // 一旦提交状态未知或部分成功，需要重新核对路径再执行。
+                        if target_present || unknown_target || unknown_source {
+                            if same_listing {
+                                view.invalidate_advanced_search(cx);
+                            }
+                            if still_editing {
+                                view.discard_rename();
+                                view.restore_workspace_focus(window, cx);
+                            }
+                        }
                         // 目标可能已经生成，保留原始分步诊断。不要自动发起第二次复制。
                         let detail = format!("“{}”重命名失败：{error}", display_name(&old_key));
                         view.download_message = Some(DownloadMessage {
                             is_error: true,
                             text: detail,
                         });
-                        if still_editing {
+                        if still_editing && !(target_present || unknown_target || unknown_source) {
                             view.rename_error = Some("重命名失败，请核对文件列表".into());
                             if !view.preview_overlay_open && view.pending_prompt.is_none() {
                                 editor.update(cx, |state, cx| state.focus(window, cx));
@@ -648,9 +729,12 @@ mod tests {
                     cx,
                 );
                 assert_eq!(v.open_menu(), Some(OpenMenu::Object));
-                assert_eq!(
-                    v.object_menu_enabled_now(),
-                    vec![false, false, true, false, false, false, false]
+                assert!(
+                    object_menu_items()
+                        .into_iter()
+                        .zip(v.object_menu_enabled_now())
+                        .all(|(item, enabled)| enabled
+                            == matches!(item, ObjectMenuItem::Favorite | ObjectMenuItem::Download))
                 );
                 let state = v.app_menu_state(cx);
                 assert!(!state.single_file && !state.has_selection && state.has_file_selection);
@@ -710,6 +794,18 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1024.), px(680.)));
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
+                v.accounts = vec![Account {
+                    id: "test".into(),
+                    name: "测试".into(),
+                    provider: ProviderKind::Qiniu,
+                    access_key: "offline".into(),
+                    created_at_millis: 1,
+                }];
+                v.buckets = vec![Bucket {
+                    name: "bucket".into(),
+                    kind: ProviderKind::Qiniu,
+                    region: None,
+                }];
                 v.selected_account_id = Some("test".into());
                 v.selected_bucket = Some("bucket".into());
                 v.current_prefix = Some("images/".into());

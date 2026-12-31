@@ -1,20 +1,24 @@
 //! Aliyun OSS Provider
 //!
-//! 签名：OSS Signature V1（Header `Authorization: OSS AK:sig`）。
+//! 签名：OSS Signature V4。
 //! 列举空间走 `GET /`（GetService）；对象操作走 virtual-hosted
 //! `https://{bucket}.{location}.aliyuncs.com/{key}`。
 //! 测试可用 [`AliyunProvider::with_endpoint`] 指向本地 mock（path-style）。
 
+mod cdn;
+mod properties;
 mod sign;
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use object_storage_core::{ByteProgress, StorageError, StorageProvider};
 use object_storage_domain::{
     Bucket, CloudObject, ListObjectsRequest, ListingEntry, ObjectPage, ProviderKind,
 };
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, DATE, HeaderName};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 
 pub use sign::AliyunCredential;
 
@@ -28,11 +32,17 @@ pub struct AliyunProvider {
     upload_http: reqwest::Client,
     cred: AliyunCredential,
     service_base: reqwest::Url,
+    locations: Mutex<HashMap<String, (String, Instant)>>,
     /// 测试：所有请求打到 service_base（path-style），跳过 GetBucketLocation
     test_mode: bool,
 }
 
 impl AliyunProvider {
+    /// 账号切换会淘汰客户端缓存，不能把实例地址当作凭据身份。
+    pub fn same_credentials(&self, other: &Self) -> bool {
+        self.cred == other.cred
+    }
+
     pub fn new(cred: AliyunCredential) -> Self {
         Self::with_endpoint(cred, DEFAULT_SERVICE_ENDPOINT).expect("内置端点 URL 必然合法")
     }
@@ -43,9 +53,11 @@ impl AliyunProvider {
         let test_mode = service_base.host_str() == Some("127.0.0.1")
             || service_base.host_str() == Some("localhost");
         let http = reqwest::Client::builder()
+            .retry(reqwest::retry::never())
             .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .http1_only()
             .use_rustls_tls()
             .build()
@@ -57,6 +69,7 @@ impl AliyunProvider {
             .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
             .http1_only()
             .use_rustls_tls()
             .build()
@@ -64,6 +77,7 @@ impl AliyunProvider {
         let upload_http = reqwest::Client::builder()
             .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .http1_only()
             .use_rustls_tls()
             .build()
@@ -74,41 +88,46 @@ impl AliyunProvider {
             upload_http,
             cred,
             service_base,
+            locations: Mutex::default(),
             test_mode,
         })
     }
 
-    /// 同时发送 `Date` 与 `x-oss-date`（同一 GMT 字符串）。
-    /// 实测 OSS 服务端 StringToSign 的 Date 行仍填该时间，并且把 `x-oss-date`
-    /// 列入 CanonicalizedOSSHeaders；Date 留空会 SignatureDoesNotMatch。
-    fn signed_headers(
-        &self,
-        method: &str,
-        content_type: &str,
-        resource: &str,
-    ) -> Result<(String, String), StorageError> {
-        self.signed_headers_for(method, content_type, resource, false)
+    // 已通过签名请求确认的地域只在本账号实例短时复用。只授予列举与读写权限
+    // 的 RAM 用户不必为了查看对象属性额外获得 GetBucketLocation 权限。
+    fn remember_location(&self, bucket: &str, location: &str) {
+        self.locations
+            .lock()
+            .expect("OSS 地域缓存锁已毒化")
+            .insert(bucket.to_owned(), (location.to_owned(), Instant::now()));
     }
-
-    fn signed_headers_for(
+    pub async fn sharing_region(
         &self,
-        method: &str,
-        content_type: &str,
-        resource: &str,
-        create_only: bool,
-    ) -> Result<(String, String), StorageError> {
-        let date = sign::http_gmt(SystemTime::now())?;
-        let mut oss_headers = format!("x-oss-date:{date}\n");
-        if create_only {
-            oss_headers.push_str("x-oss-forbid-overwrite:true\n")
-        }
-        let sts = sign::string_to_sign(method, "", content_type, &date, &oss_headers, resource);
-        let auth = sign::authorization(&self.cred, &sts);
-        Ok((date, auth))
-    }
-
-    async fn bucket_location(&self, bucket: &str) -> Result<String, StorageError> {
+        bucket: &str,
+        provided: Option<&str>,
+    ) -> Result<String, StorageError> {
         validate_bucket_name(bucket)?;
+        let Some(region) = provided.filter(|v| !v.is_empty()) else {
+            return self.bucket_location(bucket).await;
+        };
+        validate_region_name(region)?;
+        Ok(if region.starts_with("oss-") {
+            region.to_owned()
+        } else {
+            format!("oss-{region}")
+        })
+    }
+    pub async fn bucket_location(&self, bucket: &str) -> Result<String, StorageError> {
+        validate_bucket_name(bucket)?;
+        if let Some((location, at)) = self
+            .locations
+            .lock()
+            .expect("OSS 地域缓存锁已毒化")
+            .get(bucket)
+            && at.elapsed() < Duration::from_secs(900)
+        {
+            return Ok(location.clone());
+        }
         if self.test_mode {
             return Ok(DEFAULT_LOCATION.to_string());
         }
@@ -123,28 +142,35 @@ impl AliyunProvider {
             .map_err(|e| StorageError::InvalidInput(format!("location host 不合法: {e}")))?;
         url.set_path("/");
         url.set_query(Some("location"));
-        let resource = sign::canonicalized_resource(bucket, None, &[("location", "")]);
-        let (date, auth) = self.signed_headers("GET", "", &resource)?;
+        let (date, auth) = sign::headers(
+            &self.cred,
+            "GET",
+            DEFAULT_LOCATION,
+            &format!("/{bucket}/"),
+            "location",
+            false,
+        );
         let resp = self
             .http
             .get(url)
-            .header(DATE, date.clone())
-            .header(HeaderName::from_static("x-oss-date"), date.clone())
+            .header("x-oss-content-sha256", "UNSIGNED-PAYLOAD")
+            .header("x-oss-date", date)
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("bucket_location: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("bucket_location: {}", e.without_url())))?;
         let resp = self.check_status(resp, "bucket_location").await?;
         let text = text_or_invalid(resp, "bucket_location").await?;
-        let loc = xml_first(&text, "LocationConstraint").unwrap_or_default();
-        let location = if loc.is_empty() {
-            DEFAULT_LOCATION.to_string()
-        } else if loc.starts_with("oss-") {
+        let loc = xml_first(&text, "LocationConstraint")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| StorageError::InvalidResponse("OSS 响应未提供桶地域".into()))?;
+        let location = if loc.starts_with("oss-") {
             loc
         } else {
             format!("oss-{loc}")
         };
         validate_region_name(&location)?;
+        self.remember_location(bucket, &location);
         Ok(location)
     }
 
@@ -154,11 +180,6 @@ impl AliyunProvider {
         location: &str,
         key: &str,
     ) -> Result<reqwest::Url, StorageError> {
-        let location = if location.is_empty() {
-            DEFAULT_LOCATION
-        } else {
-            location
-        };
         validate_bucket_name(bucket)?;
         validate_region_name(location)?;
         if self.test_mode {
@@ -189,55 +210,61 @@ impl AliyunProvider {
             return Ok(resp);
         }
         let code = status.as_u16();
-        let body = resp.text().await.unwrap_or_default();
-        eprintln!(
-            "[aliyun] {context} HTTP {code} body={}",
-            truncate(&body, 800)
-        );
-        let oss_code = xml_first(&body, "Code").unwrap_or_default();
-        let message = xml_first(&body, "Message")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                if code == 403 && body.contains("403 Forbidden") {
-                    return "OSS 拒绝访问，通常是 Bucket 权限、Endpoint 区域或账号授权不匹配"
-                        .into();
-                }
-                if oss_code.is_empty() {
-                    truncate(&body, 300)
-                } else {
-                    oss_code.clone()
-                }
-            });
-        if oss_code == "SignatureDoesNotMatch" || oss_code == "InvalidAccessKeyId" {
-            let mut detail = format!("{context}: [{oss_code}] {message}");
-            if let Some(sts) = xml_first(&body, "StringToSign") {
-                detail.push_str(&format!("；服务端 StringToSign=[{sts}]"));
+        let mut resp = resp;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = match resp.chunk().await {
+            Ok(data) => data,
+            Err(err) => {
+                eprintln!(
+                    "[aliyun] {context} HTTP {code} error_body_read_failed timeout={}",
+                    err.is_timeout()
+                );
+                None
             }
-            return Err(StorageError::Auth(detail));
+        } {
+            if bytes.len() + chunk.len() > 64 * 1024 {
+                eprintln!("[aliyun] {context} HTTP {code} error_body_too_long");
+                break;
+            }
+            bytes.extend_from_slice(&chunk);
         }
-        if oss_code == "AccessDenied" || code == 403 {
-            if message.contains("ListBuckets")
-                || xml_first(&body, "AuthAction").as_deref() == Some("oss:ListBuckets")
-            {
+        let body = String::from_utf8_lossy(&bytes);
+        let cloud_code = xml_first(&body, "Code").unwrap_or_default();
+        let rid = xml_first(&body, "RequestId")
+            .filter(|s| s.len() <= 100 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .map(|s| format!(" RequestId=…{}", &s[s.len().saturating_sub(6)..]))
+            .unwrap_or_default();
+        eprintln!("[aliyun] {context} HTTP {code}{rid}");
+        let reason = match cloud_code.as_str() {
+            "SignatureDoesNotMatch" => "SignatureDoesNotMatch，签名校验失败",
+            "InvalidAccessKeyId" => "InvalidAccessKeyId，访问身份无效",
+            "RequestTimeTooSkewed" => "请求时间偏差过大，请检查系统时钟",
+            "NoSuchBucket" => "存储桶不存在，或不属于当前账号",
+            "NoSuchKey" => "对象不存在",
+            "SlowDown" => "请求过于频繁",
+            "AccessDenied" if context == "list_buckets" => {
                 return Err(StorageError::InvalidInput(
-                    "无法自动列举空间（当前账号缺少 oss:ListBuckets 权限）。请为 RAM 子账号补上该权限后重试"
-                        .into(),
+                    "无法自动列举空间，请核对 oss:ListBuckets 授权".into(),
                 ));
             }
-            return Err(StorageError::Api {
-                status: code,
-                message: format!("{context}: {message}"),
-            });
+            "AccessDenied" => "OSS 拒绝访问，当前操作未获授权",
+            _ if code == 403 => "OSS 拒绝访问，原因待核实",
+            _ => "OSS 请求未完成",
+        };
+        let message = format!("{context}: {reason}{rid}");
+        if matches!(
+            cloud_code.as_str(),
+            "SignatureDoesNotMatch" | "InvalidAccessKeyId"
+        ) || code == 401
+        {
+            return Err(StorageError::Auth(message));
         }
-        if code == 401 {
-            return Err(StorageError::Auth(format!("{context}: {message}")));
-        }
-        if code == 503 || code == 429 {
-            return Err(StorageError::RateLimited(format!("{context}: {message}")));
+        if matches!(code, 503 | 429) || cloud_code == "SlowDown" {
+            return Err(StorageError::RateLimited(message));
         }
         Err(StorageError::Api {
             status: code,
-            message: format!("{context}: {message}"),
+            message,
         })
     }
 }
@@ -258,28 +285,37 @@ impl StorageProvider for AliyunProvider {
     }
 
     async fn list_buckets(&self) -> Result<Vec<Bucket>, StorageError> {
-        let resource = sign::canonicalized_resource("", None, &[]);
         let mut buckets = Vec::new();
         let mut marker: Option<String> = None;
         // GetService 每页最多 100 个 Bucket，超出时 IsTruncated=true + NextMarker；
         // 不翻页的话第 101 个起的空间永远不会出现在侧栏。页数上限防服务端异常死循环。
         for _ in 0..1000 {
-            let (date, auth) = self.signed_headers("GET", "", &resource)?;
             let mut url = self.service_base.clone();
             url.set_path("/");
             url.set_query(None);
             if let Some(marker) = &marker {
-                url.query_pairs_mut().append_pair("marker", marker);
+                url.set_query(Some(&format!(
+                    "marker={}",
+                    sign::percent_encode_query(marker)
+                )));
             }
+            let (date, auth) = sign::headers(
+                &self.cred,
+                "GET",
+                DEFAULT_LOCATION,
+                "/",
+                url.query().unwrap_or_default(),
+                false,
+            );
             let resp = self
                 .http
                 .get(url)
-                .header(DATE, date.clone())
-                .header(HeaderName::from_static("x-oss-date"), date.clone())
+                .header("x-oss-content-sha256", "UNSIGNED-PAYLOAD")
+                .header("x-oss-date", date)
                 .header(AUTHORIZATION, auth)
                 .send()
                 .await
-                .map_err(|e| StorageError::Network(format!("list_buckets: {e}")))?;
+                .map_err(|e| StorageError::Network(format!("list_buckets: {}", e.without_url())))?;
             let resp = self.check_status(resp, "list_buckets").await?;
             let text = text_or_invalid(resp, "list_buckets").await?;
             for block in xml_blocks(&text, "Bucket") {
@@ -287,6 +323,10 @@ impl StorageProvider for AliyunProvider {
                     continue;
                 };
                 let region = xml_first(&block, "Location");
+                if let Some(location) = region.as_deref().filter(|s| s.starts_with("oss-")) {
+                    validate_region_name(location)?;
+                    self.remember_location(&name, location);
+                }
                 buckets.push(Bucket {
                     name,
                     kind: ProviderKind::Aliyun,
@@ -299,7 +339,12 @@ impl StorageProvider for AliyunProvider {
                 (true, Some(next)) if marker.as_deref() != Some(next.as_str()) => {
                     marker = Some(next);
                 }
-                _ => return Ok(buckets),
+                (true, _) => {
+                    return Err(StorageError::InvalidResponse(
+                        "列桶分页缺少有效的下一页标记".into(),
+                    ));
+                }
+                (false, _) => return Ok(buckets),
             }
         }
         Err(StorageError::InvalidResponse(
@@ -314,16 +359,9 @@ impl StorageProvider for AliyunProvider {
         if request.limit == 0 {
             return Err(StorageError::InvalidInput("limit 必须大于 0".into()));
         }
-        let location = match request.region.as_deref().filter(|s| !s.is_empty()) {
-            Some(region) => {
-                if region.starts_with("oss-") {
-                    region.to_string()
-                } else {
-                    format!("oss-{region}")
-                }
-            }
-            None => self.bucket_location(&request.bucket).await?,
-        };
+        let location = self
+            .sharing_region(&request.bucket, request.region.as_deref())
+            .await?;
         let mut url = self.object_url(&request.bucket, &location, "")?;
         let mut sub: Vec<(String, String)> = Vec::new();
         if let Some(prefix) = &request.prefix {
@@ -339,33 +377,45 @@ impl StorageProvider for AliyunProvider {
         // 让服务端 return 编码后的 Key/Prefix/NextMarker：XML 1.0 非法控制字符
         // 不再让整页列举失败；解析侧统一 percent-decode（见 parse_list_bucket）。
         sub.push(("encoding-type".into(), "url".into()));
-        // ListObjects 的 prefix/delimiter/marker/max-keys 是普通查询参数，不属于 OSS V1
-        // CanonicalizedResource 的 subresource；服务端 StringToSign 只使用 `/{bucket}/`。
-        let resource = sign::canonicalized_resource(&request.bucket, None, &[]);
         let mut pairs: Vec<(&str, String)> = sub
             .iter()
-            .map(|(k, v)| (k.as_str(), sign::percent_encode_path(v)))
+            .map(|(k, v)| (k.as_str(), sign::percent_encode_query(v)))
             .collect();
         pairs.sort_by(|a, b| a.0.cmp(b.0));
         let qs = pairs
             .iter()
-            .map(|(k, v)| format!("{k}={v}"))
+            .map(|(k, v)| {
+                if v.is_empty() {
+                    (*k).to_owned()
+                } else {
+                    format!("{k}={v}")
+                }
+            })
             .collect::<Vec<_>>()
             .join("&");
         url.set_query(Some(&qs));
-        let (date, auth) = self.signed_headers("GET", "", &resource)?;
+        let (date, auth) = sign::headers(
+            &self.cred,
+            "GET",
+            &location,
+            &format!("/{}/", request.bucket),
+            &qs,
+            false,
+        );
         let resp = self
             .http
             .get(url)
-            .header(DATE, date.clone())
-            .header(HeaderName::from_static("x-oss-date"), date.clone())
+            .header("x-oss-content-sha256", "UNSIGNED-PAYLOAD")
+            .header("x-oss-date", date)
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("list_objects: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("list_objects: {}", e.without_url())))?;
         let resp = self.check_status(resp, "list_objects").await?;
         let text = text_or_invalid(resp, "list_objects").await?;
-        parse_list_bucket(&text)
+        let page = parse_list_bucket(&text)?;
+        self.remember_location(&request.bucket, &location);
+        Ok(page)
     }
 
     async fn stage_download(
@@ -387,17 +437,23 @@ impl StorageProvider for AliyunProvider {
         }
         let location = self.bucket_location(bucket).await?;
         let url = self.object_url(bucket, &location, key)?;
-        let resource = sign::canonicalized_resource(bucket, Some(key), &[]);
-        let (date, auth) = self.signed_headers("GET", "", &resource)?;
+        let (date, auth) = sign::headers(
+            &self.cred,
+            "GET",
+            &location,
+            &format!("/{bucket}/{key}"),
+            "",
+            false,
+        );
         let resp = self
             .download_http
             .get(url)
-            .header(DATE, date.clone())
-            .header(HeaderName::from_static("x-oss-date"), date.clone())
+            .header("x-oss-content-sha256", "UNSIGNED-PAYLOAD")
+            .header("x-oss-date", date)
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("download_object: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("download_object: {}", e.without_url())))?;
         let resp = self.check_status(resp, "download_object").await?;
         object_storage_core::StagedDownload::receive(resp, dest, plan, progress).await
     }
@@ -424,15 +480,21 @@ impl StorageProvider for AliyunProvider {
         let file_len = upload.size();
         let location = self.bucket_location(bucket).await?;
         let url = self.object_url(bucket, &location, key)?;
-        let resource = sign::canonicalized_resource(bucket, Some(key), &[]);
         let content_type = "application/octet-stream";
-        let (date, auth) = self.signed_headers_for("PUT", content_type, &resource, create_only)?;
+        let (date, auth) = sign::headers(
+            &self.cred,
+            "PUT",
+            &location,
+            &format!("/{bucket}/{key}"),
+            "",
+            create_only,
+        );
         let resp = upload
             .send(|body| {
                 let mut request = self
                     .upload_http
                     .put(url)
-                    .header(DATE, date.clone())
+                    .header("x-oss-content-sha256", "UNSIGNED-PAYLOAD")
                     .header("x-oss-date", date)
                     .header(CONTENT_TYPE, content_type)
                     .header(AUTHORIZATION, auth)
@@ -464,17 +526,23 @@ impl StorageProvider for AliyunProvider {
         }
         let location = self.bucket_location(bucket).await?;
         let url = self.object_url(bucket, &location, key)?;
-        let resource = sign::canonicalized_resource(bucket, Some(key), &[]);
-        let (date, auth) = self.signed_headers("DELETE", "", &resource)?;
+        let (date, auth) = sign::headers(
+            &self.cred,
+            "DELETE",
+            &location,
+            &format!("/{bucket}/{key}"),
+            "",
+            false,
+        );
         let resp = self
             .http
             .delete(url)
-            .header(DATE, date.clone())
-            .header(HeaderName::from_static("x-oss-date"), date.clone())
+            .header("x-oss-content-sha256", "UNSIGNED-PAYLOAD")
+            .header("x-oss-date", date)
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("delete_object: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("delete_object: {}", e.without_url())))?;
         let _resp = self.check_status(resp, "delete_object").await?;
         Ok(())
     }
@@ -498,22 +566,7 @@ impl StorageProvider for AliyunProvider {
             return Err(StorageError::InvalidInput("ttl_secs 必须大于 0".into()));
         }
         let location = self.bucket_location(bucket).await?;
-        let mut url = self.object_url(bucket, &location, key)?;
-        let expires = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| StorageError::InvalidInput(format!("signed_get_url: 系统时间异常: {e}")))?
-            .as_secs()
-            + ttl_secs;
-        let resource = sign::canonicalized_resource(bucket, Some(key), &[]);
-        let sts = sign::string_to_sign("GET", "", "", &expires.to_string(), "", &resource);
-        let sig = sign::signature_only(&self.cred, &sts);
-        let query = format!(
-            "OSSAccessKeyId={}&Expires={expires}&Signature={}",
-            sign::percent_encode_query(self.cred.access_key()),
-            sign::percent_encode_query(&sig)
-        );
-        url.set_query(Some(&query));
-        Ok(url.to_string())
+        self.share_url(bucket, &location, key, ttl_secs)
     }
 }
 
@@ -521,14 +574,6 @@ async fn text_or_invalid(resp: reqwest::Response, context: &str) -> Result<Strin
     resp.text()
         .await
         .map_err(|e| StorageError::InvalidResponse(format!("{context}: 读取响应失败: {e}")))
-}
-
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    }
 }
 
 /// OSS Bucket 名（主机标签）白名单：只允许 `[a-z0-9-]+`，拒绝点/斜杠/大写等
@@ -916,6 +961,25 @@ mod tests {
     }
 
     #[test]
+    fn properties_use_signed_head_without_requesting_content() {
+        let (addr, captured) = spawn_mock(200, "metadata");
+        let headers = tokio()
+            .block_on(test_provider(addr).head_object("b1", "docs/a +?#"))
+            .unwrap();
+        assert_eq!(headers.get("content-length").unwrap(), "8");
+        let request = captured.lock().unwrap().take().unwrap();
+        assert!(request.request_line.starts_with("HEAD "));
+        assert!(request.request_line.contains("docs/a%20%2B%3F%23"));
+        assert!(
+            request
+                .header("Authorization")
+                .unwrap()
+                .starts_with("OSS4-HMAC-SHA256")
+        );
+        assert!(request.header("content-length").is_none_or(|s| s == "0"));
+    }
+
+    #[test]
     fn create_only_upload_binds_policy_to_request_and_rejects_conflict() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let path =
@@ -954,17 +1018,17 @@ mod tests {
                 create_only.then_some("true")
             );
             let date = req.header("x-oss-date").unwrap();
-            let extra = if create_only {
-                "x-oss-forbid-overwrite:true\n"
-            } else {
-                ""
-            };
-            let sts = format!(
-                "PUT\n\napplication/octet-stream\n{date}\nx-oss-date:{date}\n{extra}/b1/a/b.bin"
-            );
             assert_eq!(
                 req.header("Authorization").unwrap(),
-                sign::authorization(&provider.cred, &sts)
+                sign::header_at(
+                    &provider.cred,
+                    "PUT",
+                    DEFAULT_LOCATION,
+                    "/b1/a/b.bin",
+                    "",
+                    create_only,
+                    date
+                )
             );
         }
         std::fs::remove_file(path).unwrap();
@@ -1000,7 +1064,7 @@ mod tests {
         );
         let line = captured.lock().unwrap().take().unwrap().request_line;
         assert!(
-            line.contains("prefix=images/")
+            line.contains("prefix=images%2F")
                 && line.contains("marker=page%202")
                 && !line.contains("delimiter="),
             "{line}"
@@ -1029,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn list_buckets_parses_xml_and_signs_v1() {
+    fn list_buckets_parses_xml_and_signs_v4() {
         let body = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>assets-prod</Name><Location>oss-cn-shanghai</Location></Bucket></Buckets></ListAllMyBucketsResult>"#;
         let (addr, captured) = spawn_mock(200, body);
         let provider = test_provider(addr);
@@ -1041,13 +1105,21 @@ mod tests {
         let req = captured.lock().unwrap().take().unwrap();
         assert!(req.request_line.starts_with("GET / "));
         let auth = req.header("Authorization").expect("必须带 OSS 签名");
-        assert!(auth.starts_with("OSS test-ak:"));
-        let date = req.header("x-oss-date").expect("必须带 x-oss-date");
-        let expected = sign::authorization(
-            &AliyunCredential::new("test-ak", "test-sk").unwrap(),
-            &sign::string_to_sign("GET", "", "", date, &format!("x-oss-date:{date}\n"), "/"),
+        assert!(auth.starts_with("OSS4-HMAC-SHA256 Credential=test-ak/"));
+        let date = req.header("x-oss-date").unwrap();
+        assert_eq!(req.header("x-oss-content-sha256"), Some("UNSIGNED-PAYLOAD"));
+        assert_eq!(
+            auth,
+            sign::header_at(
+                &provider.cred,
+                "GET",
+                DEFAULT_LOCATION,
+                "/",
+                "",
+                false,
+                date
+            )
         );
-        assert_eq!(auth, expected);
     }
 
     #[test]
@@ -1086,23 +1158,23 @@ mod tests {
             "request_line={}",
             req.request_line
         );
-        assert!(req.request_line.contains("delimiter=/"));
+        assert!(req.request_line.contains("delimiter=%2F"));
         assert!(req.request_line.contains("max-keys=100"));
         let auth = req.header("Authorization").unwrap();
         let date = req.header("x-oss-date").unwrap();
-        let resource = sign::canonicalized_resource("b1", None, &[]);
-        let expected = sign::authorization(
-            &AliyunCredential::new("test-ak", "test-sk").unwrap(),
-            &sign::string_to_sign(
+        assert_eq!(req.header("x-oss-content-sha256"), Some("UNSIGNED-PAYLOAD"));
+        assert_eq!(
+            auth,
+            sign::header_at(
+                &provider.cred,
                 "GET",
-                "",
-                "",
-                date,
-                &format!("x-oss-date:{date}\n"),
-                &resource,
-            ),
+                DEFAULT_LOCATION,
+                "/b1/",
+                "delimiter=%2F&encoding-type=url&max-keys=100",
+                false,
+                date
+            )
         );
-        assert_eq!(auth, expected);
     }
 
     #[test]
@@ -1120,19 +1192,19 @@ mod tests {
         );
         let auth = req.header("Authorization").unwrap();
         let date = req.header("x-oss-date").unwrap();
-        let resource = sign::canonicalized_resource("b1", Some("a/b"), &[]);
-        let expected = sign::authorization(
-            &AliyunCredential::new("test-ak", "test-sk").unwrap(),
-            &sign::string_to_sign(
+        assert_eq!(req.header("x-oss-content-sha256"), Some("UNSIGNED-PAYLOAD"));
+        assert_eq!(
+            auth,
+            sign::header_at(
+                &provider.cred,
                 "DELETE",
+                DEFAULT_LOCATION,
+                "/b1/a/b",
                 "",
-                "",
-                date,
-                &format!("x-oss-date:{date}\n"),
-                &resource,
-            ),
+                false,
+                date
+            )
         );
-        assert_eq!(auth, expected);
     }
 
     #[test]
@@ -1145,9 +1217,9 @@ mod tests {
             url.contains("/b1/a%20b/%E4%B8%AD%E6%96%87.png?"),
             "url={url}"
         );
-        assert!(url.contains("OSSAccessKeyId=test-ak"));
-        assert!(url.contains("Expires="));
-        assert!(url.contains("Signature="));
+        assert!(url.contains("x-oss-credential=test-ak%2F"));
+        assert!(url.contains("x-oss-expires=3600"));
+        assert!(url.contains("x-oss-signature="));
         assert!(!url.contains(' '), "url={url}");
         assert!(!url.contains("中文"), "url={url}");
     }
@@ -1159,6 +1231,69 @@ mod tests {
             .block_on(provider.signed_get_url("b1", "a", 0))
             .unwrap_err();
         assert!(matches!(err, StorageError::InvalidInput(_)), "实际 {err:?}");
+    }
+
+    #[test]
+    fn explicit_sharing_location_is_normalized_and_keeps_current_cache() {
+        let p = test_provider("127.0.0.1:9".parse().unwrap());
+        p.remember_location("assets", "oss-cn-beijing");
+        let rt = tokio();
+        for location in ["oss-cn-shanghai", "cn-shanghai"] {
+            assert_eq!(
+                rt.block_on(p.sharing_region("assets", Some(location)))
+                    .unwrap(),
+                "oss-cn-shanghai"
+            );
+        }
+        assert_eq!(
+            rt.block_on(p.sharing_region("assets", None)).unwrap(),
+            "oss-cn-beijing"
+        );
+    }
+
+    #[test]
+    fn verified_location_expires_and_is_isolated_by_provider() {
+        let addr = "127.0.0.1:9".parse().unwrap();
+        let provider = test_provider(addr);
+        provider.remember_location("bucket", "oss-cn-beijing");
+        assert_eq!(
+            tokio()
+                .block_on(provider.bucket_location("bucket"))
+                .unwrap(),
+            "oss-cn-beijing"
+        );
+        assert_eq!(
+            tokio()
+                .block_on(test_provider(addr).bucket_location("bucket"))
+                .unwrap(),
+            DEFAULT_LOCATION
+        );
+        provider
+            .locations
+            .lock()
+            .unwrap()
+            .get_mut("bucket")
+            .unwrap()
+            .1 -= Duration::from_secs(901);
+        assert_eq!(
+            tokio()
+                .block_on(provider.bucket_location("bucket"))
+                .unwrap(),
+            DEFAULT_LOCATION
+        );
+    }
+
+    #[test]
+    fn response_does_not_disclose_signed_url_or_server_message() {
+        let body = "<Error><Code>AccessDenied</Code><Message>https://b.example/k?token=hidden</Message><RequestId>000000123456</RequestId></Error>";
+        let (addr, _captured) = spawn_mock(403, body);
+        let err = tokio()
+            .block_on(test_provider(addr).list_buckets())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !err.contains("hidden") && !err.contains("https://") && !err.contains("000000123456")
+        );
     }
 
     #[test]

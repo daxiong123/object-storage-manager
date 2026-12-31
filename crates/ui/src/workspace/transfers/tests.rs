@@ -2,7 +2,7 @@ use super::*;
 use gpui::Modifiers;
 use model::{Row, project};
 
-pub(super) fn item(id: u64, batch: &str, state: TransferState) -> TransferTask {
+pub(in crate::workspace) fn item(id: u64, batch: &str, state: TransferState) -> TransferTask {
     let name = format!("image-{id:02}.jpg");
     TransferTask {
         id: TransferId(id),
@@ -24,6 +24,10 @@ pub(super) fn item(id: u64, batch: &str, state: TransferState) -> TransferTask {
         is_text_save: false,
         legacy: false,
         prior: BatchCounts::default(),
+        needs_name_confirmation: false,
+        uploaded: None,
+        speed: None,
+        quota_wait: None,
         downloaded: None,
         download_plan: Default::default(),
         error: (state == TransferState::Failed)
@@ -241,6 +245,7 @@ fn partial_progress_ignores_paused_bytes_and_preserves_selection(cx: &mut gpui::
     assert!(panel.apply_progress(
         &mut tasks,
         vec![ProgressUpdate {
+            speed: None,
             id: TransferId(7),
             done: 150,
             total: Some(200)
@@ -252,6 +257,7 @@ fn partial_progress_ignores_paused_bytes_and_preserves_selection(cx: &mut gpui::
     assert!(!panel.apply_progress(
         &mut tasks,
         vec![ProgressUpdate {
+            speed: None,
             id: TransferId(8),
             done: 1,
             total: None
@@ -470,7 +476,15 @@ fn source_issue_requires_explicit_confirmation_and_escape_returns_to_panel(
             };
             failed.source_issue = true;
             assert!(!model::may_retry(&failed));
-            assert!(model::may_resubmit(&failed));
+            assert!(model::may_resubmit(&view.services, &failed));
+            let mut ordinary = failed.clone();
+            if let TransferKind::Upload { source, .. } = &mut ordinary.kind {
+                *source =
+                    "Finder/pictures.ScreenshotSources/11737289-a6a7-4d89-863d-54653e57bafc.png"
+                        .into();
+            }
+            assert!(!model::is_screenshot_upload(&view.services, &ordinary));
+            assert!(model::may_resubmit(&view.services, &ordinary));
             view.settings.max_upload_size_mb = 0;
             view.transfers = vec![failed.clone()];
             view.transfer_panel.update(&view.transfers);
@@ -578,4 +592,101 @@ fn clear_records_removes_only_finished_groups_and_waits_for_history_writes(
         );
         assert!(view.services.transfer_history().unwrap().is_empty());
     });
+}
+
+#[gpui::test]
+fn transfer_panel_draws_title_status_and_request_id_at_expected_width(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::workspace::test_ui as h;
+    use object_storage_transfer::Speed;
+    use std::time::{Duration, Instant};
+    let (workspace, cx) = h::setup(cx, 1.);
+    for scale in [1., 1.4] {
+        let (c, mono) = cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                v.settings.ui_font_scale = scale;
+                crate::theme::apply_settings(&v.settings, Some(w), cx);
+                if !v.transfers_expanded {
+                    v.toggle_transfers(w, cx);
+                }
+                (
+                    crate::theme::app_colors(cx.theme().mode),
+                    cx.theme().mono_font_family.clone(),
+                )
+            })
+        });
+        for (state, label, color) in [
+            (
+                TransferState::Failed,
+                TransferState::Failed.label(),
+                c.danger,
+            ),
+            (TransferState::Waiting, "等待网络", c.warning),
+            (
+                TransferState::Completed,
+                TransferState::Completed.label(),
+                c.success,
+            ),
+            (
+                TransferState::Running,
+                TransferState::Running.label(),
+                c.accent,
+            ),
+            (
+                TransferState::Paused,
+                TransferState::Paused.label(),
+                c.warning,
+            ),
+        ] {
+            cx.update(|_, cx| {
+                workspace.update(cx, |v, cx| {
+                    let mut t = item(1, "files", state);
+                    let now = Instant::now();
+                    t.bytes_total = Some(100 << 20);
+                    t.bytes_done = 20 << 20;
+                    t.speed = Some(Speed::from_samples(
+                        &(0..=5)
+                            .map(|i| (now - Duration::from_secs(5 - i), i * 4 * 1024 * 1024))
+                            .collect::<Vec<_>>(),
+                    ));
+                    v.transfers = vec![t, item(2, "files", state)];
+                    v.transfer_panel.expanded.insert("files".into());
+                    v.transfer_panel.update(&v.transfers);
+                    assert!(
+                        v.transfer_panel
+                            .rows
+                            .iter()
+                            .any(|r| matches!(r, Row::Task { nested: true, .. }))
+                    );
+                    cx.notify();
+                })
+            });
+            h::draw(cx);
+            let panel = h::assert_visible(cx, "transfer-card");
+            assert!((panel.size.width - tokens::layout(424.).min(px(696.))).abs() <= px(0.5));
+            assert_eq!((panel.right(), panel.top()), (px(708.), px(48.)));
+            assert!(
+                h::labels()
+                    .iter()
+                    .any(|l| l.text == "传输" && l.size == Some(tokens::title().into()))
+            );
+            assert!(h::has(label), "{label} {:?}", h::labels());
+            let area = h::bounds(cx, "transfer-item-1");
+            assert!(panel.contains(&area.center()));
+            assert_eq!(h::dots(cx, area, color), 1);
+            if state == TransferState::Failed {
+                assert!(
+                    h::labels()
+                        .iter()
+                        .any(|l| l.text == "RequestId=abc123" && l.font.as_ref() == Some(&mono))
+                );
+            }
+            if state == TransferState::Running {
+                assert!(h::has("4.0 MiB/s · 约 20 秒"), "{:?}", h::labels());
+            } else {
+                assert!(!h::has("约 20 秒"));
+            }
+        }
+    }
 }

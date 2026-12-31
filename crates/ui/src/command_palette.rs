@@ -16,10 +16,12 @@ use gpui_component::{
 };
 
 use crate::actions::{
-    AddAccount, CheckForUpdates, CloseWindow, CopyObjectUrl, DeleteObject, DismissCommandPalette,
-    DownloadObject, EditAccount, FocusPath, NavigateBack, NavigateForward, OpenAbout, OpenObject,
-    OpenReleaseNotes, OpenSettings, OpenTransferDrawer, PauseAllTransfers, PreviewObject, Quit,
-    Refresh, RenameObject, ResumeAllTransfers, RevealInFinder, SaveTextObject, SelectObjectAll,
+    AddAccount, AddFavorite, AdvancedSearch, CdnHistory, CheckForUpdates, CloseWindow,
+    CopyMarkdown, CopyObjectKey, CopyObjectUrl, CopyOtherLink, DeleteObject, DismissCommandPalette,
+    DownloadObject, EditAccount, FocusPath, LocateObject, NavigateBack, NavigateForward,
+    ObjectDetails, OpenAbout, OpenObject, OpenReleaseNotes, OpenSettings, OpenTransferDrawer,
+    PasteScreenshot, PauseAllTransfers, PreviewObject, Quit, Refresh, RefreshCdn, RenameObject,
+    ResumeAllTransfers, RevealInFinder, SaveTextObject, SelectObjectAll, ShareDomains,
     ToggleSidebar, UploadFiles, UploadFolder,
 };
 use crate::theme;
@@ -301,6 +303,9 @@ impl CommandPaletteView {
             PaletteCommand::action("上传文件夹…", Box::new(UploadFolder))
                 .keywords(&["upload", "folder", "directory"])
                 .icon(crate::ui::folder_plus_icon()),
+            PaletteCommand::action("粘贴截图上传…", Box::new(PasteScreenshot))
+                .keywords(&["paste", "screenshot", "image", "upload", "粘贴", "截图"])
+                .icon(crate::ui::upload_icon()),
             PaletteCommand::action("刷新", Box::new(Refresh))
                 .keywords(&["refresh", "reload"])
                 .icon(named_icon(IconName::RefreshCw)),
@@ -316,12 +321,42 @@ impl CommandPaletteView {
             PaletteCommand::action("预览对象", Box::new(PreviewObject))
                 .keywords(&["preview", "quick look"])
                 .icon(named_icon(IconName::Eye)),
-            PaletteCommand::action("复制对象链接", Box::new(CopyObjectUrl))
+            PaletteCommand::action("详情", Box::new(ObjectDetails))
+                .keywords(&["details", "info", "properties", "metadata", "对象详情"])
+                .icon(named_icon(IconName::Info)),
+            PaletteCommand::action("在云端显示", Box::new(LocateObject))
+                .keywords(&["locate", "reveal", "cloud", "show", "云端", "定位"])
+                .icon(named_icon(IconName::FolderOpen)),
+            PaletteCommand::action("复制链接", Box::new(CopyObjectUrl))
                 .keywords(&["copy", "url", "link", "share"])
                 .icon(named_icon(IconName::Copy)),
+            PaletteCommand::action("复制其他链接…", Box::new(CopyOtherLink))
+                .keywords(&["copy", "other", "link", "ttl", "temporary", "链接"])
+                .icon(named_icon(IconName::Copy)),
+            PaletteCommand::action("复制对象 Key", Box::new(CopyObjectKey))
+                .keywords(&["copy", "key", "object", "path", "对象"])
+                .icon(named_icon(IconName::Copy)),
+            PaletteCommand::action("复制为 Markdown", Box::new(CopyMarkdown))
+                .keywords(&["copy", "markdown", "md", "link"])
+                .icon(named_icon(IconName::File)),
+            PaletteCommand::action("刷新 CDN 缓存…", Box::new(RefreshCdn))
+                .keywords(&["cdn", "refresh", "cache", "purge", "缓存"])
+                .icon(named_icon(IconName::RefreshCw)),
             PaletteCommand::action("保存并上传", Box::new(SaveTextObject))
                 .keywords(&["save", "upload", "edit"])
                 .icon(named_icon(IconName::CircleCheck)),
+            PaletteCommand::action("收藏当前目录", Box::new(AddFavorite))
+                .keywords(&["favorite", "star", "bookmark", "add", "收藏"])
+                .icon(named_icon(IconName::Plus)),
+            PaletteCommand::action("分享域名…", Box::new(ShareDomains))
+                .keywords(&["domain", "share", "cdn", "host", "域名", "分享"])
+                .icon(named_icon(IconName::Globe)),
+            PaletteCommand::action("高级搜索…", Box::new(AdvancedSearch))
+                .keywords(&["search", "advanced", "filter", "query", "筛选"])
+                .icon(named_icon(IconName::Search)),
+            PaletteCommand::action("查看 CDN 刷新记录", Box::new(CdnHistory))
+                .keywords(&["cdn", "history", "refresh", "record", "任务", "历史"])
+                .icon(named_icon(IconName::RefreshCw)),
             PaletteCommand::action("导航：后退", Box::new(NavigateBack))
                 .keywords(&["back", "navigate", "history"])
                 .icon(named_icon(IconName::ArrowLeft)),
@@ -393,9 +428,12 @@ impl CommandPaletteView {
 
 impl Render for CommandPaletteView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport_width = window.viewport_size().width;
-        let card_width = px(CARD_WIDTH).min((viewport_width - px(CARD_GUTTER * 2.)).max(px(0.)));
-        let left = (viewport_width - card_width) / 2.;
+        let viewport = window.viewport_size();
+        let card_width = px(CARD_WIDTH).min((viewport.width - px(CARD_GUTTER * 2.)).max(px(0.)));
+        let left = (viewport.width - card_width) / 2.;
+        let top = px(96.);
+        let max_card_h = (viewport.height - top - tokens::pad_stage()).max(px(180.));
+        let list_max_h = px(320.).min((max_card_h - px(112.)).max(px(120.)));
         let confirm_owner = cx.weak_entity();
         let cancel_owner = cx.weak_entity();
 
@@ -426,7 +464,7 @@ impl Render for CommandPaletteView {
         let command = command
             .with_size(Size::Large)
             .placeholder("搜索命令…")
-            .max_h(px(320.))
+            .max_h(list_max_h)
             .empty(|_, _, cx| empty_state(cx))
             .footer(|_, _, cx| footer(cx))
             .on_query(move |query, _window, cx| {
@@ -449,10 +487,13 @@ impl Render for CommandPaletteView {
 
         let c = crate::theme::app_colors(cx.theme().mode);
         v_flex()
+            .debug_selector(|| "command-palette-card".into())
             .absolute()
             .left(left)
-            .top(px(96.))
+            .top(top)
             .w(card_width)
+            .max_h(max_card_h)
+            .overflow_hidden()
             .rounded(tokens::radius_lg())
             .shadow(theme::modal_shadow(cx.theme().mode))
             .bg(c.popover)
@@ -539,6 +580,57 @@ mod tests {
         assert_eq!(flat_index(1, 2, IndexPath::new(0).section(1)), Some(1));
         assert_eq!(flat_index(1, 2, IndexPath::new(1).section(1)), None);
         assert_eq!(flat_index(1, 1, IndexPath::new(0).section(1)), None);
+    }
+
+    #[test]
+    fn default_commands_include_new_object_and_bucket_actions() {
+        let commands = CommandPaletteView::default_commands();
+        let titles: Vec<&str> = commands.iter().map(|c| c.title.as_ref()).collect();
+        let expected = [
+            "粘贴截图上传…",
+            "详情",
+            "在云端显示",
+            "复制链接",
+            "复制其他链接…",
+            "复制对象 Key",
+            "复制为 Markdown",
+            "刷新 CDN 缓存…",
+            "收藏当前目录",
+            "分享域名…",
+            "高级搜索…",
+            "查看 CDN 刷新记录",
+        ];
+        for title in expected {
+            let command = commands
+                .iter()
+                .find(|command| command.title.as_ref() == title)
+                .unwrap_or_else(|| panic!("命令面板缺少「{title}」"));
+            assert!(matches!(&command.kind, CommandKind::Action(_)));
+        }
+
+        let index_of = |title: &str| titles.iter().position(|t| *t == title).unwrap();
+        let copy_link = index_of("复制链接");
+        assert!(index_of("复制其他链接…") > copy_link);
+        assert!(index_of("复制对象 Key") > copy_link);
+        assert!(index_of("复制为 Markdown") > copy_link);
+        assert!(index_of("刷新 CDN 缓存…") > copy_link);
+
+        for (query, title) in [
+            ("screenshot", "粘贴截图上传…"),
+            ("markdown", "复制为 Markdown"),
+            ("key", "复制对象 Key"),
+            ("cdn", "刷新 CDN 缓存…"),
+            ("cdn", "查看 CDN 刷新记录"),
+            ("domain", "分享域名…"),
+            ("favorite", "收藏当前目录"),
+            ("filter", "高级搜索…"),
+        ] {
+            let command = commands
+                .iter()
+                .find(|command| command.title.as_ref() == title)
+                .unwrap_or_else(|| panic!("命令面板缺少「{title}」"));
+            assert!(command_matches(command, query));
+        }
     }
 
     #[gpui::test]

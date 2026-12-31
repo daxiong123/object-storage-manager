@@ -468,6 +468,7 @@ impl WorkspaceView {
             self.restore_workspace_focus(window, cx);
             cx.notify();
         }
+        self.finish_search_preview(cx);
     }
 
     pub(super) fn request_preview_leave(
@@ -1027,6 +1028,169 @@ impl WorkspaceView {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn completed_text_saves_recheck_search_without_losing_active_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::{advanced_search::write_fixture::*, test_ui as h};
+        let (workspace, cx) = h::setup(cx, 1.);
+        for (size, close_early) in [(20_u64, false), (20, true), (8, false)] {
+            let cloud = SearchCloud::new(&["x.txt"]);
+            let body = "A".repeat(size as usize);
+            let (account, runtime, generation) = cx.update(|w, cx| {
+                workspace.update(cx, |v, cx| {
+                    let generation = cloud.setup(v, &[], cx);
+                    set_text_filter(v);
+                    v.toggle_object_key_selection("x.txt", cx);
+                    assert_eq!(v.selected_cloud_object().unwrap().size, 6);
+                    v.preview_overlay_open = true;
+                    v.preview_text = Some("before".into());
+                    v.text_editor = Some(v.build_text_editor(body.clone(), "text", w, cx));
+                    (
+                        v.accounts[0].clone(),
+                        v.services.runtime_handle(),
+                        generation,
+                    )
+                })
+            });
+            let engine = Arc::new(TransferEngine::new(
+                runtime.clone(),
+                Arc::new(move |_| Box::pin(async move { Ok(size) })),
+                1,
+            ));
+            let mut changed = engine.subscribe();
+            let source = prepare_save_snapshot(&body, "before")
+                .unwrap()
+                .keep()
+                .join(SAVE_SOURCE);
+            let task_id = engine
+                .enqueue_batch(vec![
+                    TransferItem::new(
+                        TransferKind::Upload {
+                            account_id: account.id.clone(),
+                            bucket: "assets".into(),
+                            key: "x.txt".into(),
+                            source: source.clone(),
+                        },
+                        "x.txt",
+                    )
+                    .for_account(&account)
+                    .text_save(),
+                ])
+                .unwrap()[0];
+            runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    while engine.snapshot()[0].state.is_active() {
+                        changed.changed().await.unwrap();
+                    }
+                })
+                .await
+                .unwrap();
+            });
+            assert_eq!(engine.clear_completed(), 1);
+            assert!(engine.drain_uploaded_objects().is_empty());
+            cloud.server.reply(200, serde_json::json!({"items":[{"key":"x.txt","fsize":size,"hash":"new","lastModify":17175185400000000_i64}]}));
+            cx.update(|w, cx| {
+                workspace.update(cx, |v, cx| {
+                    let target = TextTarget {
+                        account,
+                        bucket: "assets".into(),
+                        key: "x.txt".into(),
+                        generation: v.preview_gen,
+                    };
+                    assert!(target.is_current(v));
+                    v.preview_edit.pending = Some(TextSubmission {
+                        target,
+                        task_id,
+                        body: body.clone(),
+                    });
+                    v.engine = engine;
+                    v.consume_transfers(cx);
+                    assert!(v.preview_edit.saved && v.preview_text.as_ref() == Some(&body));
+                    if close_early {
+                        v.close_preview_overlay(w, cx);
+                    } else {
+                        v.text_editor =
+                            Some(v.build_text_editor("next draft".into(), "text", w, cx));
+                    }
+                })
+            });
+            h::draw(cx);
+            let requests = cloud.server.take_requests();
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert!(requests[0].starts_with("GET /list?"));
+            assert!(!source.exists());
+            cx.update(|w, cx| {
+                workspace.update(cx, |v, cx| {
+                    assert_invalidated(v, generation);
+                    if !close_early {
+                        assert!(v.preview_overlay_open && v.preview_text_dirty(cx));
+                        assert_eq!(
+                            v.text_editor.as_ref().unwrap().read(cx).value().as_ref(),
+                            "next draft"
+                        );
+                        assert_eq!(v.selected_object_key.as_deref(), Some("x.txt"));
+                        v.text_editor = Some(v.build_text_editor(body.clone(), "text", w, cx));
+                        v.close_preview_overlay(w, cx);
+                    }
+                    assert!(!v.preview_overlay_open);
+                    replay_page(v, generation, &["x.txt"], cx);
+                    if size > 10 {
+                        assert!(v.entries.is_empty() && v.selected_object_keys.is_empty());
+                        assert!(v.selected_object_key.is_none() && v.selection_anchor.is_none());
+                    } else {
+                        assert_eq!(v.entries.len(), 1);
+                        let object = v.selected_cloud_object().unwrap();
+                        assert_eq!(object.size, size);
+                        assert_eq!(object.etag.as_deref(), Some("new"));
+                    }
+                })
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn search_ignores_unrelated_or_unsuccessful_text_saves(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::{advanced_search::write_fixture::*, test_ui as h};
+        use object_storage_transfer::{TextSaveResult, UploadAccount};
+        let (workspace, cx) = h::setup(cx, 1.);
+        let cloud = SearchCloud::new(&["x.txt"]);
+        cx.update(|_, cx| {
+            workspace.update(cx, |v, cx| {
+                let generation = cloud.setup(v, &[], cx);
+                set_text_filter(v);
+                let account = v.accounts[0].clone();
+                let mut previous = account.clone();
+                previous.access_key = "previous".into();
+                let event = |owner: &Account, bucket: &str, region: &str, state| {
+                    let target = TextTarget {
+                        account: owner.clone(),
+                        bucket: bucket.into(),
+                        key: "x.txt".into(),
+                        generation: v.preview_gen,
+                    };
+                    TextSaveResult {
+                        task: text_task(&target, "snapshot".into(), state),
+                        account: UploadAccount::from(owner),
+                        region: Some(region.into()),
+                    }
+                };
+                let saves = [
+                    event(&previous, "assets", "z0", TransferState::Completed),
+                    event(&account, "elsewhere", "z0", TransferState::Completed),
+                    event(&account, "assets", "z1", TransferState::Completed),
+                    event(&account, "assets", "z0", TransferState::Failed),
+                    event(&account, "assets", "z0", TransferState::Cancelled),
+                ];
+                v.observe_transfer_writes(Vec::new(), &saves, cx);
+                assert_eq!(v.browse_generation, generation);
+                assert_eq!(v.entries.len(), 1);
+            })
+        });
+        h::draw(cx);
+        assert!(cloud.server.take_requests().is_empty());
+    }
+
     fn dirty_quit_with_transfer(
         cx: &mut gpui::TestAppContext,
     ) -> (
@@ -1275,6 +1439,10 @@ mod tests {
             legacy: false,
             prior: Default::default(),
             download_plan: Default::default(),
+            needs_name_confirmation: false,
+            uploaded: None,
+            speed: None,
+            quota_wait: None,
             downloaded: None,
             display_name: "x.txt".into(),
             state,

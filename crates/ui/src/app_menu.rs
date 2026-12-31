@@ -13,12 +13,14 @@ use gpui::{Menu, MenuItem, OsAction};
 use gpui_component::ActiveTheme as _;
 
 use crate::actions::{
-    AddAccount, CheckForUpdates, CloseWindow, Copy, CopyObjectUrl, Cut, DeleteObject,
-    DownloadObject, EditAccount, FocusPath, HideApp, HideOtherApps, MinimizeWindow, NavigateBack,
-    NavigateForward, OpenAbout, OpenCommandPalette, OpenObject, OpenReleaseNotes, OpenSettings,
-    OpenTransferDrawer, Paste, PauseAllTransfers, PreviewObject, Quit, Redo, Refresh, RenameObject,
-    ResumeAllTransfers, RevealInFinder, SaveTextObject, SelectAll, SelectObjectAll, ShowAllApps,
-    ToggleSidebar, Undo, UploadFiles, UploadFolder, ZoomWindow,
+    AddAccount, AddFavorite, AdvancedSearch, CdnHistory, CheckForUpdates, CloseWindow, Copy,
+    CopyMarkdown, CopyObjectKey, CopyObjectUrl, CopyOtherLink, Cut, DeleteObject, DownloadObject,
+    EditAccount, FocusPath, HideApp, HideOtherApps, LocateObject, MinimizeWindow, NavigateBack,
+    NavigateForward, ObjectDetails, OpenAbout, OpenCommandPalette, OpenObject, OpenReleaseNotes,
+    OpenSettings, OpenTransferDrawer, Paste, PasteScreenshot, PauseAllTransfers, PreviewObject,
+    Quit, Redo, Refresh, RefreshCdn, RenameObject, ResumeAllTransfers, RevealInFinder,
+    SaveTextObject, SelectAll, SelectObjectAll, ShareDomains, ShowAllApps, ToggleSidebar, Undo,
+    UploadFiles, UploadFolder, ZoomWindow,
 };
 
 /// 菜单栏依赖的全部应用状态。只放**影响菜单显示**的位（判等去重由此成立）。
@@ -33,12 +35,22 @@ pub struct AppMenuState {
     pub has_selection: bool,
     /// 选中对象恰为一个文件（非目录、非多选）。
     pub single_file: bool,
+    /// 选中项全部是普通文件（单选或多选），可批量复制链接 / Key、刷新 CDN 缓存。
+    pub file_count: usize,
     /// 选中对象里至少有一个文件（多选时「下载…」可批量下载）。
     pub has_file_selection: bool,
     /// 文本预览里有未保存的编辑（决定「保存并上传」可用）。
     pub text_dirty: bool,
     pub has_active_transfers: bool,
     pub has_paused_transfers: bool,
+}
+
+pub(crate) fn with_selection_count(label: &'static str, count: usize) -> gpui::SharedString {
+    if count > 1 {
+        format!("{label}（{count}）").into()
+    } else {
+        label.into()
+    }
 }
 
 /// 侧栏开关的菜单文案。
@@ -80,6 +92,8 @@ pub fn build_app_menus(state: AppMenuState, app_name: &str) -> Vec<Menu> {
             MenuItem::action("添加账号…", AddAccount),
             MenuItem::action("修改账号信息…", EditAccount).disabled(!state.has_accounts),
             MenuItem::separator(),
+            MenuItem::action("粘贴截图上传…", PasteScreenshot).disabled(!state.has_bucket),
+            MenuItem::separator(),
             MenuItem::action("关闭窗口", CloseWindow),
         ]),
         Menu::new("编辑").items([
@@ -106,12 +120,31 @@ pub fn build_app_menus(state: AppMenuState, app_name: &str) -> Vec<Menu> {
         Menu::new("对象").items([
             MenuItem::action("打开", OpenObject).disabled(!state.single_file),
             MenuItem::action("预览", PreviewObject).disabled(!state.single_file),
+            MenuItem::action("详情", ObjectDetails).disabled(!state.single_file),
+            MenuItem::action("在云端显示", LocateObject).disabled(!state.single_file),
             MenuItem::action("在 Finder 中显示", RevealInFinder).disabled(!state.single_file),
             MenuItem::separator(),
-            MenuItem::action("复制链接", CopyObjectUrl).disabled(!state.single_file),
+            MenuItem::action(
+                with_selection_count("复制链接", state.file_count),
+                CopyObjectUrl,
+            )
+            .disabled(state.file_count == 0),
+            MenuItem::action("复制其他链接…", CopyOtherLink).disabled(state.file_count == 0),
+            MenuItem::action(
+                with_selection_count("复制对象 Key", state.file_count),
+                CopyObjectKey,
+            )
+            .disabled(state.file_count == 0),
+            MenuItem::action("复制为 Markdown", CopyMarkdown).disabled(!state.single_file),
+            MenuItem::action("刷新 CDN 缓存…", RefreshCdn).disabled(state.file_count == 0),
             MenuItem::action("下载…", DownloadObject).disabled(!state.has_file_selection),
             MenuItem::action("上传文件…", UploadFiles).disabled(!state.has_bucket),
             MenuItem::action("上传文件夹…", UploadFolder).disabled(!state.has_bucket),
+            MenuItem::separator(),
+            MenuItem::action("收藏当前目录", AddFavorite).disabled(!state.has_bucket),
+            MenuItem::action("分享域名…", ShareDomains).disabled(!state.has_bucket),
+            MenuItem::action("高级搜索…", AdvancedSearch).disabled(!state.has_bucket),
+            MenuItem::action("查看 CDN 刷新记录", CdnHistory).disabled(!state.has_bucket),
             MenuItem::separator(),
             MenuItem::action("全选", SelectObjectAll).disabled(!state.can_select_all_files),
             MenuItem::action("重命名…", RenameObject).disabled(!state.single_file),
@@ -269,8 +302,14 @@ mod tests {
         for item in [
             "打开",
             "预览",
+            "详情",
+            "在云端显示",
             "在 Finder 中显示",
             "复制链接",
+            "复制其他链接…",
+            "复制对象 Key",
+            "复制为 Markdown",
+            "刷新 CDN 缓存…",
             "下载…",
             "重命名…",
             "保存并上传",
@@ -282,9 +321,22 @@ mod tests {
                 "无选中时「{item}」必须禁用"
             );
         }
-        // 没有空间就不能上传 / 全选。
+        // 没有空间就不能上传 / 全选 / 收藏 / 分享域名 / 高级搜索 / CDN 记录。
         assert_eq!(disabled_of(&empty, "对象", "上传文件…"), Some(true));
         assert_eq!(disabled_of(&empty, "对象", "全选"), Some(true));
+        for item in [
+            "收藏当前目录",
+            "分享域名…",
+            "高级搜索…",
+            "查看 CDN 刷新记录",
+        ] {
+            assert_eq!(
+                disabled_of(&empty, "对象", item),
+                Some(true),
+                "没有空间时「{item}」必须禁用"
+            );
+        }
+        assert_eq!(disabled_of(&empty, "文件", "粘贴截图上传…"), Some(true));
 
         let file = build_app_menus(
             AppMenuState {
@@ -293,6 +345,7 @@ mod tests {
                 can_select_all_files: true,
                 has_selection: true,
                 single_file: true,
+                file_count: 1,
                 has_file_selection: true,
                 text_dirty: false,
                 ..Default::default()
@@ -303,6 +356,14 @@ mod tests {
         assert_eq!(disabled_of(&file, "对象", "全选"), Some(false));
         assert_eq!(disabled_of(&file, "对象", "删除…"), Some(false));
         assert_eq!(disabled_of(&file, "对象", "上传文件…"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "复制链接"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "复制其他链接…"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "复制对象 Key"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "复制为 Markdown"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "刷新 CDN 缓存…"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "详情"), Some(false));
+        assert_eq!(disabled_of(&file, "对象", "在云端显示"), Some(false));
+        assert_eq!(disabled_of(&file, "文件", "粘贴截图上传…"), Some(false));
         // 没有未保存编辑时「保存并上传」保持禁用。
         assert_eq!(disabled_of(&file, "对象", "保存并上传"), Some(true));
 
@@ -327,6 +388,7 @@ mod tests {
                 has_bucket: true,
                 has_selection: true,
                 single_file: false,
+                file_count: 3,
                 has_file_selection: true,
                 ..Default::default()
             },
@@ -335,6 +397,148 @@ mod tests {
         assert_eq!(disabled_of(&multi, "对象", "下载…"), Some(false));
         assert_eq!(disabled_of(&multi, "对象", "重命名…"), Some(true));
         assert_eq!(disabled_of(&multi, "对象", "预览"), Some(true));
+        assert_eq!(disabled_of(&multi, "对象", "复制链接（3）"), Some(false));
+        assert_eq!(disabled_of(&multi, "对象", "复制其他链接…"), Some(false));
+        assert_eq!(
+            disabled_of(&multi, "对象", "复制对象 Key（3）"),
+            Some(false)
+        );
+        assert_eq!(disabled_of(&multi, "对象", "刷新 CDN 缓存…"), Some(false));
+        assert_eq!(disabled_of(&multi, "对象", "复制为 Markdown"), Some(true));
+        assert_eq!(disabled_of(&multi, "对象", "详情"), Some(true));
+        assert_eq!(disabled_of(&multi, "对象", "在云端显示"), Some(true));
+    }
+
+    #[test]
+    fn new_actions_follow_selection_shape_and_bucket_availability() {
+        // 无选择：对象动作全禁用，桶级动作仅取决于当前空间。
+        let no_selection = build_app_menus(
+            AppMenuState {
+                has_accounts: true,
+                has_bucket: true,
+                ..Default::default()
+            },
+            APP_NAME,
+        );
+        for item in [
+            "详情",
+            "在云端显示",
+            "复制链接",
+            "复制其他链接…",
+            "复制对象 Key",
+            "复制为 Markdown",
+            "刷新 CDN 缓存…",
+        ] {
+            assert_eq!(
+                disabled_of(&no_selection, "对象", item),
+                Some(true),
+                "无选择时「{item}」必须禁用"
+            );
+        }
+        for item in [
+            "收藏当前目录",
+            "分享域名…",
+            "高级搜索…",
+            "查看 CDN 刷新记录",
+        ] {
+            assert_eq!(
+                disabled_of(&no_selection, "对象", item),
+                Some(false),
+                "有空间时「{item}」必须可用"
+            );
+        }
+        assert_eq!(
+            disabled_of(&no_selection, "文件", "粘贴截图上传…"),
+            Some(false)
+        );
+
+        // 单选文件：复制与单文件动作全部可用，新复制项紧跟原「复制链接」。
+        let single_file = build_app_menus(
+            AppMenuState {
+                has_accounts: true,
+                has_bucket: true,
+                has_selection: true,
+                single_file: true,
+                file_count: 1,
+                has_file_selection: true,
+                ..Default::default()
+            },
+            APP_NAME,
+        );
+        for item in [
+            "详情",
+            "在云端显示",
+            "复制链接",
+            "复制其他链接…",
+            "复制对象 Key",
+            "复制为 Markdown",
+            "刷新 CDN 缓存…",
+        ] {
+            assert_eq!(
+                disabled_of(&single_file, "对象", item),
+                Some(false),
+                "单选文件时「{item}」必须可用"
+            );
+        }
+        let object_names = action_names(&single_file, "对象");
+        let copy_index = object_names
+            .iter()
+            .position(|name| name == "复制链接")
+            .expect("「复制链接」存在");
+        let mut after_copy = Vec::new();
+        for name in &object_names[copy_index + 1..=copy_index + 4] {
+            after_copy.push(name.as_str());
+        }
+        assert_eq!(
+            after_copy,
+            [
+                "复制其他链接…",
+                "复制对象 Key",
+                "复制为 Markdown",
+                "刷新 CDN 缓存…",
+            ]
+        );
+
+        // 目录：目录不参与普通文件复制 / 标记 / 刷新，桶级动作仍可用。
+        let directory = build_app_menus(
+            AppMenuState {
+                has_accounts: true,
+                has_bucket: true,
+                has_selection: true,
+                single_file: false,
+                file_count: 0,
+                has_file_selection: false,
+                ..Default::default()
+            },
+            APP_NAME,
+        );
+        for item in [
+            "详情",
+            "在云端显示",
+            "复制链接",
+            "复制其他链接…",
+            "复制对象 Key",
+            "复制为 Markdown",
+            "刷新 CDN 缓存…",
+        ] {
+            assert_eq!(
+                disabled_of(&directory, "对象", item),
+                Some(true),
+                "选中目录时「{item}」必须禁用"
+            );
+        }
+        for item in [
+            "收藏当前目录",
+            "分享域名…",
+            "高级搜索…",
+            "查看 CDN 刷新记录",
+        ] {
+            assert_eq!(
+                disabled_of(&directory, "对象", item),
+                Some(false),
+                "选中目录时桶级动作「{item}」仍须可用"
+            );
+        }
     }
 
     #[test]
@@ -360,8 +564,13 @@ mod tests {
         for (group, item) in [
             ("文件", "添加账号…"),
             ("文件", "修改账号信息…"),
+            ("文件", "粘贴截图上传…"),
             ("显示", "命令面板…"),
             ("显示", "跳转路径…"),
+            ("对象", "复制其他链接…"),
+            ("对象", "刷新 CDN 缓存…"),
+            ("对象", "分享域名…"),
+            ("对象", "高级搜索…"),
             ("对象", "下载…"),
             ("对象", "重命名…"),
             ("对象", "上传文件…"),
@@ -379,6 +588,13 @@ mod tests {
             ("Stratum", "检查更新"),
             ("显示", "刷新"),
             ("对象", "保存并上传"),
+            ("对象", "复制链接"),
+            ("对象", "复制对象 Key"),
+            ("对象", "复制为 Markdown"),
+            ("对象", "详情"),
+            ("对象", "在云端显示"),
+            ("对象", "收藏当前目录"),
+            ("对象", "查看 CDN 刷新记录"),
         ] {
             assert!(
                 action_names(&menus, group).contains(&item.to_string()),

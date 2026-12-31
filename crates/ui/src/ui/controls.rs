@@ -12,14 +12,15 @@
 //! 统一形状而不是各视图各写一遍，是为了让改一处触感（阴影/圆角/字号）能覆盖全应用。
 //! 禁止在视图里再手写同样的颜色/高度组合。
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, MouseButton,
-    ParentElement as _, SharedString, Stateful, Styled as _, WindowControlArea, div, px,
-    transparent_black,
+    App, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, Stateful, Styled as _, WindowControlArea, div,
+    px, transparent_black,
 };
 use gpui_component::{
-    ActiveTheme as _, Sizable as _, Size, Theme, button::Button, button::ButtonCustomVariant,
-    button::ButtonVariants as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme, button::Button,
+    button::ButtonCustomVariant, button::ButtonVariants as _, h_flex, v_flex,
 };
 
 use crate::theme;
@@ -306,6 +307,7 @@ pub(crate) fn status_dot(color: Hsla) -> Div {
 
 /// 6px 状态圆点 + 12px 文案（取代带框彩色药丸，不得只靠颜色表意）。
 pub(crate) fn status_dot_label(theme: &Theme, color: Hsla, text: impl Into<SharedString>) -> Div {
+    let text: SharedString = text.into();
     h_flex()
         .items_center()
         .gap(tokens::gap_compact())
@@ -315,7 +317,12 @@ pub(crate) fn status_dot_label(theme: &Theme, color: Hsla, text: impl Into<Share
                 .text_size(tokens::label())
                 .text_color(theme.muted_foreground)
                 .whitespace_nowrap()
-                .child(text.into()),
+                .map(|el| {
+                    #[cfg(test)]
+                    let el = crate::workspace::test_ui::observe(el, &text);
+                    el
+                })
+                .child(text),
         )
 }
 
@@ -362,6 +369,7 @@ pub(crate) fn modal_header(theme: &Theme, title: impl Into<SharedString>, close:
     let c = theme::app_colors(theme.mode);
     h_flex()
         .w_full()
+        .flex_shrink_0()
         .items_center()
         .justify_between()
         .gap(tokens::gap_group())
@@ -399,6 +407,7 @@ pub(crate) fn modal_footer(theme: &Theme) -> Div {
     let c = theme::app_colors(theme.mode);
     h_flex()
         .w_full()
+        .flex_shrink_0()
         .items_center()
         .gap(tokens::gap_group())
         .px(tokens::pad_sheet())
@@ -429,6 +438,152 @@ pub(crate) fn field_hint(theme: &Theme, hint: impl Into<SharedString>) -> Div {
         .text_size(tokens::caption())
         .text_color(c.faint_foreground)
         .child(hint.into())
+}
+
+/// 字段校验错误（12px danger + 12px 警告图标，允许完整换行）。
+pub(crate) fn field_error(theme: &Theme, message: impl Into<SharedString>) -> Div {
+    let c = theme::app_colors(theme.mode);
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap(tokens::gap_compact())
+        .text_size(tokens::label())
+        .text_color(c.danger)
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .size(tokens::layout(12.))
+                .flex_shrink_0()
+                .mt(px(3.)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .whitespace_normal()
+                .child(message.into()),
+        )
+}
+
+/// 输入框外框：校验失败时附加 1pt danger 描边与 3pt danger_soft 外环。
+pub(crate) fn invalid_input_frame(theme: &Theme, invalid: bool, input: impl IntoElement) -> Div {
+    let c = theme::app_colors(theme.mode);
+    div()
+        .w_full()
+        .min_w_0()
+        .rounded(tokens::radius())
+        .when(invalid, |el| {
+            el.border_1().border_color(c.danger).shadow(vec![
+                BoxShadow::new(px(0.), px(0.), c.danger_soft).spread_radius(px(3.)),
+            ])
+        })
+        .child(input)
+}
+
+/// 分段控件外槽：`surface_inset` 底、1pt 边、圆角 8、内距 2。
+pub(crate) fn segmented_group(theme: &Theme) -> Div {
+    let c = theme::app_colors(theme.mode);
+    h_flex()
+        .p(tokens::pad_slot())
+        .gap(tokens::gap_micro())
+        .rounded(px(8.))
+        .bg(c.surface_inset)
+        .border_1()
+        .border_color(c.border)
+}
+
+/// 分段控件选项：选中项使用 `thumb_bg`、轻投影与 500 字重，不加蓝底或对勾。
+pub(crate) fn segmented_item(
+    cx: &App,
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Button {
+    let c = theme::app_colors(theme.mode);
+    let label: SharedString = label.into();
+    let (hover_bg, active_bg) = if selected {
+        (c.thumb_bg, c.thumb_bg)
+    } else {
+        (c.hover, c.active)
+    };
+    let variant = ButtonCustomVariant::new(cx)
+        .color(transparent_black())
+        .foreground(if selected {
+            c.foreground
+        } else {
+            c.muted_foreground
+        })
+        .hover_foreground(c.foreground)
+        .hover(hover_bg)
+        .active(active_bg);
+    let mut button = Button::new(id)
+        .custom(variant)
+        .with_size(Size::Small)
+        .h(tokens::layout(24.).max(px(22.)))
+        .px(tokens::pad_ctrl_sm())
+        .rounded(tokens::radius())
+        .border_0()
+        .flex_shrink_0()
+        .accessibility_label(label.clone())
+        .aria_selected(selected)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(tokens::label())
+                .when(selected, |el| {
+                    el.text_color(c.foreground).font_weight(FontWeight::MEDIUM)
+                })
+                .child(label),
+        );
+    if selected {
+        button = button
+            .bg(c.thumb_bg)
+            .shadow(theme::thumb_shadow(theme.mode))
+            .text_color(c.foreground);
+    }
+    button
+}
+
+/// 单选圆环（16×16）：未选用 1pt input_border，选中用 accent 填充与 6×6 白色内圆。
+pub(crate) fn radio_indicator(theme: &Theme, selected: bool) -> Div {
+    let c = theme::app_colors(theme.mode);
+    div()
+        .size(px(16.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .when(selected, |el| {
+            el.bg(c.accent)
+                .child(div().size(px(6.)).rounded_full().bg(gpui::white()))
+        })
+        .when(!selected, |el| el.border_1().border_color(c.input_border))
+}
+
+/// 长对象路径中间截断：优先保留开头片段与末尾文件名及扩展名。
+pub(crate) fn middle_truncate_path(path: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max_chars || max_chars < 8 {
+        return path.to_owned();
+    }
+    if let Some((dir, file)) = path.rsplit_once('/') {
+        let file_chars: Vec<char> = file.chars().collect();
+        // 为开头与 `…/` 保留余量，尽量完整保留文件名及扩展名。
+        if file_chars.len() + 6 <= max_chars {
+            let head_budget = max_chars - file_chars.len() - 2;
+            let head: String = dir.chars().take(head_budget).collect();
+            let head = head.trim_end_matches('/');
+            return format!("{head}…/{file}");
+        }
+    }
+    let tail_len = (max_chars - 1) / 2;
+    let head_len = max_chars - 1 - tail_len;
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 /// 纵向短分隔线（工具栏 16px / 预览控制条 14px）。
@@ -471,5 +626,45 @@ pub(crate) fn chevron_icon(expanded: bool) -> gpui_component::IconName {
         gpui_component::IconName::ChevronDown
     } else {
         gpui_component::IconName::ChevronRight
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::middle_truncate_path;
+
+    #[test]
+    fn middle_truncate_preserves_prefix_start_and_filename_with_extension() {
+        assert_eq!(middle_truncate_path("a/b.png", 20), "a/b.png");
+        let long = "2026/marketing/campaigns/winter/banners/hero-cover@2x.png";
+        let truncated = middle_truncate_path(long, 32);
+        assert!(truncated.starts_with("2026/"));
+        assert!(truncated.ends_with("/hero-cover@2x.png"));
+        assert!(truncated.contains('…'));
+        assert!(truncated.chars().count() <= 32);
+
+        let chinese = "素材库/🎉活动/冬季海报/campaign/封面.png";
+        let truncated = middle_truncate_path(chinese, 24);
+        assert_eq!(truncated, "素材库/🎉活动/冬季海报/cam…/封面.png");
+        assert!(truncated.starts_with("素材库/🎉活动"));
+        assert!(truncated.ends_with("/封面.png"));
+        assert!(truncated.contains('…'));
+        assert_eq!(truncated.chars().count(), 24);
+        assert!(truncated.len() > 24);
+
+        let long_filename = "年度季度总结报告最终定稿版本展示用图.png";
+        let truncated = middle_truncate_path(long_filename, 21);
+        assert_eq!(truncated, "年度季度总结报告最终…版本展示用图.png");
+        assert!(truncated.starts_with("年度季度总结报告最终"));
+        assert!(truncated.ends_with(".png"));
+        assert!(truncated.contains('…'));
+        assert_eq!(truncated.chars().count(), 21);
+
+        assert_eq!(middle_truncate_path(chinese, 7), chinese);
+
+        let exact = "素材/🎉/封面.png";
+        assert_eq!(exact.chars().count(), 11);
+        assert_eq!(middle_truncate_path(exact, 11), exact);
+        assert_eq!(middle_truncate_path(exact, 10), "素材/🎉/….png");
     }
 }

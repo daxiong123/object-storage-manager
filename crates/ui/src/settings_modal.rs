@@ -10,10 +10,10 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size, ThemeMode,
-    button::Button, button::ButtonCustomVariant, button::ButtonVariants as _, h_flex, input::Input,
-    input::InputEvent, input::InputState, input::MaskPattern, input::NumberInput,
-    input::NumberInputEvent, input::NumberStep, input::StepAction, select::Select,
-    select::SelectEvent, select::SelectState, v_flex,
+    button::Button, button::ButtonCustomVariant, button::ButtonVariants as _, checkbox::Checkbox,
+    h_flex, input::Input, input::InputEvent, input::InputState, input::MaskPattern,
+    input::NumberInput, input::NumberInputEvent, input::NumberStep, input::StepAction,
+    select::Select, select::SelectEvent, select::SelectState, v_flex,
 };
 
 use object_storage_persistence::{
@@ -113,6 +113,113 @@ fn step_ui_font_scale_percent(
     }
 }
 
+/// 传输总限速编辑模式：不限速落盘 0，自定义为正整数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferLimitMode {
+    Unlimited,
+    Custom,
+}
+
+/// 传输总限速输入单位；落盘统一换算为 KiB/s。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferLimitUnit {
+    KiBps,
+    MiBps,
+}
+
+impl TransferLimitUnit {
+    fn multiplier(self) -> u64 {
+        match self {
+            Self::KiBps => 1,
+            Self::MiBps => 1024,
+        }
+    }
+}
+
+/// 区分上传与下载两组限速状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferLimitKind {
+    Upload,
+    Download,
+}
+
+impl TransferLimitKind {
+    fn field(self) -> SettingsField {
+        match self {
+            Self::Upload => SettingsField::UploadLimit,
+            Self::Download => SettingsField::DownloadLimit,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Upload => "上传总限速",
+            Self::Download => "下载总限速",
+        }
+    }
+}
+
+/// 1024 MiB/s，以 KiB/s 计。
+const TRANSFER_LIMIT_KIB_MAX: u64 = Settings::TRANSFER_LIMIT_KIB_MAX as u64;
+const TRANSFER_LIMIT_MIB_MAX: u64 = TRANSFER_LIMIT_KIB_MAX / 1024;
+const TRANSFER_LIMIT_DEFAULT_TEXT: &str = "1024";
+
+fn transfer_limit_error(kind: TransferLimitKind) -> (SettingsField, String) {
+    (
+        kind.field(),
+        format!(
+            "{}必须是 1 KiB/s 到 {TRANSFER_LIMIT_MIB_MAX} MiB/s 之间的正整数",
+            kind.label()
+        ),
+    )
+}
+
+/// 把表单输入换算为 KiB/s。不限速恒为 0；自定义拒绝 0、负数、小数、溢出和超限。
+fn parse_transfer_limit(
+    kind: TransferLimitKind,
+    mode: TransferLimitMode,
+    unit: TransferLimitUnit,
+    value: &str,
+) -> Result<u32, (SettingsField, String)> {
+    if mode == TransferLimitMode::Unlimited {
+        return Ok(0);
+    }
+    let error = || transfer_limit_error(kind);
+    let value: u64 = value.trim().parse().map_err(|_| error())?;
+    if value == 0 {
+        return Err(error());
+    }
+    let kib = value.checked_mul(unit.multiplier()).ok_or_else(&error)?;
+    if kib > TRANSFER_LIMIT_KIB_MAX {
+        return Err(error());
+    }
+    Ok(kib as u32)
+}
+
+/// 已保存的 KiB/s 值回填到模式、单位与输入框；能被 1024 整除时显示为 MiB/s。
+fn transfer_limit_initial(value_kib: u32) -> (TransferLimitMode, TransferLimitUnit, String) {
+    if value_kib == 0 {
+        return (
+            TransferLimitMode::Unlimited,
+            TransferLimitUnit::KiBps,
+            TRANSFER_LIMIT_DEFAULT_TEXT.to_string(),
+        );
+    }
+    if value_kib.is_multiple_of(1024) {
+        (
+            TransferLimitMode::Custom,
+            TransferLimitUnit::MiBps,
+            (value_kib / 1024).to_string(),
+        )
+    } else {
+        (
+            TransferLimitMode::Custom,
+            TransferLimitUnit::KiBps,
+            value_kib.to_string(),
+        )
+    }
+}
+
 /// 顶部工具栏的固定分组。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -134,10 +241,10 @@ impl SettingsSection {
 
     pub fn window_size(self) -> gpui::Size<gpui::Pixels> {
         let height = match self {
-            Self::General => 486.,
+            Self::General => 530.,
             Self::Appearance => 418.,
             Self::CodeFont => 358.,
-            Self::Transfer => 602.,
+            Self::Transfer => 758.,
         };
         gpui::size(
             tokens::text(566.).max(px(540.)),
@@ -202,6 +309,14 @@ pub struct SettingsModal {
     code_font_size: Entity<InputState>,
     transfer_concurrency: Entity<InputState>,
     max_upload_size_mb: Entity<InputState>,
+    /// 是否在菜单栏显示传输状态（草稿）。
+    show_transfer_status: bool,
+    upload_limit_mode: TransferLimitMode,
+    upload_limit_unit: TransferLimitUnit,
+    upload_limit_value: Entity<InputState>,
+    download_limit_mode: TransferLimitMode,
+    download_limit_unit: TransferLimitUnit,
+    download_limit_value: Entity<InputState>,
     default_download_dir: Option<PathBuf>,
     /// 当前工具栏分组
     active_section: SettingsSection,
@@ -298,6 +413,20 @@ impl SettingsModal {
                 .placeholder("0")
                 .default_value(settings.max_upload_size_mb.to_string())
         });
+        let (upload_limit_mode, upload_limit_unit, upload_limit_text) =
+            transfer_limit_initial(settings.upload_limit_kib);
+        let upload_limit_value = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(TRANSFER_LIMIT_DEFAULT_TEXT)
+                .default_value(upload_limit_text)
+        });
+        let (download_limit_mode, download_limit_unit, download_limit_text) =
+            transfer_limit_initial(settings.download_limit_kib);
+        let download_limit_value = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(TRANSFER_LIMIT_DEFAULT_TEXT)
+                .default_value(download_limit_text)
+        });
         let default_download_dir = settings.default_download_dir.clone();
         // 字体选择确认后清掉过期的「已保存」提示（值已变化）。
         cx.subscribe_in(
@@ -325,6 +454,8 @@ impl SettingsModal {
             &code_font_size,
             &transfer_concurrency,
             &max_upload_size_mb,
+            &upload_limit_value,
+            &download_limit_value,
         ] {
             cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -411,6 +542,13 @@ impl SettingsModal {
             code_font_size,
             transfer_concurrency,
             max_upload_size_mb,
+            show_transfer_status: settings.show_transfer_status,
+            upload_limit_mode,
+            upload_limit_unit,
+            upload_limit_value,
+            download_limit_mode,
+            download_limit_unit,
+            download_limit_value,
             default_download_dir,
             active_section: SettingsSection::General,
             saving: false,
@@ -593,6 +731,43 @@ impl SettingsModal {
         cx.notify();
     }
 
+    fn set_show_transfer_status(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.show_transfer_status = show;
+        self.error = None;
+        self.saved_note = None;
+        cx.notify();
+    }
+
+    fn set_transfer_limit_mode(
+        &mut self,
+        kind: TransferLimitKind,
+        mode: TransferLimitMode,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            TransferLimitKind::Upload => self.upload_limit_mode = mode,
+            TransferLimitKind::Download => self.download_limit_mode = mode,
+        }
+        self.error = None;
+        self.saved_note = None;
+        cx.notify();
+    }
+
+    fn set_transfer_limit_unit(
+        &mut self,
+        kind: TransferLimitKind,
+        unit: TransferLimitUnit,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            TransferLimitKind::Upload => self.upload_limit_unit = unit,
+            TransferLimitKind::Download => self.download_limit_unit = unit,
+        }
+        self.error = None;
+        self.saved_note = None;
+        cx.notify();
+    }
+
     /// 记录待执行命令并唤醒观察者；不关闭、不保存、不执行任何系统动作。
     pub(crate) fn request_command(&mut self, command: SettingsCommand, cx: &mut Context<Self>) {
         self.error = None;
@@ -632,6 +807,18 @@ impl SettingsModal {
             &self.max_upload_size_mb.read(cx).value(),
             "上传大小上限必须是非负整数（MB，0 = 不限制）",
         )?;
+        let upload_limit_kib = parse_transfer_limit(
+            TransferLimitKind::Upload,
+            self.upload_limit_mode,
+            self.upload_limit_unit,
+            &self.upload_limit_value.read(cx).value(),
+        )?;
+        let download_limit_kib = parse_transfer_limit(
+            TransferLimitKind::Download,
+            self.download_limit_mode,
+            self.download_limit_unit,
+            &self.download_limit_value.read(cx).value(),
+        )?;
         let font_value = |state: &Entity<SelectState<Vec<FontOption>>>| {
             state.read(cx).selected_value().cloned().unwrap_or_default()
         };
@@ -650,6 +837,9 @@ impl SettingsModal {
             transfer_concurrency,
             default_download_dir: self.default_download_dir.clone(),
             max_upload_size_mb,
+            show_transfer_status: self.show_transfer_status,
+            upload_limit_kib,
+            download_limit_kib,
             transfer_notifications: self.transfer_notifications,
             notification_offer_dismissed: self.notification_offer_dismissed,
         };
@@ -733,6 +923,14 @@ impl SettingsModal {
             SettingsField::MaxUploadSize => (
                 SettingsSection::Transfer,
                 self.max_upload_size_mb.focus_handle(cx),
+            ),
+            SettingsField::UploadLimit => (
+                SettingsSection::Transfer,
+                self.upload_limit_value.focus_handle(cx),
+            ),
+            SettingsField::DownloadLimit => (
+                SettingsSection::Transfer,
+                self.download_limit_value.focus_handle(cx),
             ),
             SettingsField::DefaultDownloadDir => {
                 (SettingsSection::Transfer, self.directory_focus.clone())
@@ -897,14 +1095,15 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (mut rows, split) = match section {
-            SettingsSection::General => (self.render_general_section(theme, cx), 2),
+            SettingsSection::General => (self.render_general_section(theme, cx), 3),
             SettingsSection::Appearance => (self.render_appearance_section(theme, window, cx), 1),
             SettingsSection::CodeFont => (self.render_code_font_section(theme, window, cx), 2),
-            SettingsSection::Transfer => (self.render_transfer_section(theme, cx), 3),
+            SettingsSection::Transfer => (self.render_transfer_section(theme, cx), 5),
         };
         let second = rows.split_off(split);
         v_flex()
             .id(("settings-page", section as usize))
+            .debug_selector(|| "settings-scroll".into())
             .gap(tokens::sec_md())
             .flex_1()
             .min_h_0()
@@ -960,6 +1159,19 @@ impl SettingsModal {
                         .gap(tokens::gap_item())
                         .child(field_input(Input::new(&self.clipboard)))
                         .child("秒"),
+                    theme,
+                ))
+                .into_any_element(),
+            section_divider(theme)
+                .child(field_row(
+                    "在菜单栏显示传输状态",
+                    Some("开启后在菜单栏显示当前传输状态，保存后生效。"),
+                    Checkbox::new("settings-show-transfer-status")
+                        .label("启用")
+                        .checked(self.show_transfer_status)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_show_transfer_status(*checked, cx);
+                        })),
                     theme,
                 ))
                 .into_any_element(),
@@ -1252,6 +1464,114 @@ impl SettingsModal {
             .into_any_element()
     }
 
+    fn render_transfer_limit_control(
+        &self,
+        kind: TransferLimitKind,
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let c = crate::theme::app_colors(theme.mode);
+        let (mode, unit, value_state) = match kind {
+            TransferLimitKind::Upload => (
+                self.upload_limit_mode,
+                self.upload_limit_unit,
+                &self.upload_limit_value,
+            ),
+            TransferLimitKind::Download => (
+                self.download_limit_mode,
+                self.download_limit_unit,
+                &self.download_limit_value,
+            ),
+        };
+        let (unlimited_id, custom_id, kib_id, mib_id) = match kind {
+            TransferLimitKind::Upload => (
+                "upload-limit-unlimited",
+                "upload-limit-custom",
+                "upload-limit-unit-kib",
+                "upload-limit-unit-mib",
+            ),
+            TransferLimitKind::Download => (
+                "download-limit-unlimited",
+                "download-limit-custom",
+                "download-limit-unit-kib",
+                "download-limit-unit-mib",
+            ),
+        };
+        let unlimited = mode == TransferLimitMode::Unlimited;
+        let mode_picker = h_flex()
+            .p(tokens::pad_slot())
+            .gap(tokens::gap_micro())
+            .rounded(px(8.))
+            .bg(c.surface_inset)
+            .border_1()
+            .border_color(c.border)
+            .child(segmented_option(
+                cx,
+                theme,
+                unlimited_id,
+                "不限速",
+                unlimited,
+                54.,
+                false,
+                move |this, cx| {
+                    this.set_transfer_limit_mode(kind, TransferLimitMode::Unlimited, cx)
+                },
+            ))
+            .child(segmented_option(
+                cx,
+                theme,
+                custom_id,
+                "自定义",
+                !unlimited,
+                54.,
+                false,
+                move |this, cx| this.set_transfer_limit_mode(kind, TransferLimitMode::Custom, cx),
+            ));
+        let unit_picker = h_flex()
+            .debug_selector(move || format!("{mib_id}-box"))
+            .p(tokens::pad_slot())
+            .gap(tokens::gap_micro())
+            .rounded(px(8.))
+            .bg(c.surface_inset)
+            .border_1()
+            .border_color(c.border)
+            .child(segmented_option(
+                cx,
+                theme,
+                kib_id,
+                "KiB/s",
+                unit == TransferLimitUnit::KiBps,
+                50.,
+                unlimited,
+                move |this, cx| this.set_transfer_limit_unit(kind, TransferLimitUnit::KiBps, cx),
+            ))
+            .child(segmented_option(
+                cx,
+                theme,
+                mib_id,
+                "MiB/s",
+                unit == TransferLimitUnit::MiBps,
+                50.,
+                unlimited,
+                move |this, cx| this.set_transfer_limit_unit(kind, TransferLimitUnit::MiBps, cx),
+            ));
+        // 数值与单位行常驻占位，切回不限速时仅禁用并降低不透明度，避免模式分段与后一项上下跳动。
+        v_flex()
+            .items_end()
+            .gap(tokens::gap_item())
+            .child(mode_picker)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(tokens::gap_item())
+                    .debug_selector(move || format!("{mib_id}-row"))
+                    .when(unlimited, |el| el.opacity(0.48))
+                    .child(field_input(Input::new(value_state).disabled(unlimited)))
+                    .child(unit_picker),
+            )
+            .into_any_element()
+    }
+
     fn render_transfer_section(
         &self,
         theme: &gpui_component::Theme,
@@ -1286,6 +1606,23 @@ impl SettingsModal {
                 ))
                 .into_any_element(),
             section_divider(theme)
+                .child(field_row(
+                    "上传总限速",
+                    Some("全部上传任务合计，范围为 1 KiB/s 至 1024 MiB/s。"),
+                    self.render_transfer_limit_control(TransferLimitKind::Upload, theme, cx),
+                    theme,
+                ))
+                .into_any_element(),
+            section_divider(theme)
+                .child(field_row(
+                    "下载总限速",
+                    Some("全部下载任务合计，范围为 1 KiB/s 至 1024 MiB/s。"),
+                    self.render_transfer_limit_control(TransferLimitKind::Download, theme, cx),
+                    theme,
+                ))
+                .into_any_element(),
+            section_divider(theme)
+                .debug_selector(|| "download-dir-row".into())
                 .child(field_row(
                     "默认下载目录",
                     Some("下载时先确认使用该目录，仍可另存。"),
@@ -1433,6 +1770,63 @@ impl SettingsModal {
                     ),
             )
     }
+}
+
+/// 分段控件里的单个选项：与通知模式选择器共用内凹底槽与抬起滑块样式。
+#[allow(clippy::too_many_arguments)]
+fn segmented_option(
+    cx: &mut Context<SettingsModal>,
+    theme: &gpui_component::Theme,
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    min_width: f32,
+    disabled: bool,
+    on_click: impl Fn(&mut SettingsModal, &mut Context<SettingsModal>) + 'static,
+) -> gpui::AnyElement {
+    let c = crate::theme::app_colors(theme.mode);
+    let (hover_bg, active_bg) = if selected {
+        (c.thumb_bg, c.thumb_bg)
+    } else {
+        (c.hover, c.active)
+    };
+    let variant = ButtonCustomVariant::new(cx)
+        .color(gpui::transparent_black())
+        .foreground(c.muted_foreground)
+        .hover_foreground(c.foreground)
+        .hover(hover_bg)
+        .active(active_bg);
+    let mut button = Button::new(id)
+        .custom(variant)
+        .disabled(disabled)
+        .accessibility_label(label)
+        .aria_selected(selected)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(tokens::text(12.))
+                .when(selected, |el| {
+                    el.text_color(c.foreground)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                })
+                .child(label),
+        )
+        .with_size(Size::Small)
+        .h(tokens::layout(26.).max(px(24.)))
+        .min_w(tokens::layout(min_width))
+        .px(tokens::pad_menu())
+        .rounded(px(6.))
+        .border_0();
+    if selected {
+        button = button
+            .bg(c.thumb_bg)
+            .shadow(crate::theme::thumb_shadow(theme.mode))
+            .text_color(c.foreground);
+    }
+    button
+        .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+        .into_any_element()
 }
 
 // ---- 外观缩略图（纯 div 绘制，零图片资源） ----
@@ -2041,5 +2435,505 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[test]
+    fn transfer_limits_parse_convert_and_reject_invalid_inputs() {
+        assert_eq!(
+            parse_transfer_limit(
+                TransferLimitKind::Upload,
+                TransferLimitMode::Unlimited,
+                TransferLimitUnit::KiBps,
+                "",
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            parse_transfer_limit(
+                TransferLimitKind::Upload,
+                TransferLimitMode::Unlimited,
+                TransferLimitUnit::MiBps,
+                "not a number",
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            parse_transfer_limit(
+                TransferLimitKind::Upload,
+                TransferLimitMode::Custom,
+                TransferLimitUnit::KiBps,
+                "1",
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            parse_transfer_limit(
+                TransferLimitKind::Upload,
+                TransferLimitMode::Custom,
+                TransferLimitUnit::KiBps,
+                "1048576",
+            )
+            .unwrap(),
+            1_048_576
+        );
+        assert_eq!(
+            parse_transfer_limit(
+                TransferLimitKind::Download,
+                TransferLimitMode::Custom,
+                TransferLimitUnit::MiBps,
+                "1",
+            )
+            .unwrap(),
+            1024
+        );
+        assert_eq!(
+            parse_transfer_limit(
+                TransferLimitKind::Download,
+                TransferLimitMode::Custom,
+                TransferLimitUnit::MiBps,
+                "1024",
+            )
+            .unwrap(),
+            1_048_576
+        );
+        assert_eq!(
+            parse_transfer_limit(
+                TransferLimitKind::Upload,
+                TransferLimitMode::Custom,
+                TransferLimitUnit::KiBps,
+                " 2048 ",
+            )
+            .unwrap(),
+            2048
+        );
+        for (kind, unit, input) in [
+            (TransferLimitKind::Upload, TransferLimitUnit::KiBps, "0"),
+            (TransferLimitKind::Upload, TransferLimitUnit::KiBps, "-1"),
+            (TransferLimitKind::Upload, TransferLimitUnit::KiBps, "1.5"),
+            (
+                TransferLimitKind::Upload,
+                TransferLimitUnit::KiBps,
+                "1048577",
+            ),
+            (TransferLimitKind::Upload, TransferLimitUnit::KiBps, "abc"),
+            (TransferLimitKind::Upload, TransferLimitUnit::KiBps, ""),
+            (
+                TransferLimitKind::Upload,
+                TransferLimitUnit::KiBps,
+                "999999999999999999999999999999999999999999",
+            ),
+            (TransferLimitKind::Upload, TransferLimitUnit::MiBps, "0"),
+            (TransferLimitKind::Upload, TransferLimitUnit::MiBps, "1025"),
+            (
+                TransferLimitKind::Upload,
+                TransferLimitUnit::MiBps,
+                "18014398509481985",
+            ),
+            (
+                TransferLimitKind::Download,
+                TransferLimitUnit::MiBps,
+                "1025",
+            ),
+        ] {
+            let (field, message) =
+                parse_transfer_limit(kind, TransferLimitMode::Custom, unit, input).unwrap_err();
+            assert_eq!(field, kind.field());
+            assert!(message.contains(kind.label()));
+            assert!(message.contains("KiB/s"));
+            assert!(message.contains("MiB/s"));
+        }
+    }
+
+    #[test]
+    fn transfer_limits_initial_formats_and_round_trips() {
+        assert_eq!(
+            transfer_limit_initial(0),
+            (
+                TransferLimitMode::Unlimited,
+                TransferLimitUnit::KiBps,
+                TRANSFER_LIMIT_DEFAULT_TEXT.to_string(),
+            )
+        );
+        assert_eq!(
+            transfer_limit_initial(1024),
+            (
+                TransferLimitMode::Custom,
+                TransferLimitUnit::MiBps,
+                "1".to_string(),
+            )
+        );
+        assert_eq!(
+            transfer_limit_initial(1536),
+            (
+                TransferLimitMode::Custom,
+                TransferLimitUnit::KiBps,
+                "1536".to_string(),
+            )
+        );
+        assert_eq!(
+            transfer_limit_initial(1_048_576),
+            (
+                TransferLimitMode::Custom,
+                TransferLimitUnit::MiBps,
+                "1024".to_string(),
+            )
+        );
+        for kib in [1_u32, 512, 1024, 1536, 4096, 1_048_576] {
+            let (mode, unit, text) = transfer_limit_initial(kib);
+            assert_eq!(
+                parse_transfer_limit(TransferLimitKind::Upload, mode, unit, &text).unwrap(),
+                kib
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn transfer_status_and_limits_save_focus_and_keep_edits(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (form, window) = cx
+            .add_window_view(|w, cx| SettingsModal::new(Settings::default(), path.clone(), w, cx));
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.attach(SettingsSection::General, w, cx);
+                assert!(!form.show_transfer_status);
+                assert_eq!(form.upload_limit_mode, TransferLimitMode::Unlimited);
+                assert_eq!(form.download_limit_mode, TransferLimitMode::Unlimited);
+                assert_eq!(form.upload_limit_unit, TransferLimitUnit::KiBps);
+                assert_eq!(form.download_limit_unit, TransferLimitUnit::KiBps);
+                assert!(!form.has_changes(cx));
+
+                form.set_show_transfer_status(true, cx);
+                form.switch_section(SettingsSection::Transfer, w, cx);
+                form.set_transfer_limit_mode(
+                    TransferLimitKind::Upload,
+                    TransferLimitMode::Custom,
+                    cx,
+                );
+                form.set_transfer_limit_unit(
+                    TransferLimitKind::Upload,
+                    TransferLimitUnit::MiBps,
+                    cx,
+                );
+                form.upload_limit_value
+                    .update(cx, |input, cx| input.set_value("2", w, cx));
+                form.set_transfer_limit_mode(
+                    TransferLimitKind::Download,
+                    TransferLimitMode::Custom,
+                    cx,
+                );
+                form.download_limit_value
+                    .update(cx, |input, cx| input.set_value("0", w, cx));
+                form.switch_section(SettingsSection::General, w, cx);
+                assert!(form.show_transfer_status);
+                assert_eq!(form.upload_limit_mode, TransferLimitMode::Custom);
+                assert_eq!(form.upload_limit_unit, TransferLimitUnit::MiBps);
+                assert_eq!(form.upload_limit_value.read(cx).value().as_ref(), "2");
+                assert_eq!(form.download_limit_value.read(cx).value().as_ref(), "0");
+                assert!(form.has_changes(cx));
+
+                form.save(false, w, cx);
+                assert!(form.take_saved().is_none());
+                assert!(!path.exists());
+                assert_eq!(form.section(), SettingsSection::Transfer);
+                assert!(form.download_limit_value.focus_handle(cx).is_focused(w));
+                assert!(form.error.as_deref().unwrap().contains("下载总限速"));
+                assert_eq!(form.download_limit_value.read(cx).value().as_ref(), "0");
+                assert!(form.show_transfer_status);
+                assert_eq!(form.upload_limit_value.read(cx).value().as_ref(), "2");
+
+                form.download_limit_value
+                    .update(cx, |input, cx| input.set_value("512", w, cx));
+                form.save(false, w, cx);
+                let (saved, changed) = form.take_saved().unwrap();
+                assert!(changed);
+                assert!(saved.show_transfer_status);
+                assert_eq!(saved.upload_limit_kib, 2048);
+                assert_eq!(saved.download_limit_kib, 512);
+                assert_eq!(saved, Settings::load_at(path.clone()).unwrap());
+                assert!(!form.closed());
+                assert!(form.error.is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn transfer_settings_close_protects_edits_across_sections(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (form, window) = cx
+            .add_window_view(|w, cx| SettingsModal::new(Settings::default(), path.clone(), w, cx));
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.attach(SettingsSection::General, w, cx);
+                form.set_show_transfer_status(true, cx);
+                form.switch_section(SettingsSection::Transfer, w, cx);
+                form.set_transfer_limit_mode(
+                    TransferLimitKind::Download,
+                    TransferLimitMode::Custom,
+                    cx,
+                );
+                form.download_limit_value
+                    .update(cx, |input, cx| input.set_value("2048", w, cx));
+                form.request_close(w, cx);
+            });
+        });
+        assert!(window.has_pending_prompt());
+        window.simulate_prompt_answer("取消");
+        window.run_until_parked();
+        assert!(form.read_with(window, |v, cx| !v.closed() && v.has_changes(cx)));
+        window.dispatch_action(CloseWindow);
+        window.simulate_prompt_answer("保存并关闭");
+        window.run_until_parked();
+        assert!(form.read_with(window, |v, cx| v.closed() && !v.has_changes(cx)));
+        let saved = Settings::load_at(path).unwrap();
+        assert!(saved.show_transfer_status);
+        assert_eq!(saved.upload_limit_kib, 0);
+        assert_eq!(saved.download_limit_kib, 2048);
+    }
+
+    #[gpui::test]
+    fn transfer_limit_controls_reopen_persisted_values(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            show_transfer_status: true,
+            upload_limit_kib: 1024,
+            download_limit_kib: 1536,
+            ..Settings::default()
+        };
+        settings.save_at(path.clone()).unwrap();
+        let loaded = Settings::load_at(path.clone()).unwrap();
+        let (form, window) =
+            cx.add_window_view(|w, cx| SettingsModal::new(loaded, path.clone(), w, cx));
+        window.update(|w, app| {
+            form.update(app, |form, cx| {
+                form.attach(SettingsSection::Transfer, w, cx);
+                assert!(form.show_transfer_status);
+                assert_eq!(form.upload_limit_mode, TransferLimitMode::Custom);
+                assert_eq!(form.upload_limit_unit, TransferLimitUnit::MiBps);
+                assert_eq!(form.upload_limit_value.read(cx).value().as_ref(), "1");
+                assert_eq!(form.download_limit_mode, TransferLimitMode::Custom);
+                assert_eq!(form.download_limit_unit, TransferLimitUnit::KiBps);
+                assert_eq!(form.download_limit_value.read(cx).value().as_ref(), "1536");
+                assert!(!form.has_changes(cx));
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod transfer_layout {
+    use super::*;
+    use crate::workspace::test_ui as harness;
+
+    fn open(
+        cx: &mut gpui::TestAppContext,
+        path: PathBuf,
+        section: SettingsSection,
+        scale: f32,
+    ) -> (Entity<SettingsModal>, &mut gpui::VisualTestContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            crate::init(app);
+        });
+        let settings = Settings {
+            ui_font_scale: scale,
+            ..Settings::default()
+        };
+        let (form, cx) =
+            cx.add_window_view(|w, cx| SettingsModal::new(settings.clone(), path, w, cx));
+        cx.simulate_resize(gpui::size(px(720.), px(520.)));
+        cx.update(|w, cx| {
+            w.activate_window();
+            crate::theme::apply_settings(&settings, Some(w), cx);
+            form.update(cx, |f, cx| f.attach(section, w, cx));
+        });
+        harness::draw(cx);
+        (form, cx)
+    }
+
+    #[gpui::test]
+    fn menu_bar_status_checkbox_toggles_and_persists(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (form, cx) = open(cx, path.clone(), SettingsSection::General, 1.);
+        let id = "settings-show-transfer-status";
+        for enabled in [true, false] {
+            harness::reveal(cx, "settings-scroll", id);
+            let before = harness::control(cx, id);
+            assert_eq!(before.checked(), Some(!enabled));
+            assert_eq!(before.role(), Some(gpui::Role::CheckBox));
+            harness::press(cx, id);
+            assert_eq!(harness::control(cx, id).checked(), Some(enabled));
+            if enabled {
+                assert!(!path.exists());
+            } else {
+                assert!(
+                    Settings::load_at(path.clone())
+                        .unwrap()
+                        .show_transfer_status
+                );
+            }
+            cx.update(|w, cx| {
+                form.update(cx, |f, cx| {
+                    assert_eq!(f.show_transfer_status, enabled);
+                    f.save(false, w, cx);
+                    assert_eq!(f.take_saved().unwrap().0.show_transfer_status, enabled);
+                })
+            });
+            let saved = Settings::load_at(path.clone()).unwrap();
+            assert_eq!(saved.show_transfer_status, enabled);
+            if enabled {
+                cx.update(|w, cx| {
+                    form.update(cx, |f, cx| {
+                        *f = SettingsModal::new(saved, path.clone(), w, cx);
+                        f.attach(SettingsSection::General, w, cx);
+                    })
+                });
+                harness::draw(cx);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn limit_modes_keep_second_row_fixed_and_disable_its_controls(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let (form, cx) = open(cx, path.clone(), SettingsSection::Transfer, 1.4);
+        for (upload, off, on, mib, row, box_id, next) in [
+            (
+                true,
+                "upload-limit-unlimited",
+                "upload-limit-custom",
+                "upload-limit-unit-mib",
+                "upload-limit-unit-mib-row",
+                "upload-limit-unit-mib-box",
+                "download-limit-unit-mib-row",
+            ),
+            (
+                false,
+                "download-limit-unlimited",
+                "download-limit-custom",
+                "download-limit-unit-mib",
+                "download-limit-unit-mib-row",
+                "download-limit-unit-mib-box",
+                "download-dir-row",
+            ),
+        ] {
+            harness::reveal(cx, "settings-scroll", mib);
+            let input = form.read_with(cx, |f, _| {
+                if upload {
+                    f.upload_limit_value.clone()
+                } else {
+                    f.download_limit_value.clone()
+                }
+            });
+            let geometry = |cx: &mut gpui::VisualTestContext| {
+                let top = harness::control(cx, on).bounds();
+                let numbers = harness::bounds(cx, row);
+                let below = harness::bounds(cx, next);
+                assert!(numbers.top() > top.bottom() && below.top() >= numbers.bottom());
+                (
+                    numbers.top() - top.top(),
+                    numbers.size.height,
+                    below.top() - top.top(),
+                    top.size.height,
+                )
+            };
+            let alpha = |cx: &mut gpui::VisualTestContext| {
+                let b = harness::bounds(cx, box_id);
+                cx.update(|w, _| {
+                    w.rendered_scene()
+                        .quads
+                        .iter()
+                        .filter(|q| q.bounds == b.scale(w.scale_factor()))
+                        .filter_map(|q| q.background.as_solid().map(|s| s.a))
+                        .reduce(f32::max)
+                        .expect("单位分段背景")
+                })
+            };
+            let baseline = geometry(cx);
+            let dim = alpha(cx);
+            assert_eq!(harness::control(cx, mib).disabled(), Some(true));
+            let initial = input.read_with(cx, |s, _| s.value());
+            let b = harness::bounds(cx, row);
+            cx.simulate_click(
+                gpui::point(b.left() + px(20.), b.center().y),
+                Default::default(),
+            );
+            cx.simulate_keystrokes("9");
+            harness::press(cx, mib);
+            cx.update(|w, cx| {
+                form.update(cx, |f, cx| {
+                    assert!(!input.focus_handle(cx).is_focused(w));
+                    assert_eq!(input.read(cx).value(), initial);
+                    assert_eq!(
+                        if upload {
+                            f.upload_limit_unit
+                        } else {
+                            f.download_limit_unit
+                        },
+                        TransferLimitUnit::KiBps
+                    );
+                })
+            });
+            harness::press(cx, on);
+            assert_eq!(geometry(cx), baseline);
+            let full = alpha(cx);
+            assert!(
+                full > 0. && (dim / full - 0.48).abs() < 0.01,
+                "{dim} / {full}"
+            );
+            assert_ne!(harness::control(cx, mib).disabled(), Some(true));
+            harness::press(cx, mib);
+            cx.update(|w, cx| {
+                input.update(cx, |s, cx| {
+                    s.set_value(if upload { "2" } else { "3" }, w, cx)
+                })
+            });
+            harness::draw(cx);
+            harness::press(cx, off);
+            assert_eq!(geometry(cx), baseline);
+            assert_eq!(alpha(cx), dim);
+            assert_eq!(harness::control(cx, mib).disabled(), Some(true));
+            harness::press(cx, on);
+            assert_eq!(geometry(cx), baseline);
+            assert_eq!(
+                input.read_with(cx, |s, _| s.value()).as_ref(),
+                if upload { "2" } else { "3" }
+            );
+            form.read_with(cx, |f, _| {
+                assert_eq!(
+                    if upload {
+                        f.upload_limit_unit
+                    } else {
+                        f.download_limit_unit
+                    },
+                    TransferLimitUnit::MiBps
+                )
+            });
+        }
+        cx.update(|w, cx| form.update(cx, |f, cx| f.save(false, w, cx)));
+        let saved = Settings::load_at(path).unwrap();
+        assert_eq!(
+            (saved.upload_limit_kib, saved.download_limit_kib),
+            (2048, 3072)
+        );
     }
 }

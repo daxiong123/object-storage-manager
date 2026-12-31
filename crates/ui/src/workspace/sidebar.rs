@@ -121,6 +121,10 @@ impl WorkspaceView {
     pub(super) fn render_sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let c = crate::theme::app_colors(theme.mode);
         v_flex()
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.object_list_active = false;
+                cx.notify();
+            }))
             .h_full()
             .w_full()
             .min_w_0()
@@ -138,6 +142,7 @@ impl WorkspaceView {
                     .overflow_y_scroll()
                     .px(tokens::pad_ctrl_sm())
                     .pb(tokens::pad_ctrl())
+                    .child(self.render_favorites(theme, cx))
                     .child(self.render_sidebar_tree(theme, cx)),
             )
             .child(self.render_sidebar_footer(theme, cx))
@@ -530,6 +535,10 @@ impl WorkspaceView {
     ) -> impl IntoElement {
         let c = crate::theme::app_colors(theme.mode);
         let rail = v_flex()
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.object_list_active = false;
+                cx.notify();
+            }))
             .id("sidebar-rail")
             .w(RAIL_WIDTH)
             .h_full()
@@ -543,8 +552,8 @@ impl WorkspaceView {
             .border_color(c.border)
             .child(self.render_sidebar_top_chrome(theme, true, cx));
 
-        // 服务商角标：每个账号一个；已展开账号的各空间在分隔线后列文件夹图标。
-        let mut entries: Vec<AnyElement> = Vec::new();
+        // 折叠态先列有效收藏图标，再按账号列服务商角标与已展开空间图标。
+        let mut entries: Vec<AnyElement> = self.render_rail_favorites(theme, cx);
         for account in &self.accounts {
             let selected = self.selected_account_id.as_deref() == Some(account.id.as_str());
             let account_id = account.id.clone();

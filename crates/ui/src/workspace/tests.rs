@@ -435,6 +435,12 @@ fn object_menu_items_keep_product_order() {
         vec![
             ObjectMenuItem::Details,
             ObjectMenuItem::CopyUrl,
+            ObjectMenuItem::OtherLink,
+            ObjectMenuItem::CopyKey,
+            ObjectMenuItem::Markdown,
+            ObjectMenuItem::Purge,
+            ObjectMenuItem::Locate,
+            ObjectMenuItem::Favorite,
             ObjectMenuItem::Download,
             ObjectMenuItem::Rename,
             ObjectMenuItem::CopyTo,
@@ -458,11 +464,14 @@ fn row_activation_requires_double_click() {
 #[test]
 fn top_more_menu_items_keep_product_order() {
     // 「上传文件夹」已归到工具栏的「上传 ▾」，不在这里重复；
-    // 剩下的是「新建类 → 对象类」的顺序。
+    // 按空间、对象、删除分组。
     assert_eq!(
         top_more_menu_items(),
         vec![
             TopMoreMenuItem::CreateFolder,
+            TopMoreMenuItem::Favorite,
+            TopMoreMenuItem::ShareDomains,
+            TopMoreMenuItem::CdnHistory,
             TopMoreMenuItem::CopyTo,
             TopMoreMenuItem::MoveTo,
             TopMoreMenuItem::Delete,
@@ -657,7 +666,7 @@ fn copy_move_summary_lists_partial_failures() {
             0,
             &[("a/b.txt".to_string(), "无权限".to_string())]
         ),
-        "移动完成 1 个，失败 1 个：b.txt：无权限"
+        "移动完成 1 个，失败 1 个：a/b.txt：无权限"
     );
 }
 
@@ -1282,8 +1291,7 @@ fn menu_targets_follow_the_entry_point() {
 
 /// 方案 A 端到端（纯函数层）：右键一个**未勾选**的文件行。
 ///
-/// 旧缺陷链：`select_object_for_row_action` 清空集合 → `menu_targets_for(.., true)`
-/// 返回空表 → 右键 7 项全禁用。现在收敛为 `{key}`，目标 `[key]`，单文件 7 项全可用。
+/// 右键把选择收敛到当前文件并启用适用的对象操作，收藏仅用于目录。
 #[test]
 fn right_click_unselected_file_converges_selection_and_enables_all_items() {
     let entries = vec![
@@ -1306,13 +1314,15 @@ fn right_click_unselected_file_converges_selection_and_enables_all_items() {
 
     let enabled = object_menu_enabled(&targets, &entries);
     assert!(
-        enabled.iter().all(|&on| on),
-        "单文件右键 7 项全部可用：{enabled:?}"
+        object_menu_items()
+            .into_iter()
+            .zip(enabled)
+            .all(|(item, enabled)| enabled == (item != ObjectMenuItem::Favorite))
     );
 }
 
 /// 方案 A：右键一条**已在多选里**的文件行 → 保持整组多选；
-/// 批量动作可用，单文件动作（详情 / 获取地址 / 重命名…）禁用。
+/// 批量动作可用，单文件动作（详情 / 定位 / 重命名…）禁用。
 #[test]
 fn right_click_selected_multi_file_keeps_batch_and_disables_single_file_items() {
     let entries = vec![entry_object("a.txt"), entry_object("b.txt")];
@@ -1341,7 +1351,7 @@ fn right_click_selected_multi_file_keeps_batch_and_disables_single_file_items() 
     assert!(on(ObjectMenuItem::MoveTo));
     assert!(on(ObjectMenuItem::Delete));
     assert!(!on(ObjectMenuItem::Details));
-    assert!(!on(ObjectMenuItem::CopyUrl));
+    assert!(on(ObjectMenuItem::CopyUrl));
     assert!(!on(ObjectMenuItem::Rename));
 }
 
@@ -1941,41 +1951,6 @@ fn cached_copy_matches_requires_suffix_and_prefix() {
     ));
 }
 
-#[test]
-fn copy_object_url_request_requires_selected_object() {
-    let err = copy_object_url_request(Some("account-1"), Some("bucket-1"), None, 3600).unwrap_err();
-    assert_eq!(
-        err,
-        DownloadMessage {
-            is_error: true,
-            text: "请先选中一个对象再复制链接".into(),
-        }
-    );
-}
-
-#[test]
-fn copy_object_url_request_uses_current_selection_and_configured_ttl() {
-    let object = CloudObject {
-        key: "report/a b.pdf".into(),
-        size: 42,
-        mime_type: Some("application/pdf".into()),
-        etag: Some("etag".into()),
-        put_time_millis: 1,
-    };
-    // TTL 来自设置（⌘, 可改），不再取编译期常量
-    let request =
-        copy_object_url_request(Some("account-1"), Some("bucket-1"), Some(&object), 600).unwrap();
-    assert_eq!(
-        request,
-        CopyObjectUrlRequest {
-            account_id: "account-1".into(),
-            bucket: "bucket-1".into(),
-            key: "report/a b.pdf".into(),
-            ttl_secs: 600,
-        }
-    );
-}
-
 #[gpui::test]
 fn create_folder_input_rerenders_while_typing(cx: &mut gpui::TestAppContext) {
     cx.update(|app| {
@@ -1998,6 +1973,18 @@ fn create_folder_input_rerenders_while_typing(cx: &mut gpui::TestAppContext) {
             v.selected_bucket = Some("test".into());
             // 内存库中没有该账号，后台在查询本地账号时就会失败。
             v.selected_account_id = Some("missing".into());
+            v.accounts = vec![Account {
+                id: "missing".into(),
+                name: "测试".into(),
+                provider: ProviderKind::Qiniu,
+                access_key: "offline".into(),
+                created_at_millis: 1,
+            }];
+            v.buckets = vec![Bucket {
+                name: "test".into(),
+                kind: ProviderKind::Qiniu,
+                region: None,
+            }];
             v.current_prefix = Some("docs/".into());
             v.search_prefix = Some("other".into());
             v.open_create_folder_overlay(w, cx);
@@ -2074,4 +2061,242 @@ fn preview_owner_distinguishes_same_named_objects() {
         preview_owner("acc1", "bkt", "x.txt"),
         preview_owner("acc2", "bkt", "x.txt")
     );
+}
+
+#[gpui::test]
+fn workspace_modals_center_within_safe_bounds_except_command_palette(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::workspace::test_ui as harness;
+
+    fn assert_centered_and_safe(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let card = harness::assert_visible(cx, selector);
+        let win = cx.update(|w, _| w.viewport_size());
+        let pad = tokens::pad_stage().as_f32();
+        let top = card.top().as_f32();
+        let bottom = card.bottom().as_f32();
+        let left = card.left().as_f32();
+        let right = card.right().as_f32();
+        assert!(
+            top >= pad - 0.5
+                && bottom <= win.height.as_f32() - pad + 0.5
+                && left >= pad - 0.5
+                && right <= win.width.as_f32() - pad + 0.5,
+            "{selector} 侵入视口安全边距 {pad}pt：{card:?} / {win:?}"
+        );
+        let top_gap = top;
+        let bottom_gap = win.height.as_f32() - bottom;
+        assert!(
+            (top_gap - bottom_gap).abs() <= 1.5,
+            "{selector} 未垂直居中：top_gap={top_gap}, bottom_gap={bottom_gap}, card={card:?}, win={win:?}"
+        );
+    }
+
+    for (size, scale) in [
+        (gpui::size(px(1280.), px(820.)), 1.0_f32),
+        (gpui::size(px(720.), px(520.)), 1.4_f32),
+    ] {
+        let (workspace, cx) = harness::setup(cx, scale);
+        cx.simulate_resize(size);
+        cx.update(|_, cx| {
+            workspace.update(cx, |v, cx| {
+                let account = Account {
+                    id: "acc-modal-test".into(),
+                    name: "测试账号".into(),
+                    provider: ProviderKind::Aliyun,
+                    access_key: "ak".into(),
+                    created_at_millis: 0,
+                };
+                v.accounts = vec![account.clone()];
+                v.selected_account_id = Some(account.id);
+                v.buckets = vec![Bucket {
+                    name: "demo-bucket".into(),
+                    kind: ProviderKind::Aliyun,
+                    region: Some("oss-cn-hangzhou".into()),
+                }];
+                v.selected_bucket = Some("demo-bucket".into());
+                v.entries = vec![entry_object("docs/readme.txt")];
+                v.selected_object_key = Some("docs/readme.txt".into());
+                cx.notify();
+            });
+        });
+        harness::draw(cx);
+
+        // 1. 账号表单（sheet_mask：居中且点击背景不关闭）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.handle_open_add_modal(&AddAccount, w, cx));
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "account-modal-card");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| v.account_modal.is_some()),
+            "账号表单点击背景不应关闭"
+        );
+        cx.update(|_, cx| {
+            workspace.update(cx, |v, cx| {
+                v.account_modal = None;
+                cx.notify();
+            });
+        });
+        harness::draw(cx);
+
+        // 2. 新建目录（sheet_mask：居中且点击背景不关闭）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.open_create_folder_overlay(w, cx));
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "create-folder-card");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| v.create_folder_input.is_some()),
+            "新建目录点击背景不应关闭"
+        );
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.close_create_folder_overlay(w, cx));
+        });
+        harness::draw(cx);
+
+        // 3. 复制 / 移动到（sheet_mask：居中且点击背景不关闭）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                v.open_copy_move_overlay(CopyMoveMode::Copy, w, cx)
+            });
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "copy-move-card");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| v.copy_move.is_some()),
+            "复制移动点击背景不应关闭"
+        );
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.close_copy_move_overlay(w, cx));
+        });
+        harness::draw(cx);
+
+        // 4. 高级搜索（sheet_mask：居中且点击背景不关闭）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.open_advanced_search(w, cx));
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "advanced-search-sheet");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| v.advanced_search_overlay_open()),
+            "高级搜索点击背景不应关闭"
+        );
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.close_advanced_search(w, cx));
+        });
+        harness::draw(cx);
+
+        // 5. 分享域名弹层（sheet_mask：居中且点击背景不关闭）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.share_selected(ShareAction::Manage, w, cx));
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "sharing-sheet");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| v.sharing.open()),
+            "分享弹层点击背景不应关闭"
+        );
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.close_share(w, cx));
+        });
+        harness::draw(cx);
+
+        // 6. 版本说明（sheet_mask：居中且点击背景不关闭）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.show_current_release(w, cx));
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "release-dialog-card");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| v.release.open()),
+            "版本说明点击背景不应关闭"
+        );
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.close_release(w, cx));
+        });
+        harness::draw(cx);
+
+        // 7. 对象详情（mask：居中且点击背景关闭）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.open_details_overlay(w, cx));
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "details-card");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| !v.details_overlay_open),
+            "对象详情点击背景应关闭"
+        );
+
+        // 8. 对象预览（mask：居中且点击背景关闭）
+        cx.update(|_, cx| {
+            workspace.update(cx, |v, cx| {
+                v.preview_overlay_open = true;
+                v.preview_text = Some("hello\nworld".into());
+                cx.notify();
+            });
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "preview-card");
+        cx.simulate_click(point(px(4.), px(4.)), Default::default());
+        harness::draw(cx);
+        assert!(
+            workspace.read_with(cx, |v, _| !v.preview_overlay_open),
+            "对象预览点击背景应关闭"
+        );
+
+        // 9. 确认层（mask：居中且安全边距内）
+        let _rx = cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                v.prompt_sheet(
+                    w,
+                    cx,
+                    "modal-layout-prompt",
+                    PromptTone::Info,
+                    ui::download_icon(),
+                    "确认操作",
+                    "用于校验确认层居中定位与高度上限。",
+                    None,
+                    vec![
+                        PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                        PromptButtonSpec::new("继续", PromptButtonStyle::Primary),
+                    ],
+                    0,
+                )
+            })
+        });
+        harness::draw(cx);
+        assert_centered_and_safe(cx, "decision-card");
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| v.cancel_prompt(w, cx));
+        });
+        harness::draw(cx);
+
+        // 10. 命令面板 ⌘K：保持顶部 96pt 浮起（不参与居中）
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                v.handle_open_command_palette(&OpenCommandPalette, w, cx)
+            });
+        });
+        harness::draw(cx);
+        let palette = harness::assert_visible(cx, "command-palette-card");
+        assert!(
+            (palette.top().as_f32() - 96.0).abs() <= 1.0,
+            "命令面板应维持 top=96pt：{palette:?}"
+        );
+    }
 }

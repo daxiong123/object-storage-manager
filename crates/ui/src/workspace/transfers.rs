@@ -2,6 +2,7 @@
 mod model;
 mod notifications;
 mod panel;
+mod status;
 
 use super::*;
 pub(super) use model::TransferPanelState;
@@ -22,6 +23,7 @@ impl WorkspaceView {
         let services = self.services.clone();
         let engine = self.engine.clone();
         self.transfer_panel.restoring = true;
+        self.sync_status(cx);
         cx.spawn(async move |this, cx| {
             let (history, restored) = cx
                 .background_executor()
@@ -45,7 +47,7 @@ impl WorkspaceView {
                     }
                     Err(error) => this.transfer_error(format!("无法读取最近的传输摘要：{error}")),
                 }
-                this.consume_transfers(cx);
+                let restored_queue = restored.is_ok();
                 match restored {
                     Ok(count) => {
                         if this.transfer_panel.message == this.transfer_panel.restore_error {
@@ -65,7 +67,7 @@ impl WorkspaceView {
                         this.transfer_error(message);
                     }
                 }
-                cx.notify();
+                this.consume_transfer_changes(restored_queue, cx);
             }) {
                 eprintln!("[传输] 恢复结果未送达：{error}");
             }
@@ -73,8 +75,14 @@ impl WorkspaceView {
         .detach();
     }
 
+    #[track_caller]
     pub(super) fn transfer_error(&mut self, message: String) {
-        eprintln!("[传输] {message}");
+        let caller = std::panic::Location::caller();
+        eprintln!(
+            "[transfer] event=action_failed source={} line={}",
+            caller.file().rsplit('/').next().expect("源文件名"),
+            caller.line()
+        );
         self.transfer_panel.message = Some(message.clone());
         self.download_message = Some(DownloadMessage {
             text: message,
@@ -153,6 +161,7 @@ impl WorkspaceView {
                                 .transfer_panel
                                 .apply_progress(&mut this.transfers, changes)
                             {
+                                this.sync_status(cx);
                                 cx.notify();
                                 return;
                             }
@@ -170,16 +179,40 @@ impl WorkspaceView {
     }
 
     pub(super) fn consume_transfers(&mut self, cx: &mut Context<Self>) {
+        self.consume_transfer_changes(false, cx);
+    }
+
+    fn consume_transfer_changes(&mut self, restored_queue: bool, cx: &mut Context<Self>) {
         // 除 watch 外，退出、面板操作等也会主动消费。恢复回调在装载摘要后统一处理。
         if self.transfer_panel.restoring {
             return;
         }
         let uploads = self.engine.drain_uploaded_objects();
-        self.observe_uploads(uploads, cx);
-        let saves = self.engine.drain_terminal_saves();
-        if !saves.is_empty() {
-            self.observe_preview_saves(&saves, cx);
+        let saves = self.engine.drain_text_save_results();
+        self.record_upload_settlements(&uploads);
+        // 和普通上传分开排空，不能根据队列 ID 推断同键文本保存与上传的先后。
+        for save in saves
+            .iter()
+            .map(|result| &result.task)
+            .filter(|task| task.state == TransferState::Completed)
+        {
+            if let TransferKind::Upload {
+                account_id,
+                bucket,
+                key,
+                ..
+            } = &save.kind
+            {
+                self.record_uploaded_paths_replaced(account_id, bucket, std::slice::from_ref(key));
+            }
         }
+        for uploaded in &uploads {
+            self.on_shared_upload(uploaded, cx);
+        }
+        for save in &saves {
+            self.observe_preview_saves(std::slice::from_ref(&save.task), cx);
+        }
+        self.observe_transfer_writes(uploads, &saves, cx);
         let events = self.engine.drain_settled();
         // 跨重启恢复的重试可能只有上一会话摘要。与 SQLite 同步修正，避免
         // 用户刚看到补传成功，切回「需处理」仍旧看到原批失败。
@@ -199,6 +232,7 @@ impl WorkspaceView {
         }
         self.transfers = self.engine.take_snapshot();
         self.transfer_panel.update(&self.transfers);
+        self.sync_status(cx);
         for summary in &events {
             self.notify_settlement(summary, cx);
         }
@@ -207,6 +241,11 @@ impl WorkspaceView {
         }
         if self.quit_prompt_open {
             self.refresh_quit_prompt(cx);
+        }
+        if self.transfer_panel.restore_error.is_none()
+            && (self.engine.take_source_cleanup_due() || restored_queue)
+        {
+            self.schedule_screenshot_cleanup(cx);
         }
         cx.notify();
     }
@@ -314,7 +353,7 @@ impl WorkspaceView {
                     || !view
                         .transfers
                         .iter()
-                        .any(|t| t.id == id && model::may_resubmit(t))
+                        .any(|t| t.id == id && model::may_resubmit(&view.services, t))
                 {
                     return None;
                 }
@@ -449,6 +488,7 @@ impl WorkspaceView {
         self.transfer_panel.menu_focus = None;
         self.transfer_panel.needs_focus = false;
         self.transfer_panel.more = false;
+        self.transfer_panel.upload_menu = None;
         if let Some(previous) = self.transfer_panel.previous.take() {
             window.focus(&previous, cx);
         } else {
@@ -462,6 +502,16 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let blocked =
+            self.transfer_panel.restoring || (!self.transfers_expanded && self.any_overlay_open());
+        if self
+            .transfer_panel
+            .status
+            .take_open_request(window.is_window_active() && window.is_visible(), blocked)
+            && !self.transfers_expanded
+        {
+            self.open_transfers(window, cx);
+        }
         if self.transfer_panel.pending_target.is_none()
             || self.transfer_panel.restoring
             || self.pending_prompt.is_some()
@@ -478,4 +528,4 @@ impl WorkspaceView {
     }
 }
 #[cfg(test)]
-mod tests;
+pub(in crate::workspace) mod tests;

@@ -13,14 +13,14 @@
 
 ## 字体与图标
 
-- [tokens.rs](../../crates/ui/src/tokens.rs)统一提供字阶、间距、圆角和列宽。`text` 缩放后保留 10 pt 字号下限，`layout` 缩放布局尺寸，代码字段读取代码字体设置。紧贴的内轮廓用 `radius_nested`。表头和行共用列宽，虚拟行用配套的 `row_height`、`row_line_height`，避免大字号裁切或撑高单行。
+- [tokens.rs](../../crates/ui/src/tokens.rs)统一提供字阶、间距、圆角和列宽。视觉对齐优先，名称与辅助文字共用左边界，表头和列表共用列线。应用窗口在同一 UI 线程读取字号与主题偏好，独立测试线程各自保存缩放，避免在点击过程中改变其他窗口的命中区域。`text` 缩放后保留 10 pt 字号下限，`layout` 缩放布局尺寸，代码字段读取代码字体设置。紧贴的内轮廓用 `radius_nested`。表头和行共用列宽，虚拟行用配套的 `row_height`、`row_line_height`，避免大字号裁切或撑高单行。
 - 系统界面优先 SF Symbols，自绘控件统一使用 Lucide。[文件类型](../../crates/ui/src/file_type.rs)按扩展名选字形。组件库缺少的图标用[内嵌 Lucide SVG](../../crates/ui/assets/icons)经 `include_bytes!` 和 `Icon::data` 加载，测试校验视框和描边。应用图标单独维护。
 - `Icon::into_svg` 不读取 `.text_size(...)`。显式用 `.size(...)` 或 `.with_size(...)`，避免回落到父元素字号。关闭用 `IconName::Close`，`WindowClose` 的线宽与[图标体系](../design/foundations.md#25-图标)不一致。
 
 ## 控件与浮层
 
 - 优先用 Button、Input、Checkbox、Radio、Kbd、Icon、Command 等标准控件。[通用控件](../../crates/ui/src/ui/controls.rs)复用按钮形状，[紧凑搜索](../../crates/ui/src/ui/mod.rs)使用 Input 的前缀槽。[账号服务商](../../crates/ui/src/account_modal.rs)与[外观缩略图](../../crates/ui/src/settings_modal.rs)保留专用绘制。只有可操作的元素才有悬停反馈。
-- [浮层外壳](../../crates/ui/src/ui/overlay.rs)的 `mask` 依赖相对定位的全窗父容器。`surface` 和 `popover_surface` 阻断鼠标按下与抬起。账号、新建目录、复制移动和版本说明用 `sheet_mask`，只阻断所属窗口，点击背景保留输入。工作区的重要决定走[确认层](../../crates/ui/src/workspace/prompt.rs)，独立设置窗口的离开确认由[设置窗口](accounts.md#设置如何生效)负责。
+- [浮层外壳](../../crates/ui/src/ui/overlay.rs)的 `mask` 与 `sheet_mask` 依赖相对定位的全窗父容器，统一在窗口内居中并保留四周 24 pt 安全边距；`surface` 默认限制最大高度不超过遮罩可用高度，并与 `popover_surface` 一样阻断鼠标按下与抬起。账号、新建目录、复制移动、版本说明、高级搜索和分享系列弹层走 `sheet_mask`，只阻断所属窗口，点击背景保留输入。对象详情与预览走 `mask`，支持点击背景关闭。工作区的重要决定走[确认层](../../crates/ui/src/workspace/prompt.rs)，独立设置窗口的离开确认由[设置窗口](accounts.md#设置如何生效)负责。
 - 内部长列表设置高度边界和 `min_h_0`。窄窗口按可用宽度收缩。[命令面板](../../crates/ui/src/command_palette.rs)用视口减两侧 `CARD_GUTTER` 后限制 `CARD_WIDTH`，避免在已扣内距的布局里再次偏移。
 - [对象区](../../crates/ui/src/workspace/object_list.rs)按内容区实际宽度布局。工具栏空间不足时搜索框与刷新按钮一起换行。大小列和时间列保留字号缩放后的宽度上限，窄区同时分别限制为行内可用宽度的 20% 和 35%。表头和各类对象行共用这套布局，剩余宽度留给名称。
 - [菜单](../../crates/ui/src/ui/menu.rs)共享弹出面、条目和分隔线。对象行右键使用点击点的窗口坐标，交给 `deferred`、`anchored` 和窗口边距定位。滚动行的局部原点可能把菜单放到侧栏。

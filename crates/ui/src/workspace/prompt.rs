@@ -183,6 +183,10 @@ impl WorkspaceView {
         let detail = prompt.detail.clone();
         let note = prompt.note.clone();
         let buttons = prompt.buttons.clone();
+        let path_list = matches!(
+            prompt.id.as_ref(),
+            "delete-objects-prompt" | "copy-move-paths"
+        );
 
         let copy = v_flex()
             .min_w_0()
@@ -212,12 +216,18 @@ impl WorkspaceView {
             copy.w_full()
         };
         let mut content = v_flex()
+            .id("prompt-content")
             .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .p(tokens::pad_sheet())
             .gap(tokens::gap_group())
             .child(header);
         if let Some(note) = note {
+            let path_copy = path_list.then_some(note.text.clone());
             let lines: Vec<String> = note.text.lines().map(str::to_string).collect();
+            let line_count = lines.len();
             let (bg, border, fg) = match note.tone {
                 PromptNoteTone::Neutral => (c.surface_subtle, c.border, c.foreground),
                 PromptNoteTone::Warning => (c.warning_soft, c.warning_border, c.warning),
@@ -225,6 +235,9 @@ impl WorkspaceView {
             content = content.child(
                 v_flex()
                     .w_full()
+                    .id("prompt-note")
+                    .debug_selector(|| "prompt-note".into())
+                    .when(path_list, |el| el.max_h(px(170.)).overflow_y_scroll())
                     .p(tokens::pad_ctrl())
                     .gap(tokens::gap_compact())
                     .rounded(px(7.))
@@ -233,12 +246,26 @@ impl WorkspaceView {
                     .border_color(border)
                     .text_size(tokens::text(12.))
                     .text_color(fg)
-                    .children(
-                        lines
-                            .into_iter()
-                            .map(|line| div().min_w_0().text_size(tokens::text(12.)).child(line)),
-                    ),
+                    .children(lines.into_iter().enumerate().map(|(ix, line)| {
+                        let row = div().min_w_0().text_size(tokens::text(12.)).child(line);
+                        if ix == 0 {
+                            row.debug_selector(|| "prompt-note-first-line".into())
+                        } else if ix + 1 == line_count {
+                            row.debug_selector(|| "prompt-note-last-line".into())
+                        } else {
+                            row
+                        }
+                    })),
             );
+            if let Some(paths) = path_copy {
+                content = content.child(
+                    ui::btn_ghost(cx, "copy-confirm-paths", "复制路径")
+                        .debug_selector(|| "copy-confirm-paths".into())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.copy_plain_text(&paths, cx)),
+                        ),
+                );
+            }
         }
 
         if let Some(comparison) = &prompt.comparison {
@@ -247,6 +274,7 @@ impl WorkspaceView {
 
         let mut footer = h_flex()
             .w_full()
+            .flex_shrink_0()
             .flex_wrap()
             .items_center()
             .justify_end()
@@ -283,9 +311,11 @@ impl WorkspaceView {
                     ui::btn_danger_ghost(cx, ("prompt-button", ix), label)
                 }
             };
-            let button = button.on_click(
-                cx.listener(move |this, _, window, cx| this.resolve_prompt(ix, window, cx)),
-            );
+            let button = button
+                .debug_selector(move || format!("prompt-button-{ix}"))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.resolve_prompt(ix, window, cx)),
+                );
             if separate_destructive && ix == 0 {
                 footer = footer.child(button).child(div().flex_1());
             } else {
@@ -310,6 +340,8 @@ impl WorkspaceView {
             .w_full()
             .max_w(px(if prompt.comparison.is_some() {
                 636.
+            } else if path_list {
+                520.
             } else if separate_destructive {
                 474.
             } else {
@@ -447,6 +479,7 @@ fn render_text_comparison(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::test_ui as harness;
 
     #[gpui::test]
     fn late_confirmation_does_not_steal_focus_or_replace_the_first_choice(
@@ -562,5 +595,220 @@ mod tests {
         }
         cx.simulate_keystrokes("escape");
         assert!(!workspace.read_with(cx, |view, _| view.transfers_expanded));
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum DecisionCase {
+        Regular,
+        SeparateDestructive,
+        Path,
+        Comparison,
+    }
+
+    struct OpenedDecision {
+        receiver: futures_channel::oneshot::Receiver<usize>,
+        cancel_index: usize,
+        cancel_selector: &'static str,
+        max_width: f32,
+    }
+
+    fn open_decision(
+        workspace: &Entity<WorkspaceView>,
+        cx: &mut gpui::VisualTestContext,
+        case: DecisionCase,
+    ) -> OpenedDecision {
+        let path_note = (0..24)
+            .map(|ix| format!("bucket/folder-{ix:02}/object-{ix:04}.txt"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (id, title, detail, note, buttons, cancel_index, comparison, max_width) = match case {
+            DecisionCase::Regular => (
+                "regular-decision",
+                "确认操作",
+                "是否继续？",
+                None,
+                vec![
+                    PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                    PromptButtonSpec::new("确认", PromptButtonStyle::Primary),
+                ],
+                0,
+                false,
+                400.,
+            ),
+            DecisionCase::SeparateDestructive => (
+                "separate-destructive",
+                "放弃草稿？",
+                "放弃后无法恢复。",
+                None,
+                vec![
+                    PromptButtonSpec::new("放弃更改并关闭", PromptButtonStyle::DangerGhost),
+                    PromptButtonSpec::new("继续编辑", PromptButtonStyle::Ghost),
+                    PromptButtonSpec::new("保留草稿并关闭", PromptButtonStyle::Primary),
+                ],
+                1,
+                false,
+                474.,
+            ),
+            DecisionCase::Path => (
+                "delete-objects-prompt",
+                "删除 24 个对象？",
+                "云空间 · Test Bucket\n以下云端对象即将被永久删除。",
+                Some(PromptNote::new(PromptNoteTone::Neutral, path_note)),
+                vec![
+                    PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                    PromptButtonSpec::new("删除", PromptButtonStyle::Danger),
+                ],
+                0,
+                false,
+                520.,
+            ),
+            DecisionCase::Comparison => (
+                "preview-text-conflict",
+                "云端文件已变化",
+                "高亮处是两版的差异。请先核对云端内容，再决定是否覆盖。",
+                None,
+                vec![
+                    PromptButtonSpec::new("返回编辑", PromptButtonStyle::Ghost),
+                    PromptButtonSpec::new("继续确认覆盖…", PromptButtonStyle::Outline),
+                ],
+                0,
+                true,
+                636.,
+            ),
+        };
+        let cancel_selector = match cancel_index {
+            0 => "prompt-button-0",
+            1 => "prompt-button-1",
+            _ => "prompt-button-2",
+        };
+        let receiver = cx.update(|window, cx| {
+            workspace.update(cx, |view, cx| {
+                let receiver = view.prompt_sheet(
+                    window,
+                    cx,
+                    id,
+                    PromptTone::Info,
+                    ui::download_icon(),
+                    title,
+                    detail,
+                    note,
+                    buttons,
+                    cancel_index,
+                );
+                if comparison && let Some(prompt) = view.pending_prompt.as_mut() {
+                    prompt.comparison = Some(crate::workspace::preview::TextComparison {
+                        remote: vec![
+                            gpui::SharedString::from("same line"),
+                            gpui::SharedString::from("cloud line"),
+                        ]
+                        .into(),
+                        draft: vec![
+                            gpui::SharedString::from("same line"),
+                            gpui::SharedString::from("local line"),
+                        ]
+                        .into(),
+                        widest_remote: Some(1),
+                        widest_draft: Some(1),
+                    });
+                }
+                receiver
+            })
+        });
+        harness::draw(cx);
+        OpenedDecision {
+            receiver,
+            cancel_index,
+            cancel_selector,
+            max_width,
+        }
+    }
+
+    fn finish_cancel(
+        workspace: &Entity<WorkspaceView>,
+        cx: &mut gpui::VisualTestContext,
+        mut opened: OpenedDecision,
+    ) {
+        harness::click(cx, opened.cancel_selector);
+        cx.update(|window, cx| {
+            workspace.update(cx, |view, _| {
+                assert!(view.pending_prompt.is_none(), "取消后确认层未关闭");
+                assert!(!view.sharing.open(), "取消不应打开分享或复制面板");
+                assert!(view.transfers.is_empty(), "取消不应创建传输任务");
+                assert!(view.engine.snapshot().is_empty(), "取消不应写入远程任务");
+                assert!(view.download_message.is_none(), "取消不应触发额外操作");
+            });
+            _ = window.draw(cx);
+        });
+        assert_eq!(opened.receiver.try_recv(), Ok(Some(opened.cancel_index)));
+    }
+
+    #[gpui::test]
+    fn decision_card_caps_width_and_keeps_path_actions_visible(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = harness::setup(cx, 1.0);
+        let cases = [
+            DecisionCase::Regular,
+            DecisionCase::SeparateDestructive,
+            DecisionCase::Path,
+            DecisionCase::Comparison,
+        ];
+
+        for case in cases {
+            let opened = open_decision(&workspace, cx, case);
+            let card = harness::bounds(cx, "decision-card");
+            let width = card.size.width.as_f32();
+            assert!(
+                width <= opened.max_width + 0.5 && width >= opened.max_width - 1.0,
+                "{case:?} 宽度 {width} 未到达上限 {}",
+                opened.max_width
+            );
+            assert!(
+                card.left() >= px(0.) && card.right() <= px(720.),
+                "{case:?} 在宽窗越界：{card:?}"
+            );
+            finish_cancel(&workspace, cx, opened);
+        }
+
+        cx.simulate_resize(gpui::size(px(380.), px(560.)));
+        harness::draw(cx);
+        for case in cases {
+            let opened = open_decision(&workspace, cx, case);
+            let card = harness::bounds(cx, "decision-card");
+            assert!(
+                card.left() >= px(0.)
+                    && card.right() <= px(380.)
+                    && card.top() >= px(0.)
+                    && card.bottom() <= px(560.),
+                "{case:?} 在窄窗越界：{card:?}"
+            );
+            assert!(card.size.width.as_f32() <= opened.max_width + 0.5);
+
+            if matches!(case, DecisionCase::Path) {
+                let note = harness::assert_visible(cx, "prompt-note");
+                assert!(
+                    note.size.height.as_f32() <= 171.0,
+                    "长路径清单应限制高度：{note:?}"
+                );
+                assert!(
+                    note.top() >= card.top() && note.bottom() <= card.bottom(),
+                    "路径清单不在卡片内：{note:?} / {card:?}"
+                );
+                let first_before = harness::bounds(cx, "prompt-note-first-line");
+                harness::scroll(cx, "prompt-note", -80.0);
+                let first_after = harness::bounds(cx, "prompt-note-first-line");
+                assert!(
+                    first_after.top() < first_before.top(),
+                    "长路径清单未滚动：{first_before:?} -> {first_after:?}"
+                );
+                let copy_paths = harness::assert_visible(cx, "copy-confirm-paths");
+                let cancel = harness::assert_visible(cx, opened.cancel_selector);
+                for (name, action) in [("copy-confirm-paths", copy_paths), ("cancel", cancel)] {
+                    assert!(
+                        card.contains(&action.origin) && card.contains(&action.bottom_right()),
+                        "{name} 在窄窗不可见：{action:?} / {card:?}"
+                    );
+                }
+            }
+            finish_cancel(&workspace, cx, opened);
+        }
     }
 }

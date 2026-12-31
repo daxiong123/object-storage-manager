@@ -8,8 +8,9 @@ use std::collections::HashSet;
 pub(in crate::workspace) struct Activity {
     pub active: usize,
     pub paused: usize,
+    pub confirm: usize,
     pub pausable: usize,
-    waiting: usize,
+    pub(super) waiting: usize,
     running: usize,
     known: usize,
     total: u128,
@@ -28,6 +29,9 @@ impl Activity {
         match task.state {
             TransferState::Paused => {
                 self.paused += 1;
+                if task.needs_name_confirmation {
+                    self.confirm += 1;
+                }
                 return;
             }
             TransferState::Waiting => {
@@ -51,7 +55,9 @@ impl Activity {
     }
 
     pub fn label(&self) -> String {
-        let state = if self.running > 0 {
+        let state = if self.confirm > 0 {
+            return format!("{} 项待确认名称", self.confirm);
+        } else if self.running > 0 {
             "传输中"
         } else if self.waiting > 0 {
             "等待网络"
@@ -61,7 +67,7 @@ impl Activity {
             "排队中"
         };
         let n = if self.running > 0 {
-            self.active - self.paused - self.waiting
+            self.running
         } else if self.waiting > 0 {
             self.waiting
         } else if self.paused == self.active {
@@ -118,13 +124,19 @@ impl Group {
 }
 
 pub(super) fn problem(task: &TransferTask) -> bool {
-    matches!(task.state, TransferState::Failed | TransferState::Skipped)
-        && task.retry_status.is_none()
+    task.needs_name_confirmation
+        || matches!(task.state, TransferState::Failed | TransferState::Skipped)
+            && task.retry_status.is_none()
 }
 
-pub(super) fn may_resubmit(task: &TransferTask) -> bool {
+pub(super) fn is_screenshot_upload(services: &AppServices, task: &TransferTask) -> bool {
+    matches!(&task.kind, TransferKind::Upload { source, .. } if services.is_screenshot(source))
+}
+
+pub(super) fn may_resubmit(services: &AppServices, task: &TransferTask) -> bool {
     task.state == TransferState::Failed
         && task.source_issue
+        && !is_screenshot_upload(services, task)
         && task.retry_status.is_none()
         && !task.is_text_save
         && task.kind.op() == TransferOp::Upload
@@ -231,6 +243,7 @@ pub(in crate::workspace) struct TransferPanelState {
     pub previous: Option<FocusHandle>,
     pub needs_focus: bool,
     pub more: bool,
+    pub upload_menu: Option<TransferId>,
     pub menu_focus: Option<FocusHandle>,
     pub problems_only: bool,
     pub expanded: HashSet<String>,
@@ -247,6 +260,7 @@ pub(in crate::workspace) struct TransferPanelState {
     pub message: Option<String>,
     pub notice: super::notifications::NoticeState,
     pub foreground: bool,
+    pub(super) status: super::status::Status,
 }
 
 impl TransferPanelState {
@@ -257,6 +271,7 @@ impl TransferPanelState {
             previous: None,
             needs_focus: false,
             more: false,
+            upload_menu: None,
             menu_focus: None,
             problems_only: false,
             expanded: HashSet::new(),
@@ -273,12 +288,17 @@ impl TransferPanelState {
             message: None,
             notice: Default::default(),
             foreground: true,
+            status: Default::default(),
         }
     }
 
     pub fn update(&mut self, tasks: &[TransferTask]) {
         self.activity = Activity::default();
-        for task in tasks {
+        self.status.running.clear();
+        for (index, task) in tasks.iter().enumerate() {
+            if task.state == TransferState::Running {
+                self.status.running.push(index);
+            }
             self.activity.add(task);
         }
         self.groups = project(tasks, &self.history);
@@ -308,6 +328,7 @@ impl TransferPanelState {
                 self.activity.total -= u128::from(total);
                 self.activity.done -= u128::from(task.bytes_done.min(total));
             }
+            task.speed = update.speed;
             task.bytes_done = update.done;
             task.bytes_total = update.total;
             self.activity.add_bytes(task);
@@ -322,7 +343,13 @@ impl TransferPanelState {
     pub fn rebuild(&mut self, tasks: &[TransferTask], to_top: bool) {
         let mut rows = Vec::new();
         for (ix, group) in self.groups.iter().enumerate() {
-            if self.problems_only && !group.counts.has_issues() {
+            if self.problems_only
+                && !group.counts.has_issues()
+                && !group
+                    .members
+                    .iter()
+                    .any(|&i| tasks[i].needs_name_confirmation)
+            {
                 continue;
             }
             if !group.history() && group.total() == 1 && !group.members.is_empty() {

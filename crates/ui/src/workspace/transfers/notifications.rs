@@ -59,14 +59,25 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.configure_status_item(window, cx);
         self.transfer_panel.foreground = window.is_window_active() && window.is_visible();
         native::set_window_foreground(self.transfer_panel.foreground);
         self.refresh_notification_permission(false, cx);
         cx.observe_window_activation(window, |this, w, cx| {
+            if this
+                .transfer_panel
+                .status
+                .window_changed(w.is_window_active())
+            {
+                cx.notify();
+            }
             this.sync_notification_foreground(w, cx);
         })
         .detach();
         cx.observe_window_visibility(window, |this, _, w, cx| {
+            if this.transfer_panel.status.window_changed(w.is_visible()) {
+                cx.notify();
+            }
             this.sync_notification_foreground(w, cx);
         })
         .detach();

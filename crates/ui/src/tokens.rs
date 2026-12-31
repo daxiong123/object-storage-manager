@@ -12,7 +12,7 @@
 //! 阶梯里也包含空态/预览的大图标尺寸（`icon_sm` / `icon_lg`）：图标同样要
 //! 跟随字号缩放，走 `layout()` 与文字共用缩放比例。
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::Cell;
 
 use gpui::{Pixels, px};
 
@@ -20,15 +20,18 @@ const DEFAULT_SCALE: u32 = 100;
 /// 自绘文字的最小渲染字号（pt）。85% 档位下 11 pt 辅助字会缩到 9.35 pt，
 /// 低于可读下限，由 `text()` 兜底。
 const MIN_FONT_SIZE: f32 = 10.;
-static UI_FONT_SCALE_PERCENT: AtomicU32 = AtomicU32::new(DEFAULT_SCALE);
+// 所有应用窗口共用主界面线程。独立 UI 线程的布局不能在鼠标按下和抬起之间互相改动。
+thread_local! {
+    static UI_FONT_SCALE_PERCENT: Cell<u32> = const {Cell::new(DEFAULT_SCALE)};
+}
 
 pub fn set_ui_font_scale(scale: f32) {
     let percent = (scale.clamp(0.85, 1.40) * 100.0).round() as u32;
-    UI_FONT_SCALE_PERCENT.store(percent, Ordering::Relaxed);
+    UI_FONT_SCALE_PERCENT.set(percent);
 }
 
 pub fn ui_font_scale() -> f32 {
-    UI_FONT_SCALE_PERCENT.load(Ordering::Relaxed) as f32 / 100.0
+    UI_FONT_SCALE_PERCENT.get() as f32 / 100.0
 }
 
 /// 按当前界面字号缩放取字体像素值，并守住 10 pt 下限。仅用于文字字号；
@@ -340,26 +343,22 @@ pub fn object_header_height() -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
-
-    /// 字号缩放是**进程级全局**状态（`UI_FONT_SCALE_PERCENT`），而 cargo 默认并行
-    /// 跑测试。两个测试交错就会互相踩：曾实测到 `column_widths_follow_font_scale`
-    /// 两次读取之间被 `ui_font_scale_clamps_bounds` 重置回 1.0，断言变成
-    /// `148px == 207.2px`（偶发，满负载跑全量测试时更容易命中）。
-    /// 全局状态必须串行访问，这里用互斥锁钉住。
-    static SCALE_LOCK: Mutex<()> = Mutex::new(());
-
-    /// 取锁并把缩放还原成默认值，避免测试之间互相污染。
-    /// 锁中毒（持锁线程 panic）时取回内部值继续，不让一个失败级联成全红。
-    fn scale_guard() -> MutexGuard<'static, ()> {
-        let guard = SCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    #[test]
+    fn separate_ui_threads_keep_their_own_layout_scale() {
         set_ui_font_scale(1.0);
-        guard
+        let original = object_header_height();
+        std::thread::spawn(|| {
+            set_ui_font_scale(1.4);
+            assert_eq!(ui_font_scale(), 1.4);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(object_header_height(), original);
     }
 
     #[test]
     fn ui_font_scale_clamps_bounds() {
-        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
         set_ui_font_scale(0.5);
         assert_eq!(ui_font_scale(), 0.85);
         set_ui_font_scale(2.0);
@@ -371,7 +370,7 @@ mod tests {
 
     #[test]
     fn column_widths_follow_font_scale() {
-        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
         // 列宽必须跟随字号：否则最大档位下列头/时间会被压爆。
         let base_size = col_size_width();
         let base_time = col_time_width();
@@ -388,7 +387,7 @@ mod tests {
 
     #[test]
     fn font_scale_keeps_ten_point_floor() {
-        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
         set_ui_font_scale(0.85);
         // 11 pt 辅助字在 85% 下原本是 9.35 pt，兜底到 10 pt。
         assert_eq!(text(11.), px(MIN_FONT_SIZE));
@@ -406,7 +405,7 @@ mod tests {
 
     #[test]
     fn font_scale_preserves_normal_and_large_values() {
-        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
         set_ui_font_scale(1.0);
         assert_eq!(text(11.), px(11.));
         assert_eq!(caption(), px(11.));
@@ -424,7 +423,7 @@ mod tests {
 
     #[test]
     fn layout_sizes_ignore_font_floor() {
-        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
         set_ui_font_scale(0.85);
         // 布局尺寸只按比例缩放，即使基准值小于 10 pt 也不套用字号下限。
         assert_eq!(layout(8.), px(8. * 0.85));
@@ -481,7 +480,7 @@ mod tests {
 
     #[test]
     fn row_height_fits_the_inline_rename_input() {
-        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
         // 虚拟列表按第 0 行定高，所以行高必须能容下行内重命名的
         // `Input::small()`（gpui-component 按 h_6() 固定 24px，不随字号缩放）。
         // 这条不变量一旦破了，重命名时输入框会被定高裁掉——而且只在
@@ -543,7 +542,7 @@ mod tests {
 
     #[test]
     fn row_height_follows_font_scale() {
-        let _guard = scale_guard();
+        set_ui_font_scale(1.0);
         let base_line = row_line_height();
         let base = row_height();
         set_ui_font_scale(1.4);

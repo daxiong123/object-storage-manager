@@ -74,6 +74,12 @@ pub(crate) fn pencil_icon() -> Icon {
     Icon::default().data(include_bytes!("../../assets/icons/lucide-pencil.svg"))
 }
 
+/// 高级搜索筛选图标（Lucide `funnel`）：`gpui_kit_assets::Assets` 默认子集不含此图标，
+/// 必须通过 `Icon::data` 内嵌，否则运行时资产加载失败会显示为空白按钮。
+pub(crate) fn funnel_icon() -> Icon {
+    Icon::default().data(include_bytes!("../../assets/icons/lucide-funnel.svg"))
+}
+
 // 图标尺寸由 `.size(...)` 控制，避免使用 `.text_size(...)` 改变父级文字。
 // - 12px 微型辅助符号（面包屑 `›`、下拉 `▾`、每页条数 `↕`、小错误提示）
 // - 14px 标准界面图标（顶栏 / 侧栏 / 工具栏 / 菜单 / 弹层关闭）
@@ -202,6 +208,10 @@ mod icon_system_tests {
                 include_str!("../../assets/icons/lucide-folder-plus.svg"),
             ),
             (
+                "funnel",
+                include_str!("../../assets/icons/lucide-funnel.svg"),
+            ),
+            (
                 "grid-2x2",
                 include_str!("../../assets/icons/lucide-grid-2x2.svg"),
             ),
@@ -249,7 +259,7 @@ mod icon_system_tests {
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "svg"))
             .count();
         assert_eq!(
-            count, 23,
+            count, 24,
             "assets/icons 的 SVG 数量与 icon_system_tests 清单不一致"
         );
     }
@@ -286,5 +296,38 @@ mod icon_regression_tests {
         }
         walk(&root, &mut bad);
         assert!(bad.is_empty(), "禁止再使用 window-close 细线图标：{bad:#?}");
+    }
+
+    /// 防回归：桌面端注册的是 `gpui_kit_assets::Assets` 默认子集而非全量目录，
+    /// 禁止用裸外部图标路径引用未保证打包的 SVG（缺失图标请用 `include_bytes!` 内嵌）。
+    #[test]
+    fn no_raw_icon_path_calls_bypassing_embedded_assets() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = Vec::new();
+        fn walk(dir: &std::path::Path, bad: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, bad);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let Ok(source) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    for (line_ix, line) in source.lines().enumerate() {
+                        if line.contains(concat!("Icon::default()", ".path(")) {
+                            bad.push(format!("{}:{}: {line}", path.display(), line_ix + 1));
+                        }
+                    }
+                }
+            }
+        }
+        walk(&root, &mut bad);
+        assert!(
+            bad.is_empty(),
+            "禁止用未内嵌的裸外部 SVG 路径加载图标：{bad:#?}"
+        );
     }
 }

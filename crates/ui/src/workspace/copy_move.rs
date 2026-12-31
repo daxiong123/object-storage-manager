@@ -1,6 +1,8 @@
 //! 复制到 / 移动到：目录浏览器、目标校验与逐项执行。
 
+use super::delete::confirmation_path;
 use super::*;
+use object_storage_app::AppServicesError;
 
 pub(super) fn normalize_copy_move_target_prefix(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -216,14 +218,103 @@ pub(super) fn copy_move_summary(
     }
     let detail = failures
         .iter()
-        .take(3)
-        .map(|(key, error)| format!("{}：{}", display_name(key), error))
+        .map(|(key, error)| format!("{key}：{error}"))
         .collect::<Vec<_>>()
         .join("；");
     format!(
         "{action}完成 {success} 个{rename_note}，失败 {} 个：{detail}",
         failures.len()
     )
+}
+
+#[derive(Default)]
+struct WriteReport {
+    completed: Vec<String>,
+    retained: Vec<String>,
+    skipped: Vec<String>,
+    rejected: Vec<String>,
+    unknown: Vec<String>,
+    removed: Vec<String>,
+    created: Vec<String>,
+    unconfirmed: Vec<String>,
+}
+
+impl WriteReport {
+    fn record(
+        &mut self,
+        mode: CopyMoveMode,
+        source: String,
+        target: String,
+        result: Result<(), AppServicesError>,
+    ) {
+        let path = format!(
+            "{} → {}",
+            confirmation_path(&source),
+            confirmation_path(&target)
+        );
+        match result {
+            Ok(()) => {
+                if mode == CopyMoveMode::Move {
+                    self.removed.push(source);
+                }
+                self.created.push(target);
+                self.completed.push(path);
+            }
+            Err(e) => {
+                let item = format!("{path}\n{}", confirmation_path(&e.to_string()));
+                match e {
+                    AppServicesError::SourceRetained(_) => {
+                        self.created.push(target);
+                        self.retained.push(item);
+                    }
+                    AppServicesError::SourceUnknown(_) => {
+                        self.created.push(target);
+                        self.unconfirmed.push(source);
+                        self.unknown.push(item);
+                    }
+                    AppServicesError::MoveUnknown(_) => {
+                        self.unconfirmed.extend([source, target]);
+                        self.unknown.push(item);
+                    }
+                    AppServicesError::DestinationUnknown(_) => {
+                        self.unconfirmed.push(target);
+                        self.unknown.push(item);
+                    }
+                    AppServicesError::WriteRejected(_) => self.rejected.push(item),
+                    _ => self.skipped.push(item),
+                }
+            }
+        }
+    }
+
+    fn message(&self, mode: CopyMoveMode, renamed: usize) -> DownloadMessage {
+        if self.skipped.is_empty()
+            && self.retained.is_empty()
+            && self.rejected.is_empty()
+            && self.unknown.is_empty()
+        {
+            return DownloadMessage {
+                is_error: false,
+                text: copy_move_summary(mode, self.completed.len(), renamed, &[]),
+            };
+        }
+        let text = [
+            ("已完成", &self.completed),
+            ("已复制，源保留", &self.retained),
+            ("未执行", &self.skipped),
+            ("失败", &self.rejected),
+            ("结果未知", &self.unknown),
+        ]
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(label, rows)| format!("{label} {} 项\n{}", rows.len(), rows.join("\n")))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+        DownloadMessage {
+            is_error: true,
+            text,
+        }
+    }
 }
 
 impl WorkspaceView {
@@ -240,7 +331,7 @@ impl WorkspaceView {
         {
             return;
         }
-        let source_keys = self.action_target_keys();
+        let source_keys = self.action_keys_in_display_order();
         if source_keys.is_empty() {
             self.download_message = Some(DownloadMessage {
                 is_error: true,
@@ -249,6 +340,19 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        let Some((owner, space)) = self.current_browse_target() else {
+            return;
+        };
+        let sources = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListingEntry::Object(object) if source_keys.contains(&object.key) => {
+                    Some((object.key.clone(), object.clone()))
+                }
+                _ => None,
+            })
+            .collect();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("输入或搜索目标目录…"));
         cx.subscribe_in(
             &filter,
@@ -260,7 +364,7 @@ impl WorkspaceView {
                 if let InputEvent::PressEnter { .. } = event
                     && !super::input_is_ime_composing(input, window, cx)
                 {
-                    this.commit_copy_move(cx);
+                    this.commit_copy_move(window, cx);
                 }
             },
         )
@@ -271,6 +375,9 @@ impl WorkspaceView {
         self.copy_move = Some(CopyMoveState {
             mode,
             source_keys,
+            owner,
+            space,
+            sources,
             target_prefix: directory_of_prefix(self.current_prefix.as_deref())
                 .unwrap_or_default()
                 .to_string(),
@@ -431,127 +538,258 @@ impl WorkspaceView {
         self.load_copy_move_entries(cx);
     }
 
-    pub(super) fn commit_copy_move(&mut self, cx: &mut Context<Self>) {
-        if self.copy_move_busy {
+    pub(super) fn commit_copy_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.copy_move_busy || self.pending_prompt.is_some() {
             return;
         }
-        let Some(state) = &self.copy_move else {
-            return;
-        };
+        let Some(state) = &self.copy_move else { return };
         if !can_commit_copy_move(self.copy_move_busy, &state.state, None) {
             return;
         }
-        if let Some(message) = self.copy_move_validation_message(cx) {
-            self.download_message = Some(DownloadMessage {
-                is_error: true,
-                text: message,
-            });
-            cx.notify();
-            return;
-        }
-        let Some(account_id) = self.selected_account_id.clone() else {
-            return;
-        };
-        let Some(bucket) = self.selected_bucket.clone() else {
-            return;
+        let result = self.copy_move_target_prefix(cx).and_then(|prefix| {
+            copy_move_target_keys(&state.source_keys, &prefix).map(|targets| (prefix, targets))
+        });
+        let (target_prefix, targets) = match result {
+            Ok(plan) => plan,
+            Err(text) => {
+                self.download_message = Some(DownloadMessage {
+                    is_error: true,
+                    text,
+                });
+                cx.notify();
+                return;
+            }
         };
         let mode = state.mode;
-        let region = self
-            .buckets
-            .iter()
-            .find(|b| b.name == bucket)
-            .and_then(|b| b.region.clone());
-        let target_prefix = match self.copy_move_target_prefix(cx) {
-            Ok(prefix) => prefix,
-            Err(message) => {
-                self.download_message = Some(DownloadMessage {
-                    is_error: true,
-                    text: message,
-                });
-                cx.notify();
-                return;
-            }
-        };
-        let targets = match copy_move_target_keys(&state.source_keys, &target_prefix) {
-            Ok(targets) => targets,
-            Err(message) => {
-                self.download_message = Some(DownloadMessage {
-                    is_error: true,
-                    text: message,
-                });
-                cx.notify();
-                return;
-            }
-        };
-        let services = Arc::clone(&self.services);
+        let owner = state.owner.clone();
+        let space = state.space.clone();
+        let snapshots = state.sources.clone();
+        let services = self.services.clone();
+        let list_services = services.clone();
+        let list_account = owner.clone();
+        let list_space = space.clone();
         self.copy_move_busy = true;
         self.download_message = None;
         cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let result = cx
+        cx.spawn_in(window, async move |this, cx| {
+            let plans = cx
                 .background_executor()
                 .spawn(async move {
-                    // 移动到当前目录：目标 == 源，原位 no-op，不能按同名冲突改名
-                    let (targets, self_moves) = skip_self_move_targets(mode, targets);
-                    // 先查目标目录同名对象（查不到就 Fail Fast，绝不静默覆盖），
-                    // 再解析自动改名，最后逐项执行。
-                    let stems: std::collections::BTreeSet<String> = targets
+                    let session = list_services
+                        .begin_object_write(&list_account)
+                        .map_err(|error| error.to_string())?;
+                    let self_moves = targets
                         .iter()
-                        .map(|(_, target)| {
-                            split_conflict_rename(display_name(target)).0.to_string()
-                        })
+                        .filter(|(from, to)| mode == CopyMoveMode::Move && from == to)
+                        .map(|(from, _)| format!("{}（已在目标目录）", confirmation_path(from)))
+                        .collect::<Vec<_>>();
+                    let (targets, _) = skip_self_move_targets(mode, targets);
+                    let stems = targets
+                        .iter()
+                        .map(|(_, target)| split_conflict_rename(display_name(target)).0.to_string())
                         .collect();
-                    let existing = match collect_existing_target_keys(
-                        &services,
-                        &account_id,
-                        &bucket,
-                        region,
+                    let existing = collect_existing_target_keys(
+                        &list_services,
+                        &list_account.id,
+                        &list_space.name,
+                        list_space.region,
                         &target_prefix,
                         &stems,
-                    ) {
-                        Ok(existing) => existing,
-                        Err(error) => {
-                            return Err(format!("检查目标目录同名对象失败：{error}"));
-                        }
-                    };
+                    )
+                    .map_err(|error| format!("检查目标目录同名对象失败：{error}"))?;
                     let (targets, renamed) = resolve_copy_move_name_conflicts(targets, &existing);
-                    let mut success = self_moves;
-                    let mut failures = Vec::new();
-                    for (source, target) in targets {
-                        let result = match mode {
-                            CopyMoveMode::Copy => {
-                                services.copy_object(&account_id, &bucket, &source, &target)
-                            }
-                            CopyMoveMode::Move => {
-                                services.move_object(&account_id, &bucket, &source, &target)
-                            }
-                        };
-                        match result {
-                            Ok(()) => success += 1,
-                            Err(error) => failures.push((source, error.to_string())),
-                        }
-                    }
-                    Ok((success, renamed, failures))
+                    Ok::<_, String>((targets, self_moves, renamed, session))
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                this.copy_move_busy = false;
-                this.copy_move = None;
-                let (is_error, text) = match result {
-                    Ok((success, renamed, failures)) => (
-                        !failures.is_empty(),
-                        copy_move_summary(mode, success, renamed, &failures),
-                    ),
-                    Err(message) => (true, message),
+            let (targets, self_moves, renamed, session) = match plans {
+                Ok(plan) => plan,
+                Err(text) => {
+                    let _ = this.update_in(cx, |view, _, cx| {
+                        view.copy_move_busy = false;
+                        view.download_message = Some(DownloadMessage {
+                            is_error: true,
+                            text,
+                        });
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let valid_owner = |view: &WorkspaceView| {
+                view.current_browse_target().is_some_and(|(live, scope)| {
+                    remote_navigation::same_account_identity(&live, &owner) && scope.name == space.name
+                })
+            };
+            if mode == CopyMoveMode::Move && !targets.is_empty() {
+                let detail = targets
+                    .iter()
+                    .map(|(source, target)| {
+                        format!(
+                            "{}\n→ {}",
+                            confirmation_path(source),
+                            confirmation_path(target)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let (title, action, explanation) = if owner.provider == ProviderKind::Qiniu {
+                    (
+                        "移动",
+                        "移动",
+                        "七牛将在云端移动文件，不覆盖同名对象。请核对完整路径。",
+                    )
+                } else {
+                    (
+                        "复制并保留来源",
+                        "复制并保留来源",
+                        "服务商不支持按原对象条件删除。仅复制，不自动删除来源。请核对两处文件后，在原列表手动删除源对象。",
+                    )
                 };
-                // reload_objects 会清空 download_message，必须先重载再写结果，
-                // 否则逐项失败 / 自动改名的汇总会被立刻抹掉。
-                this.reload_objects(cx);
-                this.download_message = Some(DownloadMessage { is_error, text });
+                let Ok(confirm) = this.update_in(cx, |view, window, cx| {
+                    if !valid_owner(view) {
+                        return None;
+                    }
+                    Some(view.prompt_sheet(
+                        window,
+                        cx,
+                        "copy-move-paths",
+                        PromptTone::Warning,
+                        Icon::new(IconName::Folder),
+                        format!("{title}（{} 项）？", targets.len()),
+                        format!(
+                            "{} · {} · {}\n{explanation}",
+                            owner.provider.display_name(),
+                            owner.name,
+                            space.name
+                        ),
+                        Some(PromptNote::new(PromptNoteTone::Neutral, detail)),
+                        vec![
+                            PromptButtonSpec::new("取消", PromptButtonStyle::Ghost),
+                            PromptButtonSpec::new(action, PromptButtonStyle::Primary),
+                        ],
+                        0,
+                    ))
+                }) else {
+                    return;
+                };
+                let accepted = if let Some(confirm) = confirm {
+                    matches!(confirm.await, Ok(1))
+                } else {
+                    false
+                };
+                if !accepted {
+                    let _ = this.update_in(cx, |view, _, cx| {
+                        view.copy_move_busy = false;
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+            let Ok(Some(changed)) = this.update_in(cx, |view, _, cx| {
+                if !valid_owner(view) {
+                    view.copy_move_busy = false;
+                    view.copy_move = None;
+                    view.download_message = Some(DownloadMessage {
+                        is_error: true,
+                        text: "账号或空间已变化，请重新选择目标".into(),
+                    });
+                    cx.notify();
+                    return None;
+                }
+                let changed = targets
+                    .iter()
+                    .filter(|(source, _)| {
+                        !view.entries.iter().any(|entry| {
+                            matches!(entry, ListingEntry::Object(object) if &object.key == source
+                                && snapshots.get(source) == Some(object))
+                        })
+                    })
+                    .map(|(source, _)| source.clone())
+                    .collect::<std::collections::HashSet<_>>();
+                Some(changed)
+            }) else {
+                return;
+            };
+            let id = owner.id.clone();
+            let space_name = space.name.clone();
+            let bucket = space.name.clone();
+            let report = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut report = WriteReport {
+                        skipped: self_moves,
+                        ..Default::default()
+                    };
+                    for (source, target) in targets {
+                        let result = match snapshots.get(&source) {
+                            Some(snapshot) if !changed.contains(&source) && snapshot.key == source => {
+                                services.copy_move_in_session(
+                                    &session,
+                                    &bucket,
+                                    snapshot,
+                                    &target,
+                                    mode == CopyMoveMode::Move,
+                                )
+                            }
+                            _ => Err(AppServicesError::Rename("对象变化，未提交".into())),
+                        };
+                        report.record(mode, source, target, result);
+                    }
+                    report
+                })
+                .await;
+            if let Err(error) = this.update_in(cx, |view, window, cx| {
+                view.copy_move_busy = false;
+                view.copy_move = None;
+                view.record_uploaded_paths_removed(&id, &space_name, &report.removed);
+                view.record_uploaded_paths_replaced(&id, &space_name, &report.created);
+                view.record_uploaded_paths_unconfirmed(&id, &space_name, &report.unconfirmed);
+                view.restore_workspace_focus(window, cx);
+                if valid_owner(view) {
+                    let mut message = report.message(mode, renamed);
+                    if !report.removed.is_empty() && view.has_known_cdn(&id, &space_name) {
+                        message
+                            .text
+                            .push_str("。原地址可能仍有 CDN 缓存，请到控制台核对。");
+                    }
+                    // 结果未确认的路径不能继续充当有效命中，也不能据此认定云端已删除。
+                    let mut stale = report.removed;
+                    stale.extend(report.unconfirmed);
+                    if !view.advanced_targets_changed(stale, report.created, cx) {
+                        view.reload_objects(cx);
+                    }
+                    if message.is_error && view.pending_prompt.is_none() {
+                        drop(view.prompt_sheet(
+                            window,
+                            cx,
+                            "copy-move-result",
+                            PromptTone::Warning,
+                            Icon::new(IconName::Folder),
+                            if mode == CopyMoveMode::Move {
+                                "移动结果"
+                            } else {
+                                "复制结果"
+                            },
+                            format!(
+                                "{} · {} · {}",
+                                owner.provider.display_name(),
+                                owner.name,
+                                space_name
+                            ),
+                            Some(PromptNote::new(
+                                PromptNoteTone::Neutral,
+                                message.text.clone(),
+                            )),
+                            vec![PromptButtonSpec::new("完成", PromptButtonStyle::Primary)],
+                            0,
+                        ));
+                    }
+                    view.download_message = Some(message);
+                }
                 cx.notify();
-            })
-            .ok();
+            }) {
+                eprintln!("[object_write] event=report_not_delivered {error}");
+            }
         })
         .detach();
     }
@@ -734,14 +972,15 @@ impl WorkspaceView {
             .focus_trap("copy-move-sheet", &self.overlay_focus)
             .child(
                 overlay::surface(theme)
+                    .debug_selector(|| "copy-move-card".into())
                     .w_full()
                     .max_w(px(600.))
-                    .h_full()
-                    .max_h(px(520.))
+                    .h(px(520.))
                     .overflow_hidden()
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_shrink_0()
                             .items_center()
                             .justify_between()
                             .gap(tokens::gap_group())
@@ -908,13 +1147,225 @@ impl WorkspaceView {
                                             .loading(self.copy_move_busy)
                                             .with_size(Size::Small)
                                             .disabled(!can_confirm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.commit_copy_move(cx)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.commit_copy_move(window, cx)
                                             })),
                                     ),
                             ),
                     ),
             );
         overlay::fade_in("copy-move-overlay", mask).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod write_report_tests {
+    use super::*;
+    #[test]
+    fn mixed_results_update_only_confirmed_paths_and_preserve_full_keys() {
+        use AppServicesError::*;
+        let mut report = WriteReport::default();
+        for (dir, result) in [
+            ("a", Ok(())),
+            ("b", Err(SourceRetained("源保留".into()))),
+            ("c", Err(DestinationUnknown("写入结果未知".into()))),
+            ("d", Err(MoveUnknown("移动结果未知".into()))),
+            ("e", Err(WriteRejected("禁止覆盖".into()))),
+            ("f", Err(Rename("对象变化".into()))),
+            ("g", Err(SourceUnknown("删除结果未知".into()))),
+        ] {
+            report.record(
+                CopyMoveMode::Move,
+                format!("{dir}/logo.png"),
+                format!("dest/{dir}.png"),
+                result,
+            );
+        }
+        assert_eq!(report.removed, ["a/logo.png"]);
+        assert_eq!(report.created, ["dest/a.png", "dest/b.png", "dest/g.png"]);
+        assert_eq!(
+            report.unconfirmed,
+            ["dest/c.png", "d/logo.png", "dest/d.png", "g/logo.png"]
+        );
+        let message = report.message(CopyMoveMode::Move, 0);
+        assert!(message.is_error);
+        for part in [
+            "已完成 1 项",
+            "已复制，源保留 1 项",
+            "未执行 1 项",
+            "失败 1 项",
+            "结果未知 3 项",
+            "a/logo.png → dest/a.png",
+            "c/logo.png → dest/c.png",
+            "g/logo.png → dest/g.png",
+        ] {
+            assert!(message.text.contains(part), "{part}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn advanced_search_move_keeps_planned_pairs_after_late_match(cx: &mut gpui::TestAppContext) {
+    exercise_search_moves(cx, &[(true, false, 0), (false, false, 0), (false, true, 0)]);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn uncertain_moves_retire_stale_hits_and_preserve_confirmed_targets(cx: &mut gpui::TestAppContext) {
+    exercise_search_moves(cx, &[(false, true, 2), (false, true, 1)]);
+}
+
+#[cfg(test)]
+fn exercise_search_moves(cx: &mut gpui::TestAppContext, cases: &[(bool, bool, usize)]) {
+    use super::{advanced_search::write_fixture::*, test_ui as harness};
+    let (workspace, cx) = harness::setup(cx, 1.);
+    for &(duplicate, accept, uncertain) in cases {
+        let second = if duplicate {
+            "beta/logo.png"
+        } else {
+            "beta/other.png"
+        };
+        let initial = ["alpha/logo.png", second, "dest/logo.png", "gamma/logo.png"];
+        let cloud = SearchCloud::with_uncertain_moves(&initial, uncertain);
+        let generation = cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                let generation = cloud.setup(v, &initial[..2], cx);
+                v.open_copy_move_overlay(CopyMoveMode::Move, w, cx);
+                generation
+            })
+        });
+        harness::draw(cx);
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                v.enter_copy_move_prefix("dest/".into(), w, cx);
+            })
+        });
+        harness::draw(cx);
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                assert_eq!(v.copy_move_target_prefix(cx).unwrap(), "dest/");
+                v.commit_copy_move(w, cx);
+            })
+        });
+        harness::draw(cx);
+        let lists = cloud.server.take_requests();
+        assert!(lists.iter().all(|r| r.starts_with("GET /list?")));
+        if duplicate {
+            assert_eq!(lists.len(), 2);
+            cx.update(|w, cx| {
+                workspace.update(cx, |v, cx| {
+                    let msg = v.download_message.as_ref().unwrap();
+                    assert!(msg.is_error && msg.text.contains("同一目标名称"));
+                    assert!(v.pending_prompt.is_none());
+                    v.close_copy_move_overlay(w, cx);
+                })
+            });
+            assert_eq!(cloud.keys(), initial);
+            continue;
+        }
+        assert_eq!(lists.len(), 4, "{lists:?}");
+        assert!(
+            lists[2].contains("prefix=dest%2Flogo") && lists[3].contains("prefix=dest%2Fother")
+        );
+        cx.update(|w, cx| {
+            workspace.update(cx, |v, cx| {
+                confirm_after_page(
+                    v,
+                    generation,
+                    "alpha/logo.png\n→ dest/logo (1).png\n\nbeta/other.png\n→ dest/other.png",
+                    accept,
+                    w,
+                    cx,
+                );
+            })
+        });
+        harness::draw(cx);
+        let requests = cloud.server.take_requests();
+        if !accept {
+            assert!(requests.is_empty());
+            assert_eq!(cloud.keys(), initial);
+            cx.update(|w, cx| {
+                workspace.update(cx, |v, cx| {
+                    if v.copy_move.is_some() {
+                        v.close_copy_move_overlay(w, cx);
+                    }
+                })
+            });
+            continue;
+        }
+        if uncertain == 2 {
+            assert_eq!(requests.len(), 4, "{requests:?}");
+        } else {
+            assert_eq!(requests.len(), 5, "{requests:?}");
+        }
+        for (i, (source, target)) in [
+            ("alpha/logo.png", "dest/logo (1).png"),
+            ("beta/other.png", "dest/other.png"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(requests[2 * i].starts_with(&format!("GET /stat/{} ", entry_id(source))));
+            assert!(requests[2 * i + 1].starts_with(&format!(
+                "POST /move/{}/{}/force/false ",
+                entry_id(source),
+                entry_id(target)
+            )));
+        }
+        if uncertain < 2 {
+            assert!(
+                requests[4].starts_with("GET /list?") && requests[4].contains("prefix=dest%2F")
+            );
+        }
+        assert_eq!(
+            cloud.keys(),
+            [
+                "dest/logo (1).png",
+                "dest/logo.png",
+                "dest/other.png",
+                "gamma/logo.png"
+            ]
+        );
+        if uncertain > 0 {
+            cx.update(|w, cx| {
+                workspace.update(cx, |v, cx| {
+                    let note = &v
+                        .pending_prompt
+                        .as_ref()
+                        .unwrap()
+                        .note
+                        .as_ref()
+                        .unwrap()
+                        .text;
+                    assert!(note.contains("结果未知"), "{note}");
+                    assert!(!v.copy_move_busy);
+                    assert_invalidated(v, generation);
+                    replay_page(v, generation, &initial[..2], cx);
+                    for key in ["alpha/logo.png", second, "dest/logo (1).png"] {
+                        assert!(!object_key_exists(&v.entries, key));
+                        assert!(!v.selected_object_keys.contains(key));
+                    }
+                    assert!(v.selected_object_key.is_none() && v.selection_anchor.is_none());
+                    assert!(object_key_exists(&v.entries, "gamma/logo.png"));
+                    assert_eq!(
+                        object_key_exists(&v.entries, "dest/other.png"),
+                        uncertain == 1
+                    );
+                    assert_eq!(v.entries.len(), 3 - uncertain);
+                    v.cancel_prompt(w, cx);
+                })
+            });
+            continue;
+        }
+        cx.update(|_, cx| {
+            workspace.update(cx, |v, _| {
+                assert!(!v.copy_move_busy && v.pending_prompt.is_none());
+                assert_eq!(v.entries.len(), 3);
+                for key in ["dest/logo (1).png", "dest/other.png", "gamma/logo.png"] {
+                    assert!(object_key_exists(&v.entries, key));
+                }
+            })
+        });
     }
 }

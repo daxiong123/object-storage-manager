@@ -17,6 +17,8 @@
 //! 测试可用 [`TencentProvider::with_endpoint`] 指向本地 mock（切 path-style，
 //! 并跳过 bucket 名校验与地域查询）。
 
+mod cdn;
+mod properties;
 mod sign;
 
 use std::collections::HashMap;
@@ -84,6 +86,11 @@ pub struct TencentProvider {
 }
 
 impl TencentProvider {
+    /// 账号切换会淘汰客户端缓存，不能把实例地址当作凭据身份。
+    pub fn same_credentials(&self, other: &Self) -> bool {
+        self.cred == other.cred
+    }
+
     pub fn new(cred: TencentCredential) -> Self {
         Self::with_endpoint(cred, DEFAULT_SERVICE_ENDPOINT).expect("内置端点 URL 必然合法")
     }
@@ -97,9 +104,11 @@ impl TencentProvider {
         let test_mode = service_base.host_str() == Some("127.0.0.1")
             || service_base.host_str() == Some("localhost");
         let http = reqwest::Client::builder()
+            .retry(reqwest::retry::never())
             .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .http1_only()
             .use_rustls_tls()
             .build()
@@ -111,6 +120,7 @@ impl TencentProvider {
             .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
             .http1_only()
             .use_rustls_tls()
             .build()
@@ -118,6 +128,7 @@ impl TencentProvider {
         let upload_http = reqwest::Client::builder()
             .user_agent(concat!("Stratum/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .http1_only()
             .use_rustls_tls()
             .build()
@@ -273,6 +284,50 @@ impl TencentProvider {
         }
     }
 
+    /// 同一批分享始终使用已核实的目标地域，不在逐个对象签名时重新读共享缓存。
+    pub fn share_url(
+        &self,
+        bucket: &str,
+        region: &str,
+        key: &str,
+        ttl_secs: u64,
+    ) -> Result<String, StorageError> {
+        self.require_bucket_and_key(bucket, key)?;
+        if !(1..=604800).contains(&ttl_secs) {
+            return Err(StorageError::InvalidInput("无效的签名有效期".into()));
+        }
+        let host = self.bucket_host(bucket, region)?;
+        let start = sign::unix_now()?;
+        let key_time = sign::key_time(start, Duration::from_secs(ttl_secs));
+        // 预签名：同一套签名算法，只是把七个 q-* 参数从 Authorization 头挪到 query
+        let authorization = sign::authorization(
+            &self.cred,
+            "GET",
+            &Self::signing_path(key),
+            &[],
+            &sign::host_header(&host),
+            &key_time,
+        );
+        let mut url = self.object_url(bucket, region, key)?;
+        url.set_query(Some(&sign::encode_authorization_query(&authorization)));
+        Ok(url.to_string())
+    }
+
+    pub async fn sharing_region(
+        &self,
+        bucket: &str,
+        provided: Option<&str>,
+    ) -> Result<String, StorageError> {
+        self.require_bucket_shape(bucket)?;
+        if let Some(region) = provided.filter(|r| !r.is_empty()) {
+            if let Some(msg) = cos_region_error(region) {
+                return Err(StorageError::InvalidInput(msg));
+            }
+            return Ok(region.into());
+        }
+        self.bucket_region(bucket).await
+    }
+
     /// 从空间列表或恢复队列回填已知地域，避免为同一桶再次请求全局入口。
     pub fn seed_region(&self, bucket: &str, region: &str) {
         self.region_cache.insert(bucket, region);
@@ -293,66 +348,61 @@ impl TencentProvider {
             return Ok(resp);
         }
         let code = status.as_u16();
-        let body = resp.text().await.unwrap_or_default();
-        eprintln!(
-            "[tencent] {context} HTTP {code} body={}",
-            truncate(&body, 800)
-        );
-        let cos_code = xml_first(&body, "Code").unwrap_or_default();
-        let message = xml_first(&body, "Message")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                if code == 403 && body.contains("403 Forbidden") {
-                    return "COS 拒绝访问，通常是存储桶权限、地域或账号授权不匹配".into();
-                }
-                if cos_code.is_empty() {
-                    truncate(&body, 300)
-                } else {
-                    cos_code.clone()
-                }
-            });
-        if cos_code == "SignatureDoesNotMatch" || cos_code == "InvalidAccessKeyId" {
-            // RequestId 是排查 COS 签名问题时唯一能拿给服务端的凭据
-            let mut detail = format!("{context}: [{cos_code}] {message}");
-            if let Some(rid) = xml_first(&body, "RequestId") {
-                detail.push_str(&format!("；RequestId={rid}"));
+        let mut resp = resp;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = match resp.chunk().await {
+            Ok(data) => data,
+            Err(err) => {
+                eprintln!(
+                    "[tencent] {context} HTTP {code} error_body_read_failed timeout={}",
+                    err.is_timeout()
+                );
+                None
             }
-            return Err(StorageError::Auth(detail));
+        } {
+            if bytes.len() + chunk.len() > 64 * 1024 {
+                eprintln!("[tencent] {context} HTTP {code} error_body_too_long");
+                break;
+            }
+            bytes.extend_from_slice(&chunk);
         }
-        if cos_code == "NoSuchBucket" {
-            return Err(StorageError::Api {
-                status: code,
-                message: format!("{context}: 存储桶不存在，或不属于当前账号（{message}）"),
-            });
-        }
-        if cos_code == "NoSuchKey" {
-            return Err(StorageError::Api {
-                status: code,
-                message: format!("{context}: 对象不存在（{message}）"),
-            });
-        }
-        if cos_code == "AccessDenied" || code == 403 {
-            if context == "list_buckets" {
+        let body = String::from_utf8_lossy(&bytes);
+        let cloud_code = xml_first(&body, "Code").unwrap_or_default();
+        let rid = xml_first(&body, "RequestId")
+            .filter(|s| s.len() <= 100 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .map(|s| format!(" RequestId=…{}", &s[s.len().saturating_sub(6)..]))
+            .unwrap_or_default();
+        eprintln!("[tencent] {context} HTTP {code}{rid}");
+        let reason = match cloud_code.as_str() {
+            "SignatureDoesNotMatch" => "SignatureDoesNotMatch，签名校验失败",
+            "InvalidAccessKeyId" => "InvalidAccessKeyId，访问身份无效",
+            "RequestTimeTooSkewed" => "请求时间偏差过大，请检查系统时钟",
+            "NoSuchBucket" => "存储桶不存在，或不属于当前账号",
+            "NoSuchKey" => "对象不存在",
+            "SlowDown" => "请求过于频繁",
+            "AccessDenied" if context == "list_buckets" => {
                 return Err(StorageError::InvalidInput(
-                    "无法自动列举空间（当前账号无 cos:GetService 权限）。请为账号补上 cos:GetService 权限后重试"
-                        .into(),
+                    "无法自动列举空间，请核对 cos:GetService 授权".into(),
                 ));
             }
-            return Err(StorageError::Api {
-                status: code,
-                message: format!("{context}: {message}"),
-            });
+            "AccessDenied" => "COS 拒绝访问，当前操作未获授权",
+            _ if code == 403 => "COS 拒绝访问，原因待核实",
+            _ => "COS 请求未完成",
+        };
+        let message = format!("{context}: {reason}{rid}");
+        if matches!(
+            cloud_code.as_str(),
+            "SignatureDoesNotMatch" | "InvalidAccessKeyId"
+        ) || code == 401
+        {
+            return Err(StorageError::Auth(message));
         }
-        if code == 401 {
-            return Err(StorageError::Auth(format!("{context}: {message}")));
-        }
-        // COS 核心对象 API 的限流是 503 SlowDown，**不是** 429
-        if code == 503 || code == 429 || cos_code == "SlowDown" {
-            return Err(StorageError::RateLimited(format!("{context}: {message}")));
+        if matches!(code, 503 | 429) || cloud_code == "SlowDown" {
+            return Err(StorageError::RateLimited(message));
         }
         Err(StorageError::Api {
             status: code,
-            message: format!("{context}: {message}"),
+            message,
         })
     }
 
@@ -456,7 +506,7 @@ impl StorageProvider for TencentProvider {
                 .header(AUTHORIZATION, auth)
                 .send()
                 .await
-                .map_err(|e| StorageError::Network(format!("list_buckets: {e}")))?;
+                .map_err(|e| StorageError::Network(format!("list_buckets: {}", e.without_url())))?;
             let resp = self.check_status(resp, "list_buckets").await?;
             let text = text_or_invalid(resp, "list_buckets").await?;
             for block in xml_blocks(&text, "Bucket") {
@@ -520,7 +570,7 @@ impl StorageProvider for TencentProvider {
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("list_objects: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("list_objects: {}", e.without_url())))?;
         let resp = self.check_status(resp, "list_objects").await?;
         let text = text_or_invalid(resp, "list_objects").await?;
         parse_list_bucket(&text)
@@ -545,7 +595,7 @@ impl StorageProvider for TencentProvider {
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("download_object: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("download_object: {}", e.without_url())))?;
         let resp = self.check_status(resp, "download_object").await?;
         object_storage_core::StagedDownload::receive(resp, dest, plan, progress).await
     }
@@ -608,7 +658,7 @@ impl StorageProvider for TencentProvider {
             .header(AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| StorageError::Network(format!("delete_object: {e}")))?;
+            .map_err(|e| StorageError::Network(format!("delete_object: {}", e.without_url())))?;
         // 删除不存在的对象 COS 返回 204（幂等），无需特判
         let _resp = self.check_status(resp, "delete_object").await?;
         Ok(())
@@ -625,21 +675,7 @@ impl StorageProvider for TencentProvider {
             return Err(StorageError::InvalidInput("ttl_secs 必须大于 0".into()));
         }
         let region = self.resolve_region(bucket, None).await?;
-        let host = self.bucket_host(bucket, &region)?;
-        let start = sign::unix_now()?;
-        let key_time = sign::key_time(start, Duration::from_secs(ttl_secs));
-        // 预签名：同一套签名算法，只是把七个 q-* 参数从 Authorization 头挪到 query
-        let authorization = sign::authorization(
-            &self.cred,
-            "GET",
-            &Self::signing_path(key),
-            &[],
-            &sign::host_header(&host),
-            &key_time,
-        );
-        let mut url = self.object_url(bucket, &region, key)?;
-        url.set_query(Some(&sign::encode_authorization_query(&authorization)));
-        Ok(url.to_string())
+        self.share_url(bucket, &region, key, ttl_secs)
     }
 }
 
@@ -679,14 +715,6 @@ async fn text_or_invalid(resp: reqwest::Response, context: &str) -> Result<Strin
     resp.text()
         .await
         .map_err(|e| StorageError::InvalidResponse(format!("{context}: 读取响应失败: {e}")))
-}
-
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    }
 }
 
 /// 单遍 XML 实体解码：扫到 `&` 后**一次**匹配一个命名实体，`&amp;` 与其它
@@ -977,6 +1005,25 @@ mod tests {
     fn test_provider(addr: SocketAddr) -> TencentProvider {
         let cred = TencentCredential::new("test-id", "test-key").unwrap();
         TencentProvider::with_endpoint(cred, &format!("http://{addr}")).unwrap()
+    }
+
+    #[test]
+    fn properties_use_signed_head_without_requesting_content() {
+        let (addr, captured) = spawn_mock(200, "metadata");
+        let headers = tokio()
+            .block_on(test_provider(addr).head_object("b1", "docs/a +?#"))
+            .unwrap();
+        assert_eq!(headers.get("content-length").unwrap(), "8");
+        let request = captured.lock().unwrap().pop().unwrap();
+        assert!(request.request_line.starts_with("HEAD "));
+        assert!(request.request_line.contains("docs/a%20%2B%3F%23"));
+        assert!(
+            request
+                .header("Authorization")
+                .unwrap()
+                .starts_with("q-sign-algorithm=sha1")
+        );
+        assert!(request.body.is_empty());
     }
 
     #[test]
@@ -1377,6 +1424,19 @@ mod tests {
     }
 
     #[test]
+    fn response_does_not_disclose_signed_url_or_server_message() {
+        let body = "<Error><Code>AccessDenied</Code><Message>https://b.example/k?token=hidden</Message><RequestId>000000123456</RequestId></Error>";
+        let (addr, _captured) = spawn_mock(403, body);
+        let err = tokio()
+            .block_on(test_provider(addr).list_buckets())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !err.contains("hidden") && !err.contains("https://") && !err.contains("000000123456")
+        );
+    }
+
+    #[test]
     fn access_denied_reports_actionable_message() {
         let body =
             "<html><head><title>403 Forbidden</title></head><body>403 Forbidden</body></html>";
@@ -1467,6 +1527,27 @@ mod tests {
             tokio().block_on(provider.delete_object("", "k")),
             Err(StorageError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn original_region_signs_whole_batch_without_replacing_account_cache() {
+        let mut p = test_provider("127.0.0.1:9".parse().unwrap());
+        p.test_mode = false;
+        let bucket = "media-1250000000";
+        p.seed_region(bucket, "ap-beijing");
+        let original = tokio()
+            .block_on(p.sharing_region(bucket, Some("ap-shanghai")))
+            .unwrap();
+        for key in ["a.png", "b.png"] {
+            let url = p.share_url(bucket, &original, key, 900).unwrap();
+            assert!(url.starts_with("https://media-1250000000.cos.ap-shanghai.myqcloud.com/"));
+        }
+        assert_eq!(p.region_of(bucket).as_deref(), Some("ap-beijing"));
+        assert!(
+            tokio()
+                .block_on(p.sharing_region(bucket, Some("other.example")))
+                .is_err()
+        );
     }
 
     #[test]

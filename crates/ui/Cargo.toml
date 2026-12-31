@@ -25,5 +25,10 @@ indexmap = { workspace = true }
 futures-channel = "0.3"
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui-base = { version = "1.1.0", features = ["test-support"] }
+base64.workspace = true
+object-storage-app = { workspace = true, features = ["test-support"] }
+object-storage-transfer = { workspace = true, features = ["test-support"] }
+reqwest.workspace = true
+gpui = { workspace = true, features = ["test-support","bench-support"] }
 gpui-component = { workspace = true, features = ["test-support"] }

@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+mod object_write;
+mod sharing;
 mod transfers;
 mod upload_listing;
 use crate::provider::BuiltProvider;
@@ -43,6 +45,22 @@ pub enum AppServicesError {
     /// rename 的复合失败（新对象已建成但旧对象未删等中间态）
     #[error("{0}")]
     Rename(String),
+    #[error("{0}")]
+    SourceRetained(String),
+    #[error("{0}")]
+    DestinationUnknown(String),
+    #[error("{0}")]
+    SourceUnknown(String),
+    #[error("{0}")]
+    MoveUnknown(String),
+    #[error("{0}")]
+    WriteRejected(String),
+}
+
+/// 一次确认后的批次保持原会话。密码、密钥和请求头始终留在 provider 内部。
+pub struct ObjectWriteSession {
+    account: Account,
+    provider: BuiltProvider,
 }
 
 /// 组装好的应用服务。UI 以 `Arc<AppServices>` 共享，每个后台任务克隆一份 Arc。
@@ -55,6 +73,7 @@ pub enum AppServicesError {
 /// 账号元数据验证、客户端复用与凭据失效由同一把账号锁串行处理。
 /// 获取客户端后释放锁，传输可并行；地域缓存锁与账号锁独立获取。
 pub struct AppServices {
+    pub(crate) screenshot_dir: std::path::PathBuf,
     accounts: Mutex<AccountService>,
     runtime: Runtime,
     /// 自动更新下载客户端（GitHub Releases 清单与更新包）。
@@ -62,6 +81,57 @@ pub struct AppServices {
 }
 
 impl AppServices {
+    /// 在独立内存库中预装回环会话，避免读取系统凭据。
+    #[cfg(feature = "test-support")]
+    pub fn loopback_fixture(
+        address: std::net::SocketAddr,
+        provider: ProviderKind,
+    ) -> (Self, Account) {
+        assert_eq!(address.ip(), std::net::Ipv4Addr::LOCALHOST);
+        let endpoint = format!("http://{address}");
+        let services = Self::open_at(":memory:").unwrap();
+        let accounts = services.lock_accounts();
+        accounts
+            .repo
+            .insert(&Account {
+                id: "local".into(),
+                name: "样例".into(),
+                provider,
+                access_key: "test-ak".into(),
+                created_at_millis: 1,
+            })
+            .unwrap();
+        let (account, _) = accounts
+            .session_provider_with("local", |a, _| {
+                use object_storage_aliyun::{AliyunCredential, AliyunProvider};
+                use object_storage_qiniu::{QiniuCredential, QiniuProvider};
+                Ok(match provider {
+                    ProviderKind::Aliyun => BuiltProvider::Aliyun(std::sync::Arc::new(
+                        AliyunProvider::with_endpoint(
+                            AliyunCredential::new(&a.access_key, "test-sk").unwrap(),
+                            &endpoint,
+                        )
+                        .unwrap(),
+                    )),
+                    ProviderKind::Qiniu => BuiltProvider::Qiniu(std::sync::Arc::new(
+                        QiniuProvider::with_all_endpoints(
+                            QiniuCredential::new(&a.access_key, "test-sk").unwrap(),
+                            &endpoint,
+                            &endpoint,
+                            &endpoint,
+                            &endpoint,
+                        )
+                        .unwrap()
+                        .with_loopback_domain_info(),
+                    )),
+                    ProviderKind::Tencent => panic!("未提供回环服务"),
+                })
+            })
+            .unwrap();
+        drop(accounts);
+        (services, account)
+    }
+
     /// 打开默认位置（`~/Library/Application Support/Stratum/database.sqlite`）
     /// 的数据库并创建 tokio 运行时。失败即报错（Fail Fast），由调用方决定退出。
     pub fn open() -> Result<Self, AppServicesError> {
@@ -75,8 +145,18 @@ impl AppServices {
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| AppServicesError::UpdateClient(e.to_string()))?;
+        // 每个库只回收其自己的上传来源。内存库不能接触登录用户的应用目录。
+        let db = db_path.as_ref();
+        let screenshot_dir = if db == Path::new(":memory:") {
+            std::env::temp_dir().join(format!("{}.ScreenshotSources", uuid::Uuid::new_v4()))
+        } else {
+            let mut name = db.as_os_str().to_os_string();
+            name.push(".ScreenshotSources");
+            std::path::PathBuf::from(name)
+        };
         Ok(Self {
-            accounts: Mutex::new(AccountService::open(db_path)?),
+            screenshot_dir,
+            accounts: Mutex::new(AccountService::open(db)?),
             runtime: Runtime::new().map_err(|e| AppServicesError::Runtime(e.to_string()))?,
             update_client,
         })
@@ -118,6 +198,46 @@ impl AppServices {
         let accounts = self.lock_accounts();
         let (_, provider) = accounts.session_provider(account_id)?;
         Ok((provider, accounts.bucket_regions(account_id)))
+    }
+
+    pub fn list_favorites(
+        &self,
+    ) -> Result<Vec<object_storage_persistence::Favorite>, AppServicesError> {
+        Ok(self
+            .lock_accounts()
+            .repo
+            .list_favorites()
+            .map_err(AccountError::from)?)
+    }
+
+    pub fn add_favorite(
+        &self,
+        account: &Account,
+        bucket: &Bucket,
+        prefix: &str,
+        title: &str,
+    ) -> Result<bool, AppServicesError> {
+        Ok(self
+            .lock_accounts()
+            .repo
+            .add_favorite(account, bucket, prefix, title)
+            .map_err(AccountError::from)?)
+    }
+
+    pub fn rename_favorite(&self, id: i64, title: &str) -> Result<(), AppServicesError> {
+        Ok(self
+            .lock_accounts()
+            .repo
+            .rename_favorite(id, title)
+            .map_err(AccountError::from)?)
+    }
+
+    pub fn remove_favorite(&self, id: i64) -> Result<(), AppServicesError> {
+        Ok(self
+            .lock_accounts()
+            .repo
+            .remove_favorite(id)
+            .map_err(AccountError::from)?)
     }
 
     /// 全部账号元数据（不含 Secret）。
@@ -209,6 +329,26 @@ impl AppServices {
         Ok(self.runtime.block_on(provider.list_objects(request))?)
     }
 
+    /// 按导航或搜索发起时的账号身份列举。显示名修改不影响凭证。
+    pub fn list_objects_for_account(
+        &self,
+        account: &Account,
+        request: ListObjectsRequest,
+    ) -> Result<ObjectPage, AppServicesError> {
+        let (provider, regions) = {
+            let accounts = self.lock_accounts();
+            let (live, provider) = accounts.session_provider(&account.id)?;
+            if live.provider != account.provider || live.access_key != account.access_key {
+                return Err(AccountError::NotFound(account.id.clone()).into());
+            }
+            (provider, accounts.bucket_regions(&account.id))
+        };
+        if let Some(region) = request.region.as_deref().filter(|s| !s.is_empty()) {
+            regions.insert(&request.bucket, region);
+        }
+        Ok(self.runtime.block_on(provider.list_objects(request))?)
+    }
+
     /// 下载对象到本地文件，返回写入的字节数。
     ///
     /// 注意：先 `build_provider`（拿完 provider 即释放数据库锁），再阻塞在
@@ -234,6 +374,28 @@ impl AppServices {
         bucket: &str,
         key: &str,
     ) -> Result<(), AppServicesError> {
+        Self::validate_folder_target(bucket, key)?;
+        let (account, provider) = self.build_provider(account_id)?;
+        self.create_folder_with_provider(&provider, bucket, key, || {
+            self.confirm_session(&account, &provider)
+                .map_err(AppServicesError::Rename)
+        })
+    }
+
+    pub fn create_folder_in_session(
+        &self,
+        session: &ObjectWriteSession,
+        bucket: &str,
+        key: &str,
+    ) -> Result<(), AppServicesError> {
+        Self::validate_folder_target(bucket, key)?;
+        self.create_folder_with_provider(&session.provider, bucket, key, || {
+            self.confirm_session(&session.account, &session.provider)
+                .map_err(AppServicesError::Rename)
+        })
+    }
+
+    fn validate_folder_target(bucket: &str, key: &str) -> Result<(), AppServicesError> {
         let name = key
             .strip_suffix('/')
             .and_then(|path| path.rsplit('/').next());
@@ -243,8 +405,7 @@ impl AppServices {
         if let Some(error) = object_storage_core::dot_segment_error(key) {
             return Err(StorageError::InvalidInput(error).into());
         }
-        let (_, provider) = self.build_provider(account_id)?;
-        self.create_folder_with_provider(&provider, bucket, key)
+        Ok(())
     }
 
     fn create_folder_with_provider(
@@ -252,6 +413,7 @@ impl AppServices {
         provider: &BuiltProvider,
         bucket: &str,
         key: &str,
+        confirm: impl FnOnce() -> Result<(), AppServicesError>,
     ) -> Result<(), AppServicesError> {
         use std::os::unix::fs::OpenOptionsExt;
 
@@ -287,6 +449,7 @@ impl AppServices {
             ))
         })?;
         // 列举和提交之间可能出现同名对象，必须由云端在写入时再次保证键不存在。
+        confirm()?;
         self.runtime.block_on(provider.upload_open_file(
             bucket,
             key,
@@ -309,6 +472,32 @@ impl AppServices {
         Ok(self.runtime.block_on(provider.delete_object(bucket, key))?)
     }
 
+    /// 固定一次已授权操作的账号会话，每项云端修改前再次核对。
+    pub fn begin_object_write(
+        &self,
+        account: &Account,
+    ) -> Result<ObjectWriteSession, AppServicesError> {
+        Ok(ObjectWriteSession {
+            account: account.clone(),
+            provider: self
+                .cloud_provider(account)
+                .map_err(AppServicesError::Rename)?,
+        })
+    }
+
+    pub fn delete_object_in_session(
+        &self,
+        session: &ObjectWriteSession,
+        bucket: &str,
+        key: &str,
+    ) -> Result<(), AppServicesError> {
+        self.confirm_session(&session.account, &session.provider)
+            .map_err(AppServicesError::Rename)?;
+        Ok(self
+            .runtime
+            .block_on(session.provider.delete_object(bucket, key))?)
+    }
+
     /// 生成对象签名 GET URL。返回值含 token，不得写入日志。
     pub fn signed_get_url(
         &self,
@@ -321,121 +510,6 @@ impl AppServices {
         Ok(self
             .runtime
             .block_on(provider.signed_get_url(bucket, key, ttl_secs))?)
-    }
-
-    /// 复制与移动都要求目标不存在。列表预检查后远端仍可能出现同名对象。
-    pub fn copy_object(
-        &self,
-        account_id: &str,
-        bucket: &str,
-        source_key: &str,
-        target_key: &str,
-    ) -> Result<(), AppServicesError> {
-        self.write_new_key(account_id, bucket, source_key, target_key, false)
-    }
-
-    pub fn move_object(
-        &self,
-        account_id: &str,
-        bucket: &str,
-        source_key: &str,
-        target_key: &str,
-    ) -> Result<(), AppServicesError> {
-        self.write_new_key(account_id, bucket, source_key, target_key, true)
-    }
-
-    /// 云端改名只允许在同一目录内移动单个文件。
-    pub fn rename_object(
-        &self,
-        account_id: &str,
-        bucket: &str,
-        old_key: &str,
-        new_key: &str,
-    ) -> Result<(), AppServicesError> {
-        if old_key == new_key {
-            return Err(StorageError::InvalidInput("新名称与原名称相同".into()).into());
-        }
-        let split = |key: &str| key.rfind('/').map_or(0, |pos| pos + 1);
-        let old_dir = &old_key[..split(old_key)];
-        let (new_dir, name) = new_key.split_at(split(new_key));
-        if old_key.is_empty()
-            || old_key.ends_with('/')
-            || old_dir != new_dir
-            || name.trim().is_empty()
-            || matches!(name, "." | "..")
-        {
-            return Err(StorageError::InvalidInput("请在原目录内输入有效的文件名".into()).into());
-        }
-        self.move_object(account_id, bucket, old_key, new_key)
-    }
-
-    fn write_new_key(
-        &self,
-        account_id: &str,
-        bucket: &str,
-        source_key: &str,
-        target_key: &str,
-        remove_source: bool,
-    ) -> Result<(), AppServicesError> {
-        if source_key == target_key || source_key.is_empty() || target_key.is_empty() {
-            return Err(StorageError::InvalidInput("来源与目标必须是两个不同的对象".into()).into());
-        }
-        let (_, provider) = self.build_provider(account_id)?;
-        self.write_new_key_with_provider(&provider, bucket, source_key, target_key, remove_source)
-    }
-
-    fn write_new_key_with_provider(
-        &self,
-        provider: &BuiltProvider,
-        bucket: &str,
-        source_key: &str,
-        target_key: &str,
-        remove_source: bool,
-    ) -> Result<(), AppServicesError> {
-        let tmp = std::env::temp_dir().join(format!("stratum-copy-{}", uuid::Uuid::new_v4()));
-        self.runtime
-            .block_on(provider.download_object_to_file(bucket, source_key, &tmp, None))?;
-        let created = self.runtime.block_on(async {
-            let source = tokio::fs::File::open(&tmp)
-                .await
-                .map_err(|error| StorageError::Io(format!("打开临时文件失败：{error}")))?;
-            provider
-                .upload_open_file(
-                    bucket,
-                    target_key,
-                    source,
-                    true,
-                    None,
-                    std::sync::Arc::new(|_| Ok(())),
-                )
-                .await
-        });
-        let cleanup = std::fs::remove_file(&tmp);
-        if let Err(error) = created {
-            let leftovers = match cleanup {
-                Ok(()) => String::new(),
-                Err(e) => format!("；临时文件清理失败：{e}（残留：{}）", tmp.display()),
-            };
-            return Err(AppServicesError::Rename(format!(
-                "无法创建「{target_key}」，源对象「{source_key}」已保留：{error}{leftovers}"
-            )));
-        }
-        if let Err(e) = cleanup {
-            return Err(AppServicesError::Rename(format!(
-                "目标「{target_key}」已创建，源对象「{source_key}」已保留。临时文件清理失败：{e}（残留：{}）",
-                tmp.display()
-            )));
-        }
-        if remove_source
-            && let Err(error) = self
-                .runtime
-                .block_on(provider.delete_object(bucket, source_key))
-        {
-            return Err(AppServicesError::Rename(format!(
-                "目标「{target_key}」已创建，删除源对象「{source_key}」失败，请刷新后核对：{error}"
-            )));
-        }
-        Ok(())
     }
 
     /// tokio 运行时句柄（Transfer Engine 用它 spawn 任务 future）。
@@ -528,6 +602,83 @@ mod tests {
                 created_at_millis: 1,
             })
             .unwrap();
+    }
+
+    #[test]
+    fn batch_sharing_pins_the_original_region_and_never_persists_one_off_choices() {
+        use crate::cloud::{ShareMode, signature_expiry};
+        use object_storage_tencent::{TencentCredential, TencentProvider};
+        let services = AppServices::open_at(":memory:").unwrap();
+        insert_session_fixture(&services, "test", ProviderKind::Tencent);
+        let (account, _) = services
+            .lock_accounts()
+            .session_provider_with("test", |a, regions| {
+                let cred = TencentCredential::new(&a.access_key, "test-sk").unwrap();
+                Ok(BuiltProvider::Tencent(std::sync::Arc::new(
+                    TencentProvider::new(cred).with_bucket_regions(regions),
+                )))
+            })
+            .unwrap();
+        let bucket = Bucket {
+            name: "media-1250000000".into(),
+            kind: account.provider,
+            region: Some("ap-shanghai".into()),
+        };
+        let preferred = ShareMode::Manual("assets.example.com".into());
+        services
+            .share_preference(&account, &bucket.name, Some(&preferred))
+            .unwrap();
+        services.remember_bucket_region(&account.id, &bucket.name, "ap-beijing");
+        let mut keys = (0..500)
+            .map(|i| format!("dir/{i} #.png"))
+            .collect::<Vec<_>>();
+        keys[222] = "dir/../blocked".into();
+        for n in [1, 500] {
+            let mut progress = vec![];
+            let started = chrono::Utc::now().timestamp();
+            let links = services
+                .share_links(
+                    &account,
+                    &bucket,
+                    &keys[..n],
+                    &ShareMode::Storage,
+                    900,
+                    |i| {
+                        progress.push(i);
+                        true
+                    },
+                )
+                .unwrap();
+            assert_eq!(progress, (0..=n).collect::<Vec<_>>());
+            assert_eq!(links.len(), n);
+            for (i, link) in links.iter().enumerate() {
+                if i == 222 {
+                    assert!(link.is_err());
+                    continue;
+                }
+                let link = link.as_ref().unwrap();
+                assert!(link.starts_with(&format!(
+                    "https://media-1250000000.cos.ap-shanghai.myqcloud.com/dir/{i}%20%23.png?"
+                )));
+                assert!(signature_expiry(account.provider, link).unwrap() >= started + 900);
+            }
+        }
+        assert!(
+            services
+                .share_links(&account, &bucket, &keys, &ShareMode::Storage, 900, |i| i
+                    < 2)
+                .is_err()
+        );
+        assert_eq!(
+            services
+                .share_preference(&account, &bucket.name, None)
+                .unwrap(),
+            Some(preferred)
+        );
+        assert_eq!(
+            services.bucket_region(&account.id, &bucket.name).as_deref(),
+            Some("ap-beijing")
+        );
     }
 
     #[test]
@@ -948,7 +1099,8 @@ mod tests {
 
     #[test]
     fn create_folder_checks_the_entire_prefix_and_never_overwrites() {
-        const LIST: &str = "GET /bucket?encoding-type=url&max-keys=1&prefix=docs/archive/ HTTP/1.1";
+        const LIST: &str =
+            "GET /bucket?encoding-type=url&max-keys=1&prefix=docs%2Farchive%2F HTTP/1.1";
         const PUT: &str = "PUT /bucket/docs/archive/ HTTP/1.1";
         const EMPTY: &str = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
         const CHILD: &str = "<ListBucketResult><Contents><Key>docs/archive/sub/a</Key><Size>1</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>";
@@ -975,7 +1127,9 @@ mod tests {
                     }
                     _ => panic!("意外的 OSS 请求：{request}"),
                 },
-                |provider| app.create_folder_with_provider(provider, "bucket", "docs/archive/"),
+                |provider| {
+                    app.create_folder_with_provider(provider, "bucket", "docs/archive/", || Ok(()))
+                },
             );
             let expected = if put_status.is_some() {
                 vec![LIST, PUT]
@@ -993,49 +1147,25 @@ mod tests {
     }
 
     #[test]
-    fn rename_only_deletes_source_after_exclusive_oss_upload_succeeds() {
-        const GET: &str = "GET /bucket/docs/old.txt HTTP/1.1";
-        const PUT: &str = "PUT /bucket/docs/new.txt HTTP/1.1";
-        const DELETE: &str = "DELETE /bucket/docs/old.txt HTTP/1.1";
+    fn create_folder_rechecks_account_after_listing_before_upload() {
+        const LIST: &str = "GET /bucket?encoding-type=url&max-keys=1&prefix=docs%2F HTTP/1.1";
         let app = AppServices::open_at(":memory:").unwrap();
-        for conflict in [true, false] {
-            let (result, requests) = exercise_oss_write(
-                move |request, headers, input| match request {
-                    GET => (200, "source"),
-                    PUT => {
-                        assert!(headers.iter().any(|v| v == "x-oss-forbid-overwrite: true"));
-                        assert!(headers.iter().any(|v| v == "content-length: 6"));
-                        let mut data = [0; 6];
-                        input.read_exact(&mut data).unwrap();
-                        assert_eq!(&data, b"source");
-                        if conflict {
-                            (409, "FileAlreadyExists")
-                        } else {
-                            (200, "")
-                        }
-                    }
-                    DELETE => (204, ""),
-                    _ => panic!("意外的 OSS 请求：{request}"),
-                },
-                |provider| {
-                    app.write_new_key_with_provider(
-                        provider,
-                        "bucket",
-                        "docs/old.txt",
-                        "docs/new.txt",
-                        true,
-                    )
-                },
-            );
-            if conflict {
-                assert_eq!(requests, [GET, PUT]);
-                let error = result.unwrap_err().to_string();
-                assert!(error.contains("409") && error.contains("已保留"), "{error}");
-            } else {
-                result.unwrap();
-                assert_eq!(requests, [GET, PUT, DELETE]);
-            }
-        }
+        let (result, requests) = exercise_oss_write(
+            |request, _, _| {
+                assert_eq!(request, LIST);
+                (
+                    200,
+                    "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+                )
+            },
+            |provider| {
+                app.create_folder_with_provider(provider, "bucket", "docs/", || {
+                    Err(AppServicesError::Rename("账号身份已变更".into()))
+                })
+            },
+        );
+        assert_eq!(requests, [LIST]);
+        assert!(result.unwrap_err().to_string().contains("账号身份已变更"));
     }
 
     /// 腾讯云地域会话缓存：列表阶段记下的地域要在**后续每次新建的 provider

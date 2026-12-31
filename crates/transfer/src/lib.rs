@@ -13,7 +13,7 @@
 //!   NWPathMonitor 驱动，并与退出冻结独立。
 //! - 事件驱动，不轮询：状态每次变更 bump 一枚 watch 令牌，UI 订阅
 //!   [`TransferEngine::subscribe`]，`changed().await` 后取快照刷新（gpui
-//!   侧是常驻 async 任务，无定时器）。
+//!   侧由常驻 async 任务接收变化，单次计时器只负责样本到期）。
 //!
 //! 取消/暂停语义：每个运行尝试的 wrapper 任务持 [`tokio::task::JoinHandle`]，
 //! 尚未提交的任务在暂停/挂起/取消时 `abort()`——future 在下一个 await 点被丢弃，reqwest 连接
@@ -21,21 +21,23 @@
 //! attempt 代号，过期回调（abort 与重跑竞态）直接丢弃，防旧结果覆盖新状态。
 
 mod batch;
+mod speed;
+pub use speed::Speed;
 mod queue;
 pub use queue::RestorePlan;
 mod state;
-use batch::{Batch, Binding};
+use batch::{Batch, Binding, NameConflict};
 pub use batch::{
     BatchCounts, BatchSummary, InterruptedProgress, RestoreItem, RetryStatus, TransferCheckpoint,
     TransferItem,
 };
-use object_storage_core::{DownloadIdentity, DownloadPlan};
+use object_storage_core::{Bandwidth, DownloadIdentity, DownloadPlan};
 use object_storage_domain::Account;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -140,6 +142,7 @@ pub enum TransferOp {
 /// 同一轮界面更新中，每个任务只携带一次最新进度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgressUpdate {
+    pub speed: Option<Speed>,
     pub id: TransferId,
     pub done: u64,
     pub total: Option<u64>,
@@ -180,6 +183,7 @@ impl ProgressSink {
                 || total.is_some_and(|t| done >= t);
             if due {
                 slot.last_progress_notify = Some(now);
+                slot.task.speed = Some(slot.sampler.record(now, done));
                 st.changed_progress.insert(self.id);
                 true
             } else {
@@ -205,6 +209,7 @@ pub struct TransferRequest {
     pub is_retry: bool,
     /// 同一任务暂停、断网后从头重传。
     pub restarted: bool,
+    pub name_confirmed: bool,
     pub download_plan: DownloadPlan,
 }
 
@@ -238,6 +243,7 @@ impl From<&Account> for UploadAccount {
 /// 单个普通上传确认成功时的列表同步事件，仅供工作区在内存中消费。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadedObject {
+    pub task_id: TransferId,
     pub account: UploadAccount,
     pub bucket: String,
     pub region: Option<String>,
@@ -247,9 +253,34 @@ pub struct UploadedObject {
     pub single: bool,
 }
 
+/// 文本保存独立结算，保留本次尝试的身份与地域，不依赖仍在面板里的任务。
+pub struct TextSaveResult {
+    pub task: TransferTask,
+    pub account: UploadAccount,
+    pub region: Option<String>,
+}
+
+impl TextSaveResult {
+    fn new(task: &TransferTask, binding: &Binding) -> Self {
+        Self {
+            task: task.clone(),
+            account: UploadAccount {
+                id: task.kind.account_id().to_owned(),
+                binding: binding.account,
+            },
+            region: binding.region.clone(),
+        }
+    }
+}
+
 /// 传输任务（对外只读快照）。
 #[derive(Debug, Clone)]
 pub struct TransferTask {
+    /// 仅限当前运行尝试的内存信息。
+    pub speed: Option<Speed>,
+    pub quota_wait: Option<Arc<AtomicBool>>,
+    pub uploaded: Option<UploadedObject>,
+    pub needs_name_confirmation: bool,
     pub id: TransferId,
     pub kind: TransferKind,
     pub batch_id: String,
@@ -290,6 +321,9 @@ struct TaskSlot {
     /// 当前运行尝试代号：完成回调据此丢弃过期结果（防旧 abort 竞态覆盖新状态）
     attempt: u64,
     last_progress_notify: Option<Instant>,
+    sampler: speed::Sampler,
+    name_confirmed: bool,
+    name_conflict: Option<NameConflict>,
     counting_io: bool,
     removed: bool,
     downloaded: Option<(PathBuf, DownloadIdentity)>,
@@ -305,8 +339,9 @@ struct EngineState {
     batches: HashMap<String, Batch>,
     running: usize,
     settled: Vec<BatchSummary>,
-    terminal_saves: Vec<TransferTask>,
+    terminal_saves: Vec<TextSaveResult>,
     uploaded_objects: Vec<UploadedObject>,
+    source_cleanup_due: bool,
     /// 进度订阅与状态变更共用 watch。令牌可以合并，结构变化不能被后来的进度覆盖。
     needs_snapshot: bool,
     changed_progress: BTreeSet<TransferId>,
@@ -322,6 +357,8 @@ struct EngineState {
 }
 
 struct EngineInner {
+    upload: Bandwidth,
+    download: Bandwidth,
     max_parallel: AtomicUsize,
     runner: TaskRunner,
     handle: tokio::runtime::Handle,
@@ -416,6 +453,7 @@ impl EngineInner {
                 restored: slot.restored,
                 is_retry: !slot.retry_sources.is_empty(),
                 restarted: slot.attempt != 0,
+                name_confirmed: std::mem::take(&mut slot.name_confirmed),
                 download_plan,
             };
             *running += 1;
@@ -433,11 +471,17 @@ impl EngineInner {
             }
             t.bytes_done = 0;
             t.bytes_total = None;
+            let budget = match request.op {
+                TransferOp::Upload => self.upload.clone(),
+                TransferOp::Download => self.download.clone(),
+            };
+            let waiting = Arc::new(AtomicBool::new(false));
+            t.quota_wait = Some(waiting.clone());
             let future = (self.runner)(request);
             let engine = Arc::clone(self);
             // wrapper：fut 结束后回引擎登记结果；引擎 abort wrapper 即中止 fut
             let join = self.handle.spawn(async move {
-                let result = future.await;
+                let result = budget.scope(waiting, future).await;
                 engine.complete(id, attempt, result);
             });
             slot.handle = Some(join);
@@ -464,12 +508,25 @@ impl TransferEngine {
         let (changes, _) = watch::channel(());
         Self {
             inner: Arc::new(EngineInner {
+                upload: Bandwidth::default(),
+                download: Bandwidth::default(),
                 max_parallel: AtomicUsize::new(max_parallel.max(1)),
                 runner,
                 handle,
                 state: Mutex::new(EngineState::default()),
                 changes,
             }),
+        }
+    }
+
+    /// 以 KiB/s 为单位更新两个方向的共享额度，0 表示不限速。
+    pub fn set_bandwidth(&self, upload: u32, download: u32) {
+        let upload_changed = self.inner.upload.set_kib_per_second(upload);
+        let download_changed = self.inner.download.set_kib_per_second(download);
+        if upload_changed || download_changed {
+            eprintln!(
+                "[transfer] event=limit_changed upload_kib_s={upload} download_kib_s={download}"
+            );
         }
     }
 
@@ -593,6 +650,7 @@ impl TransferEngine {
                 let task = &st.tasks.get(&id)?.task;
                 (task.state == TransferState::Running).then_some(ProgressUpdate {
                     id,
+                    speed: task.speed,
                     done: task.bytes_done,
                     total: task.bytes_total,
                 })

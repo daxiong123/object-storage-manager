@@ -1,293 +1,225 @@
-# Stratum
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/ui/assets/app-icon-dark.png">
+    <img src="crates/ui/assets/app-icon-light.png" width="112" height="112" alt="">
+  </picture>
+</p>
 
-**一款专为 macOS 打造的原生对象存储工作台** —— 一个窗口里管好七牛 Kodo、阿里云 OSS 与腾讯云 COS。
+<h1 align="center">Stratum</h1>
 
-用 Rust + GPUI 从头构建，不含 Electron / Chromium / WebView。键盘优先、启动即用、内存占用低，把 Finder 的操作习惯搬到云端对象存储上，其余系统能力（Keychain、Quick Look、剪贴板、系统外观、文件面板）直接交给 macOS。
+<p align="center">
+  macOS 原生对象存储客户端，支持七牛 Kodo、阿里云 OSS 和腾讯云 COS。
+</p>
 
-| | |
-|---|---|
-| 平台 | macOS 14 (Sonoma) 及以上，Apple Silicon (arm64) |
-| 版本 | 1.1.0 |
-| 支持的服务商 | 七牛 Kodo、阿里云 OSS、腾讯云 COS |
-| 技术栈 | Rust 2024（stable ≥ 1.100） · GPUI 0.3.0 (`gpui` + `gpui_platform`) · gpui-component 1.1.0 · gpui-kit-assets 1.1.0 · Tokio · reqwest + rustls · SQLite |
+<p align="center">
+  <a href="https://github.com/daxiong123/Stratum/releases">下载应用</a> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#快捷键">快捷键</a> ·
+  <a href="#本地开发">本地开发</a>
+</p>
 
-> 1.1.0 新增后台传输通知和文件夹下载，上传成功后自动更新当前列表。详见[更新说明](crates/app/src/release-v1.1.0.md)。
+在一个窗口里切换多个云账号，像用 Finder 一样浏览文件。把文件拖进目标目录，按空格预览，打开文本就能直接编辑。写文档时，可以粘贴截图，上传后直接拿到 Markdown 图片链接。
+
+**运行环境**　macOS 14 Sonoma 及以上，Apple Silicon（arm64）。
+
+**当前版本**　[Stratum 1.2.0](https://github.com/daxiong123/Stratum/releases/tag/v1.2.0) 支持在菜单栏查看传输进度、用绑定的 CDN 域名分享文件，以及粘贴截图后直接复制 Markdown 链接。[查看本版更新](crates/app/src/release-v1.2.0.md)
 
 ## 安装
 
-### Homebrew（推荐）
+使用 Homebrew 安装发行版。
 
-```bash
+```sh
 brew install --cask daxiong123/tap/stratum
 ```
 
-升级：
+也可以从 [GitHub Releases](https://github.com/daxiong123/Stratum/releases) 下载以 `-macos-arm64.zip` 结尾的压缩包，解压后将 `Stratum.app` 拖入「应用程序」。
 
-```bash
+当前发行包采用 ad-hoc 签名，尚未经过 Apple 公证。若 macOS 阻止首次打开，请先确认下载来源和版本。确认信任该应用后，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。
+
+<details>
+<summary>更新、迁移与卸载</summary>
+
+在 Stratum 应用菜单中选择「检查更新…」。应用会在安装前校验更新包，确认安装后重启。通过 Homebrew 安装的用户也可以在终端升级。
+
+```sh
 brew update
 brew upgrade --cask daxiong123/tap/stratum
 ```
 
-### 手动下载
+从 CloudStorage 0.6.0 迁移时，请先完成传输、备份重要文件，再单独安装 Stratum。首次启动会迁移旧账号库和设置。请核对账号、队列和钥匙串授权。
 
-从 [GitHub Releases](https://github.com/daxiong123/Stratum/releases) 下载 `Stratum-v<版本>-macos-arm64.zip`，解压后把 `Stratum.app` 拖进「应用程序」。
+卸载 Homebrew 安装的应用可运行 `brew uninstall --cask stratum`。手动安装的应用可从「应用程序」移到废纸篓。卸载应用会保留[本机数据](#本机数据)。如需一并移除账号凭据，请在卸载前先在 Stratum 中删除对应账号。
 
-### 首次启动被 Gatekeeper 拦下
-
-当前发布包是 **ad-hoc 签名、尚未经过 Apple 公证**。两种处理方式，任选其一：
-
-- 在「系统设置 → 隐私与安全性」中点击「仍要打开」；或
-- 只移除本应用的隔离属性：
-
-```bash
-xattr -dr com.apple.quarantine "/Applications/Stratum.app"
-```
-
-请只对通过上面两个渠道获取的安装包执行该命令。
-
-### 卸载
-
-```bash
-brew uninstall --cask stratum   # 只卸载应用
-brew zap stratum                # 连配置与缓存一起清理
-```
-
-应用数据默认保留在 `~/Library/Application Support/Stratum/`（首次从旧版 `CloudStorage` 升级会自动迁移账号库与设置）。
+</details>
 
 ## 快速上手
 
-1. 点侧栏「账户」分组里的 **+ 添加账号**（也可 ⌘N 或 ⌘K 搜索「添加账号」），选服务商（七牛 Kodo / 阿里云 OSS / 腾讯云 COS），填入 Access Key 与 Secret Key。
-2. 选中账号，侧栏下半段列出空间（Bucket）；选中空间，右侧列出对象。
-3. **双击目录下钻、双击文件预览**；⌘U 上传，选中后 ⌘⌫ 删除，Return 重命名。
-4. 记不住快捷键就按 ⌘K —— 菜单、工具栏、右键菜单里的动作都能在命令面板里找到。
+1. **添加账号。** 按 `⌘N`，或点侧栏「账号与空间」旁的 **＋**。选择服务商，填写显示名称、AccessKey 和 SecretKey。腾讯云用户在 AccessKey 栏填写 `SecretId`。SecretKey 只保存在 macOS 钥匙串。
+2. **进入空间。** 单击账号展开空间（Bucket），选择空间，双击文件夹进入目标目录。双击账号可以修改账号信息。
+3. **上传文件。** 从 Finder 拖入文件或文件夹，也可以按 `⌘U` 选取文件。上传前若发现同名文件，Stratum 会保留扩展名并追加编号，例如 `cover (1).png`。
+4. **查看结果。** 点窗口右上角的传输图标，展开批次。1.2.0 中可在成功行点「复制链接」，或从「更多…」复制对象 Key、复制 Markdown、在云端显示实际上传的文件。
 
-Secret 只写入 macOS Keychain，SQLite 里只有账号元数据。
+找不到某个操作时，按 `⌘K` 输入动作名称，例如「添加账号」「高级搜索」或「分享域名」。如果无法列出空间，请检查密钥和账号的空间列举权限。
 
-## 功能
+## 浏览与编辑
 
-### 账号与凭据
+**查找文件。** 按 `⌘F` 输入前缀并回车，搜索会查询云端尚未加载的对象。在 `docs/` 目录输入 `images/` 会查找 `docs/images/`，输入 `/images/` 则从空间根目录查找。按 `Esc` 清除搜索。搜索期间上传文件仍以面包屑显示的目录为准。
 
-- 七牛 Kodo、阿里云 OSS 与腾讯云 COS 可混用多账号，侧栏一键切换
-- 账号元数据（含 Access Key）存 SQLite，Secret Key 只存 macOS Keychain
-- 修改账号信息：**双击账号行**（或文件菜单「修改账号信息…」/ 命令面板）打开编辑弹层；双击只编辑、不切换当前选中账号；单击在系统双击间隔后选中（键盘 Enter/Space 立即选中）；可改显示名、服务商、AccessKey，SecretKey 留空保持不变（填写则只更新 Keychain）
-- 删除账号：在「修改账号信息」弹层左下角「删除账号」→ 二次确认；删除 SQLite 元数据、Keychain Secret 与该账号的传输任务，云端资源不受影响（账号行右键菜单已移除）
-- 创建账号时先写 Keychain 再写 SQLite，写库失败会回滚 Keychain 条目；删除幂等
-- SK 在会话内缓存，钥匙串授权弹窗只在「选中账号后的第一次操作」出现
-- 子账号没有 `ListBuckets` 权限时，可手动输入空间名进入
+**筛选与收藏（1.2.0）。** 点搜索框旁的筛选按钮，组合使用范围、名称、前缀、扩展名、大小和修改日期。看到「尚未查完」时，可以继续搜索。点面包屑旁的星标收藏当前目录，下次从侧栏或 `⌘K` 直达。
 
-### 浏览对象
+| 想做什么 | 操作 |
+| --- | --- |
+| 查看属性 | 右键文件选择「详情」。1.2.0 支持按 `⌘I` 打开，可查看存储状态、响应头、自定义元数据和当前分享方式 |
+| 预览文件 | 按空格或双击文件。图片支持双指缩放和拖动，PDF、Office 文档和视频可用 Quick Look 打开 |
+| 编辑文本 | 在预览中修改不超过 2 MiB 的文本，按 `⌘S` 保存并上传。检测到云端变化时可先比较差异。未提交的草稿只保留在本次运行中 |
+| 上传文件夹 | 拖入文件夹或从「上传」菜单选择文件夹。保留目录层级，跳过空目录和符号链接 |
+| 下载文件夹 | 选中一个文件夹，点「下载」，核对扫描结果和总大小，确认后按原目录层级保存 |
+| 批量操作 | 按住 `⌘` 点选多个文件，或按住 `⇧` 连选。右键已选文件可操作整个选区 |
 
-- 前缀下钻 + 面包屑导航，长路径中段自动折叠成 `…`
-- 桶内前进 / 后退（⌘[ / ⌘]）；⌘L 直接输入路径跳转
-- **服务端前缀搜索**支持查找尚未加载的对象。⌘F 聚焦搜索框，回车或点击放大镜搜索当前目录，输入以 `/` 开头的前缀可从空间根目录搜索。清空输入或按 Esc 回到原目录
-- 排序：原序 / 名称 / 大小 / 修改时间，**目录恒排在文件前**（Finder 语义）
-- 分页：每页 50 / 100 / 200 / 500 条可选，底部「加载更多」续取
-- 虚拟列表：只渲染可见区间，几十万对象的 Bucket 也不会把整表驻留内存
+下载时默认保留本地同名文件。单文件「另存为」可以明确选择替换。执行云端移动或删除前，请核对确认框中的完整路径，尤其是跨目录搜索到的同名文件。
 
-### 选择与交互
+## 分享链接与刷新 CDN
 
-- 完整的 macOS 选择语义：单击、⌘Click 增删、⇧Click 范围、⌘A 全选已加载的文件
-- 单击文件只选中该文件，行高亮和复选框同步。双击文件打开预览
-- 方向键移动当前行并自动滚进视野；⇧ + 方向键范围选择
-- 右键已选文件保留多选，右键未选文件只操作该文件。单击或勾选文件夹可单独下载，双击进入目录
-- 单击空白处清空选择
+以下操作适用于 **1.2.0**。对象 Key 是文件在空间内的完整名称，例如 `docs/images/cover.png`。要把文件发给他人，请复制链接。脚本或 API 需要对象名称时，复制原始 Key 即可。
 
-### 对象操作
+### 选择分享域名
 
-- 上传文件（⌘U，可多选）、上传文件夹（递归入队）
-- 上传/拖放目标目录已有同名对象时自动改名为 `name (1).ext`（与复制/移动同一规则），不再静默覆盖
-- 从 Finder 拖入文件或目录直接上传（拖入时显示虚线框提示）
-- 下载多个文件时可选目标目录。已有同名文件默认保留，新文件加编号。单文件「另存为」可以明确选择替换，落盘前再次检查原件
-- 选中一个目录后点工具栏「下载」或右键「下载文件夹…」，先查看扫描结果和总大小，再按原层级保存。取消扫描不会下载文件
-- 重命名：Return 打开弹层，只改最后一段路径，校验即时反馈
-- 复制 / 移动：选择目标前缀后在本桶内完成
-- 新建目录、删除（⌘⌫ 确认后执行；批量删除逐项报告结果，失败不中断）
-- 复制签名下载链接（有效期可配，可设置复制后自动清空剪贴板）
+进入目标空间，在工具栏打开「更多 → 分享域名…」，选择已绑定的域名和访问方式。Stratum 按账号和空间保存选择。自动发现域名需要读取 CDN 域名及回源配置的权限。
 
-### 传输
+| 使用场景 | 选择与限制 |
+| --- | --- |
+| 公开图片、网站资源 | 确认资源允许匿名访问后，选择公开 CDN 域名。公开链接不附带过期时间 |
+| 临时分享私有文件 | 七牛使用已核验的业务域名签名。OSS 和 COS 使用各自的存储端点签名 |
+| 手动指定域名 | 填写 HTTPS 域名，例如 `cdn.example.com`，不带路径。仅用于公开链接，不能用于签名或刷新缓存 |
 
-- 流式上传下载，字节级进度；并发数可在设置里调整（1–8）
-- 读写停滞 60 秒超时（下载用 HTTP 读超时；上传用进展看门狗，不会误杀长上传）
-- 点击右上角的传输图标，展开批次或切到「需处理」。可暂停、继续、取消、重试可恢复的失败项，也可以在 Finder 中显示下载结果。点击外部或按 Esc 收起，文件列表位置和选择不变
-- 过去 24 小时最多保留 20 条已结束批次的只读摘要，隐藏文件名、本地路径和具体错误。删除账号时同步删除对应记录
-- 在「更多」中选择「清除已结束记录」可批量清除成功、失败、取消和跳过的批次。异常或取消批次也可以单独点 × 清除。清理记录不会删除文件或中止传输
-- 上传源发生变化时，先核对当前文件和原目标，再点「重新上传…」确认。不会覆盖同名对象
-- 在「设置 → 传输与下载」选择「仅异常」或「完成和异常」并允许系统通知。默认关闭。单批实际传输累计满 30 秒，且结束时窗口不在前台才提醒。系统通知只含方向和计数，点击可回到该批次
-- 睡眠或断网时自动等待，网络恢复后继续。⌘W 收起窗口，后台任务继续。⌘Q 可选择暂停并退出，重启恢复未完成项，手动暂停的任务保持暂停。暂停时保留已传字节与比例。单请求继续时从头传输，面板分别显示上次中断位置和本次进度
+- **临时改一次有效期。** 选「复制其他链接…」，为这次签名设置 1 秒至 7 天的有效期。默认有效期为 1 小时，可在「设置 → 通用」修改。
+- **批量复制。** 多选文件后右键复制链接或对象 Key，最多 500 项，按列表显示顺序逐行排列。部分链接生成失败时，可重试失败项，或明确选择只复制成功项。
+- **保护剪贴板。** 默认在复制签名链接 60 秒后尝试清除原内容。期间复制了其他内容，Stratum 会保留新内容。清理剪贴板不会让已发出的链接提前失效。
 
-### 预览与打开
+### 将截图插入 Markdown
 
-- 图片默认完整显示。在画布上双指缩放，放大后拖动或双指滚动查看细节。也可以用 `+`、`−` 和 `0` 缩放或复位，双击切换适应与放大
-- 文本用 ⌘S 保存并上传。云端内容变更时可比较差异，再决定是否覆盖。关闭前可继续编辑、放弃修改，或保留本次运行的草稿。草稿不会自动上传，退出前请处理未保存内容
-- PDF、Office、视频等交给系统 Quick Look
-- ⌘O 用默认应用打开、在 Finder 中显示（需要时先下载到缓存目录）
-- 对象详情：大小、类型、ETag、上传时间
+将截图复制到剪贴板，进入目标目录，在文件列表中按 `⌘V`。核对缩略图、保存位置和文件名，选择「上传」或「上传并复制 Markdown」。图片以 PNG 上传。若上传期间复制了其他内容，完成后可从传输成功行重新复制 Markdown。
 
-### 设置（⌘,）
+已有图片也能通过右键「复制为 Markdown」插入文档。例如，使用公开域名分享 `docs/images/cover.png` 时，复制的内容如下。
 
-签名链接有效期、剪贴板自动清除秒数、外观模式（跟随系统 / 浅色 / 深色）、界面字体族与字号缩放、代码字体族与字号、传输并发数、默认下载目录、上传大小上限。
+```markdown
+![cover](<https://cdn.example.com/docs/images/cover.png>)
+```
 
-**上传大小上限**限制的是**本地文件上传**（⌘U 上传文件、上传文件夹、Finder 拖放、⌘S 保存编辑后的文本）：超过上限的文件不会被加入队列，状态条会点名是哪些文件。`0` 表示不限制（默认）。云端复制 / 移动 / 重命名不受此限制。可设置的最大值是 **5119 MB**——必须小于 5 GB，因为 5 GB 是腾讯云 COS 简单上传的硬性上限。
+**签名链接到期后，文档中的图片也会失效。** 长期公开的文档宜使用允许公开访问的资源。
 
-设置写入 `~/Library/Application Support/Stratum/settings.json`；文件损坏会显式报错，不会静默重置。
+### 刷新缓存
 
-### 自动更新
+更新资源后，选中需要刷新的文件，右键选择「刷新 CDN 缓存…」。每次最多刷新 20 个文件 URL。核对域名、地址和配额提示后再提交。`⌘R` 只刷新文件列表。
 
-- 打包成 `.app` 运行即启用（含 ad-hoc 签名、未公证构建，不要求 Developer ID）；开发期直接运行 `cargo run` 的二进制不在 bundle 内，自动检查关闭、手动检查提示不可用
-- 启动 5 秒后自动检查，之后每 30 分钟检查一次；应用菜单「检查更新…」或命令面板可手动检查
-- 更新源是 GitHub Releases 的 `latest.json`（`releases/latest/download/latest.json`），避开 GitHub API 限流
-- 后台流式下载更新包，校验大小、SHA-256、`codesign --verify`、Bundle ID 与版本号匹配；ad-hoc 签名可通过签名结构校验（与 FlClash 相同：信任来源是 GitHub Release HTTPS + 清单 SHA-256）
-- 校验通过后，点击标题栏的「查看更新」阅读对应版本的 GitHub Release 正文。「稍后」保留已校验的安装包。确认安装时会检查草稿并保存传输队列，失败则停止安装。安装程序在进程退出后替换应用并重启
-- 「完整更新日志」直达待安装版的 GitHub 页面。更新成功后首次启动的「查看本版更新」打开已安装版页面。「帮助」和「设置 → 通用」也可以重看本版说明。离线只使用同版副本
-- 旧版 CloudStorage 0.6.0 需要单独下载安装 Stratum。迁移前建议完成传输并备份重要文件，迁移后检查账号、队列与钥匙串授权
-- 大小、SHA-256、Bundle ID、版本或签名结构任一不符都会拒绝安装（fail closed）；不会静默自动安装
+从「更多 → CDN 刷新记录」查看本次运行的结果。「已受理」表示厂商已接收请求。结果未知时，请先在厂商控制台核对，避免重复消耗配额。退出应用后，云端任务仍可能继续执行。
 
-### 原生集成
+## 传输与恢复
 
-- 统一标题栏：侧栏开关、前进后退、当前位置、聚合传输进度
-- 命令面板、菜单栏、右键菜单、工具栏、快捷键共享同一套 Action
-- 原生文件选择面板、Quick Look、`NSWorkspace` 打开与 Finder 显示
-- 外观跟随系统，可手动固定；窗口缩放实时 60 FPS
+点右上角传输图标可查看批次、暂停或继续任务，切到「需处理」可查看异常。1.2.0 会显示实时速度和预计剩余时间。在「设置 → 通用」打开「在菜单栏显示传输状态」后，隐藏主窗口也能查看进度。
+
+| 设置或操作 | 行为 |
+| --- | --- |
+| 并发与限速 | 在「设置 → 传输与下载」调整并发数，默认 2，范围 1–8。1.2.0 支持分别限制上传和下载总速度，同方向任务共享额度，默认不限速，可设为 1 KiB/s 至 1024 MiB/s |
+| 上传大小上限 | 对本地文件、剪贴板图片和保存的文本生效。设为 0 时仅受服务商限制。云端复制、移动和改名不受此设置影响 |
+| 后台通知 | 默认关闭。启用并授权后，单批实际传输累计满 30 秒且结束时窗口不在前台，才会按偏好提醒 |
+| 关闭主窗口 `⌘W` | 隐藏窗口，传输继续。可从 Dock 重新打开 |
+| 暂停并退出 `⌘Q` | 重新启动时恢复未完成任务。手动暂停的任务保持暂停。单次请求可能从头传输 |
+| 断网或睡眠 | 任务进入等待，网络可用后再继续。遇到提交结果未知的提示，请先核对云端文件 |
+
+传输历史只保留最近 24 小时内最多 20 个已结束批次的摘要。上传成功行的分享与定位操作仅在本次运行中可用。
 
 ## 快捷键
 
-| 快捷键 | 操作 |
-|---|---|
-| `⌘K` | 命令面板 |
-| `⌘N` | 添加账号 |
-| `⌘F` | 聚焦前缀搜索框（回车提交，`Esc` 清空） |
-| `⌘L` | 输入路径跳转 |
-| `⌘U` | 上传文件… |
-| `⌘S` | 保存并上传（文本预览编辑中） |
-| `⌘O` | 用默认应用打开选中对象 |
-| `⌘A` | 全选已加载的文件（不含文件夹） |
-| `⌘⌫` | 删除选中对象（需确认） |
-| `⌘R` | 刷新当前视图 |
-| `⌘[` / `⌘]` | 后退 / 前进 |
-| `⌘⌥S` | 切换侧栏 |
-| `⌘,` | 设置 |
-| `⌘W` / `⌘Q` | 关闭窗口 / 退出应用 |
-| `Space` | 预览选中对象（再按一次或 `Esc` 关闭） |
-| `Return` | 重命名选中对象 |
-| `↑` `↓` `←` `→` | 移动当前行（`⇧` + 方向键为范围选择） |
-| 双击行 | 打开文件 / 进入目录 |
+| 快捷键 | 操作 | 快捷键 | 操作 |
+| --- | --- | --- | --- |
+| `⌘K` | 打开命令面板 | `⌘,` | 打开设置 |
+| `⌘N` | 添加账号 | `⌘⌥S` | 切换侧栏 |
+| `⌘F` | 搜索前缀 | `⌘L` | 输入路径跳转 |
+| `⌘[` / `⌘]` | 后退 / 前进 | `⌘R` | 刷新列表 |
+| `⌘U` | 上传文件 | `⌘V` | 在文件列表粘贴图片（1.2.0） |
+| `Space` | 预览文件 | `⌘I` | 查看对象详情（1.2.0） |
+| `⌘O` | 用默认应用打开 | `⌘S` | 保存并上传文本 |
+| `Return` | 行内重命名 | `⌘⌫` | 打开删除确认框 |
+| `⌘A` | 全选已加载的文件 | `⇧` + 方向键 | 扩展选区 |
 
-## 已知边界
+## 服务商限制
 
-- **签名与公证**：发布包目前是 ad-hoc 签名，尚未用 Developer ID 签名与公证
-- **已定稿 Bundle ID** `io.stratum.app`（Keychain service 名为 `io.stratum.app.credentials`，从旧版 `CloudStorage` 升级会自动兼容迁移）
-- 系统通知需从 `Stratum.app` 运行且已获授权。直接 `cargo run` 时，系统通知与应用内安装不可用
-- 保存文本会核对云端内容，其他客户端仍可能在复核后至写入前修改对象。版本控制也会影响[阿里云 OSS](https://help.aliyun.com/zh/oss/developer-reference/putobject/) 和[腾讯云 COS](https://cloud.tencent.com/document/product/436/7749) 的禁止覆盖请求头。多人同时操作同一文件时，建议先保留副本
-- `crates/preview` 与 `crates/common` 目前是占位 crate，尚无实现
-- 七牛：**断点续传明确不做**；上传域名已按 Bucket 解析；下载、预览和复制外链需要空间绑定可用的 HTTPS 下载域名；拖出到 Finder 未做
-- 腾讯云 COS：**分块上传明确不做**，单个对象超过 5 GB（简单上传上限）会直接报错；暂不支持 STS 临时凭证
-- 仓库暂无 CI 工作流，验证在本地执行（见「本地开发」）
+- **七牛 Kodo** 需要空间绑定可用的 HTTPS 下载域名才能正常下载和预览。上传使用单次请求，不支持断点续传。
+- **阿里云 OSS** 使用 V4 签名，账号需能获取目标空间的地域信息。
+- **腾讯云 COS** 的桶名包含 APPID 后缀。仅支持简单上传，单个文件最大 5 GB，不支持分块上传和 STS 临时凭据。
 
-## 项目结构
+在 1.2.0 中，OSS 和 COS 仅在能确认空间从未开启版本控制时允许同桶复制、移动和改名。「移动到」会保留源文件，请核对目标后再手动删除来源。改名、移动或保存文本时，请避免其他客户端同时改写同一对象。详见[文件操作](docs/subsystems/file-operations.md)和[服务商说明](docs/subsystems/providers.md)。
 
-```text
-crates/
-  desktop/          macOS App 入口（二进制名 Stratum，含菜单栏定义）
-  ui/               GPUI 视图、设计 token、主题、Action 与快捷键
-  app/              Application Services：账号编排与 Provider 构建
-  domain/           Domain Models（Account / Bucket / CloudObject / ListingEntry）
-  storage-core/     StorageProvider trait 与共享类型
-  provider-qiniu/   七牛 Kodo 实现（V2 签名、区域上传域名解析）
-  provider-aliyun/  阿里云 OSS 实现（V1 签名）
-  provider-tencent/ 腾讯云 COS 实现（签名 v5）
-  transfer/         传输引擎：队列、状态机、并发上限、watch 事件订阅
-  persistence/      SQLite（账号 / 传输队列 / 批次摘要）与 settings.json
-  macos/            Keychain、系统事件、Quick Look、剪贴板、关于面板
-  preview/          预览能力（占位）
-  common/           小型共享工具（占位）
+## 本机数据
 
-docs/
-  design/                       视觉基础、通用组件、页面交互与可视化组件稿
-  code-standards.md             工程标准与验证边界
-  subsystems/README.md          按任务查模块、源码和测试
-  notes/lessons.md              按症状查排障记录
-  spec/macos-platform-spec.md   完整平台规范（70 节）
-  notes/gpui-api-notes.md       已在源码核实过的 GPUI API 事实与陷阱
-  notes/qiniu-api-notes.md      七牛签名、上传域名与 API 行为
-  notes/aliyun-api-notes.md     阿里云 OSS 签名、域名与 API 行为
-  notes/tencent-cos-api-notes.md 腾讯云 COS 签名 v5、端点、错误码与目录语义
+| 内容 | 保存位置 |
+| --- | --- |
+| SecretKey | macOS 钥匙串，服务名为 `io.stratum.app.credentials` |
+| 账号标识、收藏、分享偏好、传输队列与摘要 | `~/Library/Application Support/Stratum/database.sqlite` |
+| 应用设置 | `~/Library/Application Support/Stratum/settings.json` |
+| 待上传或恢复的截图 | `~/Library/Application Support/Stratum/database.sqlite.ScreenshotSources/` |
+| 文件预览副本 | 系统临时目录中的 `Stratum/preview/` |
+| 更新包与版本说明缓存 | `~/Library/Caches/io.stratum.app/` |
 
-scripts/build-app.sh            构建 + 打包 .app + 生成 icns + 签名 + 出 zip
-Casks/stratum.rb                Homebrew cask 定义
-```
+确认上传剪贴板图片后，Stratum 会在本机私有目录保留一份图片，以便暂停或退出后恢复。上传完成或放弃任务后清理。可重试的失败项会保留到清除记录或正常退出。
 
-主 UI 用 GPUI 与 gpui-component；Keychain、Quick Look、`NSWorkspace`、系统事件等系统级能力直接调用 macOS 框架，不重复实现。上传下载全程流式，大文件不进 `Vec<u8>`。
+双击侧栏账号，在「修改账号信息」中选择「删除账号」并确认，可移除本机账号、钥匙串凭据及关联传输记录。云端空间和文件不受影响。
 
 ## 本地开发
 
-需要 macOS 14+ 与 Apple Silicon（主目标 `aarch64-apple-darwin`，最低系统版本在 `.cargo/config.toml` 固定为 14.0）。
+在 Apple Silicon Mac 上准备 Xcode 命令行工具和 Rust stable 1.100 或更高版本。项目使用 Rust 2024、GPUI、gpui-component、Tokio、reqwest 和 SQLite。工具链配置见 [rust-toolchain.toml](rust-toolchain.toml)。
 
-```bash
-cargo run -p object-storage-desktop     # 运行应用
-cargo build --release                   # 发布构建
+在仓库根目录运行应用。
+
+```sh
+cargo run --locked -p object-storage-desktop
 ```
 
-提交前跑完整验证闸门（CI 尚未接入，目前靠本地执行）：
+直接运行二进制时，系统通知和应用内安装更新不可用。需要验证这些功能时，运行 `./scripts/build-app.sh` 并打开 `dist/Stratum.app`。
 
-```bash
+<details>
+<summary>本地检查与可选测试</summary>
+
+```sh
 cargo fmt --check
 cargo clippy --all-targets
 cargo test --workspace
 cargo build --release
 ```
 
-`cargo test --workspace` 默认跳过七牛和腾讯云 COS 的两条真实凭据用例。可用独立测试账号单独运行。
+默认跳过真实时钟限速测试以及需要云端凭据的两项测试。限速测试只使用本机回环网络。
 
-```bash
-QINIU_ACCESS_KEY=xxx QINIU_SECRET_KEY=yyy \
-  cargo test -p object-storage-qiniu -- --ignored --nocapture
-
-TENCENT_SECRET_ID=xxx TENCENT_SECRET_KEY=yyy \
-  cargo test -p object-storage-tencent -- --ignored --nocapture
+```sh
+cargo test -p object-storage-core --test bandwidth -- --ignored --nocapture
 ```
 
-UI 的单个视图可以离屏渲染后截图做视觉验收，不影响当前前台应用：
+联网测试仅使用获授权的独立测试账号。通过环境变量提供七牛的 `QINIU_ACCESS_KEY`、`QINIU_SECRET_KEY` 或腾讯云的 `TENCENT_SECRET_ID`、`TENCENT_SECRET_KEY`，再执行对应命令。
 
-```bash
+```sh
+cargo test -p object-storage-qiniu live_list_buckets_and_objects -- --ignored
+cargo test -p object-storage-tencent live_list_buckets_and_objects -- --ignored
+```
+
+单独预览界面控件可运行以下命令。其他场景及截图参数见 [view_preview](crates/desktop/examples/view_preview.rs)。
+
+```sh
 OSM_PREVIEW_VIEW=search cargo run -p object-storage-desktop --example view_preview
-# OSM_PREVIEW_VIEW = search（默认）/ provider / dropframe / rename
-# OSM_PREVIEW_DARK=1 切暗色，OSM_PREVIEW_FOCUS=1 让输入框带焦点
 ```
 
-## 打包与发布
+</details>
 
-本地候选版输出到 `dist/rc/<版本>/`，包含应用、ZIP 和仅供核对的 `rc.json`。不要将候选包上传到正式更新渠道。下文中的 `dist/latest.json` 和 Homebrew 流程仅适用于正式版。
+<details>
+<summary>打包与发布</summary>
 
-```bash
-./scripts/build-app.sh              # release 构建 + 打包
-./scripts/build-app.sh --no-build   # 用现有二进制重新打包
-```
+[打包脚本](scripts/build-app.sh)默认构建 Release 二进制并签名。已构建时可用 `./scripts/build-app.sh --no-build` 重新打包。Developer ID 签名和公证分别使用 `CODESIGN_IDENTITY`、`NOTARY_PROFILE`。
 
-脚本会组装 `dist/Stratum.app`（Info.plist + 由 `app-icon-light.png` / `app-icon-dark.png` 编译的浅/深双模 `Assets.car` 与 `AppIcon.icns`）、做代码签名、打成 `dist/Stratum-v<版本>-macos-arm64.zip`，并生成自动更新清单 `dist/latest.json`（同时输出 sha256 供 cask 使用）。有证书时设置 `CODESIGN_IDENTITY` 与 `NOTARY_PROFILE` 走 Developer ID 签名 + 公证 + Staple；默认不设环境变量时仍为 ad-hoc 签名，但 zip 与 `latest.json` 照常产出，应用内自动更新可用（不要求 Developer ID；首次启动可能被 Gatekeeper 拦下，见上），cask 不声明 `auto_updates`。发布 GitHub Release 时上传 zip、`latest.json` 与 cask 所需资产。cask 定义在 [`Casks/stratum.rb`](Casks/stratum.rb)，通过 `daxiong123/homebrew-tap` 分发。
+正式版输出到 `dist/`，包括应用、ZIP 和自动更新清单 `latest.json`。本地候选版输出到 `dist/rc/<版本>/`，其中 `rc.json` 仅供验收。发布流程及版本约束见 [macOS 与发布](docs/subsystems/macos.md)。
 
-## 数据与安全
+</details>
 
-| 内容 | 位置 |
-|---|---|
-| 账号元数据、传输队列、批次摘要、`settings.json` | `~/Library/Application Support/Stratum/` |
-| 缩略图、预览、临时下载与发布说明缓存 | `~/Library/Caches/io.stratum.app/` |
-| Secret Key | macOS Keychain（`service = io.stratum.app.credentials`，`account = <账号 UUID>`） |
+[模块与源码索引](docs/subsystems/README.md) · [设计规范](design.md) · [组件稿](docs/design/components.html) · [工程标准](docs/code-standards.md) · [协作约定](agents.md) · [排障记录](docs/notes/lessons.md) · [平台规范](docs/spec/macos-platform-spec.md)
 
-- SQLite 表里**没有** Secret 列，并有回归测试把守；日志与错误信息不输出 Secret
-- Keychain 条目缺失时报错暴露，不静默降级
-- 下载下来的文件默认不带可执行权限
-
-## 文档
-
-- [项目操作契约](agents.md)保留核心约束和按任务阅读入口
-- [模块索引](docs/subsystems/README.md)按功能定位实现、关键决策、失败路径和测试
-- [工程标准](docs/code-standards.md)说明性能、验证和交付要求，[排障记录](docs/notes/lessons.md)按症状列出原因与复验办法
-- [设计总纲](design.md)按任务指向[视觉基础](docs/design/foundations.md)、[通用组件](docs/design/controls.md)和[页面交互](docs/design/screens.md)
-- [组件稿](docs/design/components.html)可在本地浏览器切换浅色和深色，也可从[交互场景](design.md#4-交互场景)直接打开特定状态
-- [`docs/spec/macos-platform-spec.md`](docs/spec/macos-platform-spec.md)：完整 macOS 平台规范（与契约冲突时以规范为准）
-- [`docs/notes/gpui-api-notes.md`](docs/notes/gpui-api-notes.md)：GPUI / gpui-component 已验证的 API 事实与踩坑记录
-- [`docs/notes/qiniu-api-notes.md`](docs/notes/qiniu-api-notes.md)、[`docs/notes/aliyun-api-notes.md`](docs/notes/aliyun-api-notes.md)、[`docs/notes/tencent-cos-api-notes.md`](docs/notes/tencent-cos-api-notes.md)：三家服务商的签名与接口行为
-
-## License
+## 许可证
 
 [MIT](LICENSE)

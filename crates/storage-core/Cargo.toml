@@ -17,3 +17,6 @@ serde = { workspace = true }
 reqwest = { workspace = true }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 futures-util = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
